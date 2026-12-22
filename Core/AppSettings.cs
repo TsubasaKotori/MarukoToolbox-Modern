@@ -33,6 +33,13 @@ public sealed class AppSettings
     /// <summary>界面语言：简体中文 / English。</summary>
     public string Language { get; set; } = "简体中文";
 
+    // 窗口记忆（宽/高存逻辑像素，坐标存虚拟屏幕物理像素）
+    public int? WindowWidth { get; set; }
+    public int? WindowHeight { get; set; }
+    public int? WindowX { get; set; }
+    public int? WindowY { get; set; }
+    public bool WindowMaximized { get; set; }
+
     public string Encoder { get; set; } = "x264";
     public double Crf { get; set; } = 24;
     public string Preset { get; set; } = "veryslow";
