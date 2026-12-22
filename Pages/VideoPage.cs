@@ -175,7 +175,7 @@ public sealed class VideoPage : UserControl
         });
 
         // 所有行共用同一套列模板（88 + 232 + 20 + 56 + 剩余），因此每个标签/控件都落在同一条基线上。
-        double Lbl = Core.L.IsEnglish ? 110 : 88;
+        double Lbl = Core.L.IsEnglish ? 104 : 76;
         const double Ctl = 288, Gap = 20;
         double Sub = Core.L.IsEnglish ? 84 : 56;
 
@@ -263,21 +263,11 @@ public sealed class VideoPage : UserControl
             (Ui.Px(Lbl), Ui.Label("容器")), (Ui.Px(Ctl), _container),
             (Ui.Star(), Ui.Label(""))));
 
-        videoRows.Children.Add(Ui.Row(8,
-            (Ui.Px(Lbl), Ui.Label("帧率")),
-            (Ui.Px(Ctl), Ui.HStack(6, _fpsMode, fpsHost)),
-            (Ui.Px(Gap), Ui.Label("")), (Ui.Px(Sub), Ui.Label("")),
-            (Ui.Star(), Ui.HStack(0, _keepFps))));
-
+        videoRows.Children.Add(RowAB("帧率", Ui.HStack(6, _fpsMode, fpsHost), null, null, Ui.HStack(0, _keepFps)));
 
         // 分辨率一行：宽 × 高 [保持比例] [保持原分辨率]，勾了“保持原分辨率”后三者一起变灰。
         // 两个勾选框落在“次级标签”列（与“速度 / 帧率”标签同一竖线），和大表单列对齐。
-        videoRows.Children.Add(Ui.Row(8,
-            (Ui.Px(Lbl), Ui.Label("分辨率")),
-            (Ui.Px(Ctl), MakeResolutionHost()),
-            (Ui.Px(Gap), Ui.Label("")),
-            (Ui.Px(Sub), Ui.Label("")),
-            (Ui.Star(), Ui.HStack(14, _lockRatio, _keep))));
+        videoRows.Children.Add(RowAB("分辨率", MakeResolutionHost(), null, null, Ui.HStack(14, _lockRatio, _keep)));
         videoRows.Children.Add(RowAB("码率控制", _rateMode, _rateLabel, _rateValueHost, null));
 
         // ── 音频 / 范围 / 字幕 ────────────────────────────────

@@ -56,21 +56,21 @@ public sealed partial class MainWindow : Window
 
         // Resize only after the window has been activated: DisplayArea/AppWindow are not
         // reliable inside the constructor, which used to leave the window maximized.
-        var startCompact = Array.IndexOf(Environment.GetCommandLineArgs(), "--compact") >= 0;
+        _startCompact = Array.IndexOf(Environment.GetCommandLineArgs(), "--compact") >= 0;
+        _saveBoundsTimer = DispatcherQueue.CreateTimer();
+        _saveBoundsTimer.Interval = TimeSpan.FromMilliseconds(500);
+        _saveBoundsTimer.IsRepeating = false;
+        _saveBoundsTimer.Tick += OnSaveBoundsTick;
+        AppWindow.Changed += OnAppWindowChanged;
+        AppWindow.Closing += OnAppWindowClosing;
+        Closed += OnWindowClosed;
+        Root.Loaded += OnRootLoaded;
         Activated += (_, _) =>
         {
             if (_sizedOnce) return;
             _sizedOnce = true;
-            try
-            {
-                if (AppWindow.Presenter is Microsoft.UI.Windowing.OverlappedPresenter op)
-                {
-                    var sc = Root.XamlRoot?.RasterizationScale ?? 1.25;
-                    op.PreferredMinimumWidth = (int)(880 * sc);
-                    op.PreferredMinimumHeight = (int)(820 * sc);
-                }
-            }
-            catch (Exception ex) { App.Trace("min size failed " + ex.Message); }
+            ApplyMinimumWindowSize(force: true);
+            EnsureXamlRootHooked();
 
             try
             {
@@ -79,7 +79,7 @@ public sealed partial class MainWindow : Window
             }
             catch (Exception ex) { App.Trace("main icon failed: " + ex.Message); }
 
-            ResizeForDpi(startCompact ? 760 : 1000, 944);
+            RestoreOrInitializeWindow();
             SyncPaneToWidth(Nav.ActualWidth);
         };
 
@@ -135,9 +135,342 @@ public sealed partial class MainWindow : Window
         _pages.Clear();
         RebuildCurrentPage();
     }
-    private const double ExpandedThreshold = 960;
+    private const int DefaultLogicalWidth = 940;
+    private const int CompactLogicalWidth = 760;
+    private const int DefaultLogicalHeight = 640;
+    private const int MinLogicalWidth = 760;
+    private const int MinLogicalHeight = 480;
+    private const double MaxStartupWidthRatio = 0.85;
+    private const double MaxStartupHeightRatio = 0.78;
+    private const double ExpandedThreshold = 900;
+
+    private readonly bool _startCompact;
     private bool _sizedOnce;
-    private bool _paneWide;
+    private bool _restoringWindow;
+    private bool _hasNormalBounds;
+    private int _lastNormalX;
+    private int _lastNormalY;
+    private int _lastNormalLogicalW;
+    private int _lastNormalLogicalH;
+    private bool _windowMaximized;
+    private DispatcherQueueTimer? _saveBoundsTimer;
+    private bool? _paneWide;
+    private double _lastMinScale;
+    private RectInt32 _lastWorkArea;
+    private XamlRoot? _hookedXamlRoot;
+
+    private void OnWindowClosed(object sender, WindowEventArgs args)
+    {
+        if (_saveBoundsTimer is { } timer)
+        {
+            timer.Stop();
+            timer.Tick -= OnSaveBoundsTick;
+            _saveBoundsTimer = null;
+        }
+        AppWindow.Changed -= OnAppWindowChanged;
+        AppWindow.Closing -= OnAppWindowClosing;
+        Root.Loaded -= OnRootLoaded;
+        if (_hookedXamlRoot is { } xamlRoot)
+        {
+            xamlRoot.Changed -= OnXamlRootChanged;
+            _hookedXamlRoot = null;
+        }
+        SaveWindowPlacement();
+    }
+
+    private void OnAppWindowClosing(AppWindow sender, AppWindowClosingEventArgs args)
+    {
+        _saveBoundsTimer?.Stop();
+        CaptureWindowPlacement();
+        SaveWindowPlacement();
+    }
+
+    private void OnSaveBoundsTick(DispatcherQueueTimer sender, object args)
+    {
+        SaveWindowPlacement();
+    }
+
+    private void OnAppWindowChanged(AppWindow sender, AppWindowChangedEventArgs args)
+    {
+        if (!_sizedOnce || _restoringWindow || _startCompact) return;
+        if (!(args.DidSizeChange || args.DidPositionChange || args.DidPresenterChange)) return;
+
+        if (args.DidPositionChange) ApplyMinimumWindowSize();
+        if (CaptureWindowPlacement() && _saveBoundsTimer is { } timer)
+        {
+            timer.Stop();
+            timer.Start();
+        }
+    }
+
+    private bool CaptureWindowPlacement()
+    {
+        if (_startCompact) return false;
+        try
+        {
+            if (AppWindow.Presenter is OverlappedPresenter op)
+            {
+                if (op.State == OverlappedPresenterState.Minimized) return false;
+                if (op.State == OverlappedPresenterState.Maximized)
+                {
+                    _windowMaximized = true;
+                    return _hasNormalBounds;
+                }
+                _windowMaximized = false;
+            }
+
+            var sz = AppWindow.Size;
+            var pos = AppWindow.Position;
+            if (sz.Width > 0 && sz.Height > 0 && pos.X > -30000 && pos.Y > -30000)
+            {
+                var scale = GetWindowScale();
+                _lastNormalX = pos.X;
+                _lastNormalY = pos.Y;
+                _lastNormalLogicalW = Math.Max(MinLogicalWidth, (int)Math.Round(sz.Width / scale));
+                _lastNormalLogicalH = Math.Max(MinLogicalHeight, (int)Math.Round(sz.Height / scale));
+                _hasNormalBounds = true;
+            }
+        }
+        catch (Exception ex)
+        {
+            App.Trace("capture placement failed " + ex.Message);
+        }
+        return _hasNormalBounds;
+    }
+
+    private void SaveWindowPlacement()
+    {
+        if (_startCompact || !_hasNormalBounds) return;
+        var s = App.Settings;
+        if (s.WindowWidth == _lastNormalLogicalW &&
+            s.WindowHeight == _lastNormalLogicalH &&
+            s.WindowX == _lastNormalX &&
+            s.WindowY == _lastNormalY &&
+            s.WindowMaximized == _windowMaximized)
+        {
+            return;
+        }
+
+        s.WindowWidth = _lastNormalLogicalW;
+        s.WindowHeight = _lastNormalLogicalH;
+        s.WindowX = _lastNormalX;
+        s.WindowY = _lastNormalY;
+        s.WindowMaximized = _windowMaximized;
+        s.Save();
+        App.Trace($"placement saved: {_lastNormalLogicalW}x{_lastNormalLogicalH} at ({_lastNormalX},{_lastNormalY}) max={_windowMaximized}");
+    }
+
+    private bool TryGetWorkAreaForRect(RectInt32 rect, out RectInt32 work)
+    {
+        try
+        {
+            var area = DisplayArea.GetFromRect(rect, DisplayAreaFallback.Primary);
+            work = area.WorkArea;
+            if (work.Width > 0 && work.Height > 0) return true;
+        }
+        catch (Exception ex)
+        {
+            App.Trace("display area rect failed " + ex.Message);
+        }
+        return TryGetWorkArea(out work);
+    }
+
+    private void RestoreOrInitializeWindow()
+    {
+        _restoringWindow = true;
+        try
+        {
+            var s = App.Settings;
+            if (!_startCompact && s.WindowWidth is > 0 and var savedW && s.WindowHeight is > 0 and var savedH)
+            {
+                var scale = GetWindowScale();
+                RectInt32 work;
+                bool hasWorkArea;
+                if (s.WindowX.HasValue && s.WindowY.HasValue)
+                {
+                    var probe = new RectInt32(
+                        s.WindowX.Value,
+                        s.WindowY.Value,
+                        Math.Max(1, (int)Math.Round(savedW * scale)),
+                        Math.Max(1, (int)Math.Round(savedH * scale)));
+                    hasWorkArea = TryGetWorkAreaForRect(probe, out work);
+                }
+                else
+                {
+                    hasWorkArea = TryGetWorkArea(out work);
+                }
+
+                var (minW, minH) = ComputeMinimumPhysicalSize(scale, work, hasWorkArea);
+                int w = (int)Math.Round(savedW * scale);
+                int h = (int)Math.Round(savedH * scale);
+                if (hasWorkArea)
+                {
+                    w = Math.Clamp(w, minW, work.Width);
+                    h = Math.Clamp(h, minH, work.Height);
+                }
+                else
+                {
+                    w = Math.Max(minW, w);
+                    h = Math.Max(minH, h);
+                }
+
+                int x = 0, y = 0;
+                if (hasWorkArea)
+                {
+                    if (s.WindowX.HasValue && s.WindowY.HasValue)
+                    {
+                        x = Math.Clamp(s.WindowX.Value, work.X, work.X + Math.Max(0, work.Width - w));
+                        y = Math.Clamp(s.WindowY.Value, work.Y, work.Y + Math.Max(0, work.Height - h));
+                    }
+                    else
+                    {
+                        x = work.X + Math.Max(0, (work.Width - w) / 2);
+                        y = work.Y + Math.Max(0, (work.Height - h) / 2);
+                    }
+                    AppWindow.Move(new PointInt32(x, y));
+
+                    var newScale = GetWindowScale();
+                    if (Math.Abs(newScale - scale) >= 0.001)
+                    {
+                        scale = newScale;
+                        ApplyMinimumWindowSize(force: true);
+                        (minW, minH) = ComputeMinimumPhysicalSize(scale, work, hasWorkArea);
+                        w = Math.Clamp((int)Math.Round(savedW * scale), minW, work.Width);
+                        h = Math.Clamp((int)Math.Round(savedH * scale), minH, work.Height);
+                        x = Math.Clamp(x, work.X, work.X + Math.Max(0, work.Width - w));
+                        y = Math.Clamp(y, work.Y, work.Y + Math.Max(0, work.Height - h));
+                        AppWindow.Move(new PointInt32(x, y));
+                    }
+                }
+
+                AppWindow.Resize(new SizeInt32(w, h));
+                _lastNormalX = x;
+                _lastNormalY = y;
+                _lastNormalLogicalW = Math.Max(MinLogicalWidth, savedW);
+                _lastNormalLogicalH = Math.Max(MinLogicalHeight, savedH);
+                _hasNormalBounds = true;
+                _windowMaximized = false;
+
+                if (s.WindowMaximized && AppWindow.Presenter is OverlappedPresenter op)
+                {
+                    op.Maximize();
+                    _windowMaximized = true;
+                }
+
+                if (!AppWindow.IsVisible) AppWindow.Show();
+                App.Trace($"placement restored: {w}x{h} at ({x},{y}) logical={savedW}x{savedH} max={_windowMaximized} @{scale:0.##}");
+                return;
+            }
+
+            ResizeForDpi(_startCompact ? CompactLogicalWidth : DefaultLogicalWidth, DefaultLogicalHeight);
+            if (!_startCompact) CaptureWindowPlacement();
+        }
+        catch (Exception ex)
+        {
+            App.Trace("restore placement failed " + ex.Message);
+            ResizeForDpi(_startCompact ? CompactLogicalWidth : DefaultLogicalWidth, DefaultLogicalHeight);
+        }
+        finally
+        {
+            _restoringWindow = false;
+        }
+    }
+
+    private void OnRootLoaded(object sender, RoutedEventArgs e)
+    {
+        EnsureXamlRootHooked();
+        ApplyMinimumWindowSize();
+    }
+
+    private void EnsureXamlRootHooked()
+    {
+        if (Root.XamlRoot is { } xamlRoot && _hookedXamlRoot is null)
+        {
+            _hookedXamlRoot = xamlRoot;
+            xamlRoot.Changed += OnXamlRootChanged;
+        }
+    }
+
+    private void OnXamlRootChanged(XamlRoot sender, XamlRootChangedEventArgs args)
+    {
+        ApplyMinimumWindowSize();
+    }
+
+    private double GetWindowScale()
+    {
+        try
+        {
+            var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
+            uint dpi = GetDpiForWindow(hwnd);
+            if (dpi > 0) return dpi / 96.0;
+        }
+        catch { }
+
+        var rasterScale = Root.XamlRoot?.RasterizationScale ?? 0;
+        return rasterScale > 0 ? rasterScale : 1.0;
+    }
+
+    private bool TryGetWorkArea(out RectInt32 work)
+    {
+        try
+        {
+            var area = DisplayArea.GetFromWindowId(AppWindow.Id, DisplayAreaFallback.Primary);
+            work = area.WorkArea;
+            return work.Width > 0 && work.Height > 0;
+        }
+        catch (Exception ex)
+        {
+            App.Trace("display area failed " + ex.Message);
+            work = default;
+            return false;
+        }
+    }
+
+    private (int MinW, int MinH) ComputeMinimumPhysicalSize(double scale, RectInt32 work, bool hasWorkArea)
+    {
+        var minW = (int)Math.Round(MinLogicalWidth * scale);
+        var minH = (int)Math.Round(MinLogicalHeight * scale);
+        if (hasWorkArea)
+        {
+            var margin = (int)Math.Round(24 * scale);
+            minW = Math.Min(minW, Math.Max(320, work.Width - margin));
+            minH = Math.Min(minH, Math.Max(320, work.Height - margin));
+        }
+        return (minW, minH);
+    }
+
+    private void ApplyMinimumWindowSize(bool force = false)
+    {
+        try
+        {
+            if (AppWindow.Presenter is not OverlappedPresenter op) return;
+            if (!op.IsResizable) op.IsResizable = true;
+
+            var scale = GetWindowScale();
+            var hasWorkArea = TryGetWorkArea(out var work);
+            if (!force &&
+                Math.Abs(scale - _lastMinScale) < 0.001 &&
+                work.X == _lastWorkArea.X &&
+                work.Y == _lastWorkArea.Y &&
+                work.Width == _lastWorkArea.Width &&
+                work.Height == _lastWorkArea.Height)
+            {
+                return;
+            }
+
+            _lastMinScale = scale;
+            _lastWorkArea = work;
+
+            var (minW, minH) = ComputeMinimumPhysicalSize(scale, work, hasWorkArea);
+            op.PreferredMinimumWidth = minW;
+            op.PreferredMinimumHeight = minH;
+            App.Trace($"min size: {minW}x{minH} @{scale:0.##}");
+        }
+        catch (Exception ex)
+        {
+            App.Trace("min size failed " + ex.Message);
+        }
+    }
 
     private void SyncPaneToWidth(double width)
     {
@@ -301,7 +634,7 @@ public sealed partial class MainWindow : Window
         {
             var root = Content as FrameworkElement;
             var scale = Content?.XamlRoot?.RasterizationScale ?? -1;
-            App.Trace($"layout: raster={scale} root={root?.ActualWidth}x{root?.ActualHeight} " +
+            App.Trace($"layout: raster={scale} visible={AppWindow.IsVisible} root={root?.ActualWidth}x{root?.ActualHeight} " +
                       $"nav={Nav.ActualWidth}x{Nav.ActualHeight} appWindow={AppWindow.Size.Width}x{AppWindow.Size.Height}");
             if (Host.Children.Count > 0 && Host.Children[0] is FrameworkElement page)
             {
@@ -320,32 +653,32 @@ public sealed partial class MainWindow : Window
     {
         try
         {
-            var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
-            uint dpi = GetDpiForWindow(hwnd);
-            double scale = dpi <= 0 ? 1.25 : dpi / 96.0;
-            int w = (int)(width * scale);
-            int h = (int)(height * scale);
+            double scale = GetWindowScale();
+            bool hasWorkArea = TryGetWorkArea(out var work);
+            var (minW, minH) = ComputeMinimumPhysicalSize(scale, work, hasWorkArea);
+            int w = (int)Math.Round(width * scale);
+            int h = (int)Math.Round(height * scale);
 
-            try
+            if (hasWorkArea)
             {
-                var area = DisplayArea.GetFromWindowId(AppWindow.Id, DisplayAreaFallback.Primary);
-                var work = area.WorkArea;
-                if (work.Width > 0 && work.Height > 0)
-                {
-                    w = Math.Min(w, (int)(work.Width - 24 * scale));
-                    h = Math.Min(h, (int)(work.Height - 24 * scale));
-                    AppWindow.Move(new PointInt32(
-                        work.X + Math.Max(0, (work.Width - w) / 2),
-                        work.Y + Math.Max(0, (work.Height - h) / 2)));
-                }
+                int margin = (int)Math.Round(24 * scale);
+                int maxStartupW = Math.Min(work.Width - margin, (int)Math.Round(work.Width * MaxStartupWidthRatio));
+                int maxStartupH = Math.Min(work.Height - margin, (int)Math.Round(work.Height * MaxStartupHeightRatio));
+                w = Math.Max(minW, Math.Min(w, maxStartupW));
+                h = Math.Max(minH, Math.Min(h, maxStartupH));
+                int x = work.X + Math.Max(0, (work.Width - w) / 2);
+                int y = work.Y + Math.Max(0, (work.Height - h) / 2);
+                AppWindow.Move(new PointInt32(x, y));
+                AppWindow.Resize(new SizeInt32(w, h));
             }
-            catch (Exception ex)
+            else
             {
-                App.Trace("resize: display area failed " + ex.Message);
+                AppWindow.Resize(new SizeInt32(Math.Max(minW, w), Math.Max(minH, h)));
             }
 
-            AppWindow.Resize(new SizeInt32(Math.Max(640, w), Math.Max(480, h)));
-            App.Trace($"resize: {AppWindow.Size.Width}x{AppWindow.Size.Height} (asked {width}x{height} @{scale})");
+            if (!AppWindow.IsVisible) AppWindow.Show();
+
+            App.Trace($"resize: {AppWindow.Size.Width}x{AppWindow.Size.Height} (asked {width}x{height} min {minW}x{minH} @{scale:0.##})");
         }
         catch (Exception ex)
         {

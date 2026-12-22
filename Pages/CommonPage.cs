@@ -49,10 +49,15 @@ public sealed class CommonPage : UserControl
         picGo.Click += OnOnePic;
 
         var picPanel = new StackPanel { Spacing = 3 };
-        picPanel.Children.Add(Ui.Row(6, (Ui.Px(70), Ui.Label("音频码率")), (Ui.Px(110), _picKbps),
-            (Ui.Px(40), Ui.Label("Kbps")), (Ui.Px(40), Ui.Label("FPS")), (Ui.Px(90), _picFps),
+        picPanel.Children.Add(Ui.Row(6,
+            (Ui.Px(70), Ui.Label("音频码率")), (Ui.Px(110), _picKbps), (Ui.Px(40), Ui.Label("Kbps")),
+            (Ui.Px(40), Ui.Label("FPS")), (Ui.Px(90), _picFps),
             (Ui.Px(40), Ui.Label("CRF")), (Ui.Px(110), _picCrf),
-            (Ui.Auto(), Ui.HStack(10, Ui.Label("时间"), _picSeconds, Ui.Label("秒"), _picCopyAudio, picGo))));
+            (Ui.Star(), Ui.Label(""))));
+        picPanel.Children.Add(Ui.Row(6,
+            (Ui.Px(70), Ui.Label("时间")), (Ui.Px(110), _picSeconds), (Ui.Px(40), Ui.Label("秒")),
+            (Ui.Auto(), Ui.HStack(12, _picCopyAudio, picGo)),
+            (Ui.Star(), Ui.Label(""))));
         picPanel.Children.Add(_picInfo);
 
         _clipIn.Button.Click += async (_, _) =>
