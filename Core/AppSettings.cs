@@ -6,70 +6,107 @@ namespace MarukoToolbox.Core;
 
 public sealed class AppSettings
 {
-    // 工具
+    private static readonly JsonSerializerOptions JsonOpts = new()
+    {
+        WriteIndented = true,
+        PropertyNameCaseInsensitive = true,
+    };
+
+    // ---- 外部工具路径 ----
     public string? FfmpegPath { get; set; }
     public string? FfprobePath { get; set; }
     public string? PlayerPath { get; set; }
     public string? HandBrakePath { get; set; }
+    public string? MkvMergePath { get; set; }
+    public string? MkvExtractPath { get; set; }
+    public string? MediaInfoPath { get; set; }
 
-    // 视频页（HandBrake 后端）
-    public string HbPreset { get; set; } = "Fast 1080p30";
-    public string HbEncoder { get; set; } = "x264 (H.264) 8bit";
-    public string HbSpeed { get; set; } = "medium";
-    public string HbMode { get; set; } = "quality";
-    public double HbQuality { get; set; } = 24;
-    public int HbBitrate { get; set; } = 2500;
-    public string HbContainer { get; set; } = "mp4";
-    public string HbFps { get; set; } = "保持原帧率";
-    public string HbFpsMode { get; set; } = "常用帧率";
-    public string HbAudioMode { get; set; } = "复制音频流";
-    public int HbAudioBitrate { get; set; } = 160;
-    public string HbSubtitleMode { get; set; } = "不内嵌";
+    // ---- 引擎与性能 ----
+    /// <summary>视频主引擎："ffmpeg"（默认）| "handbrake"（可选）。</summary>
+    public string VideoEngine { get; set; } = "ffmpeg";
 
-    // 视频页
+    /// <summary>硬件解码模式："auto" | "none" | "d3d11va" | "cuda" | "qsv"。</summary>
+    public string HardwareDecode { get; set; } = "auto";
+
+    /// <summary>任务并发数（1–4；HandBrake libhb 始终串行）。</summary>
+    public int MaxConcurrentJobs { get; set; } = 1;
+
+    /// <summary>外部编码进程优先级："low" | "normal" | "above_normal"。</summary>
+    public string ProcessPriority { get; set; } = "normal";
+
+    /// <summary>线程数（0 = 自动）。</summary>
+    public int Threads { get; set; }
+
+    /// <summary>全局附加 ffmpeg 编码参数（留空不附加）。</summary>
+    public string CustomFfmpegArgs { get; set; } = "";
+
+    /// <summary>队列全部完成后的动作："none" | "open_folder" | "sound" | "shutdown" | "sleep"。</summary>
+    public string PostJobAction { get; set; } = "none";
+
+    /// <summary>退出程序时清理本会话临时文件。</summary>
+    public bool CleanupTempOnExit { get; set; } = true;
+
+    /// <summary>批量压制单个文件失败后的重试次数（0 = 不重试）。</summary>
+    public int BatchRetryCount { get; set; } = 0;
+
+    // ---- 外观与语言 ----
     /// <summary>外观：跟随系统 / 浅色 / 深色。</summary>
     public string Theme { get; set; } = "跟随系统";
 
     /// <summary>界面语言：简体中文 / English。</summary>
     public string Language { get; set; } = "简体中文";
 
-    // 窗口记忆（宽/高存逻辑像素，坐标存虚拟屏幕物理像素）
+    // ---- 窗口记忆（宽/高存逻辑像素，坐标存虚拟屏幕物理像素）----
     public int? WindowWidth { get; set; }
     public int? WindowHeight { get; set; }
     public int? WindowX { get; set; }
     public int? WindowY { get; set; }
     public bool WindowMaximized { get; set; }
 
-    public string Encoder { get; set; } = "x264";
-    public double Crf { get; set; } = 24;
-    public string Preset { get; set; } = "veryslow";
+    // ---- 视频页默认参数 ----
+    public string HbEncoder { get; set; } = "x264 (H.264) 8bit";
+    public string HbSpeed { get; set; } = "medium";
+    /// <summary>quality | bitrate | twopass | targetsize</summary>
+    public string HbMode { get; set; } = "quality";
+    public double HbQuality { get; set; } = 23;
+    public int HbBitrate { get; set; } = 2500;
+    public double TargetSizeMb { get; set; } = 25;
+    public string HbContainer { get; set; } = "mp4";
+    public string HbFps { get; set; } = "保持原帧率";
+    public string HbFpsMode { get; set; } = "常用帧率";
+    public int FpsNumA { get; set; } = 24000;
+    public int FpsNumB { get; set; } = 1001;
+    /// <summary>复制音频流 | 压制音频 (AAC) | 压制音频 (Opus) | 无损音频 (FLAC) | 无音频流</summary>
+    public string HbAudioMode { get; set; } = "复制音频流";
+    public int HbAudioBitrate { get; set; } = 160;
+    public string HbSubtitleMode { get; set; } = "不内嵌";
+    public bool HdrToSdr { get; set; }
+    public bool Deinterlace { get; set; }
     public int Width { get; set; } = 1920;
-    public int Height { get; set; } = 1200;
+    public int Height { get; set; } = 1080;
     public bool KeepResolution { get; set; } = true;
     public bool LockAspect { get; set; } = true;
     public int StartFrame { get; set; }
     public int FrameCount { get; set; }
-    public int AudioMode { get; set; }
-    public int AudioBitrate { get; set; } = 128;
-    public int Threads { get; set; }
-    public bool ShutdownWhenDone { get; set; }
+    public string LastPresetName { get; set; } = "";
 
-    /// <summary>批量压制时单个文件失败后的重试次数（0 = 不重试，直接跳过）。</summary>
-    public int BatchRetryCount { get; set; } = 0;
-
-    // 音频页
+    // ---- 音频页默认参数 ----
     public string AudioEncoder { get; set; } = "AAC";
-    public int AudioBitrateDefault { get; set; } = 128;
+    public int AudioBitrateDefault { get; set; } = 160;
+    public bool AudioLoudnorm { get; set; }
+    public int AudioSampleRate { get; set; }
+    public int AudioChannels { get; set; }
 
-    // 批量
+    // ---- 批量默认 ----
     public bool VideoBatchMode { get; set; }
     public string OutputDir { get; set; } = "";
     public bool EmbedSubBatch { get; set; } = true;
-    public string BatchSubLang { get; set; } = "none";
     public string BatchFormat { get; set; } = "mp4";
 
-    public static string Dir => App.DataDir;
+    // ---- 旧版配置兼容字段（仅做平滑迁移）----
+    public bool ShutdownWhenDone { get; set; }
 
+    public static string Dir => AppPaths.DataDir;
     public static string FilePath => Path.Combine(Dir, "settings.json");
 
     public static AppSettings Load()
@@ -79,20 +116,40 @@ public sealed class AppSettings
             if (File.Exists(FilePath))
             {
                 var json = File.ReadAllText(FilePath);
-                var s = JsonSerializer.Deserialize<AppSettings>(json);
-                if (s != null) return s;
+                var s = JsonSerializer.Deserialize<AppSettings>(json, JsonOpts);
+                if (s != null)
+                {
+                    s.Normalize();
+                    return s;
+                }
             }
         }
         catch { }
         return new AppSettings();
     }
 
+    public void Normalize()
+    {
+        VideoEngine = VideoEngine is "handbrake" ? "handbrake" : "ffmpeg";
+        MaxConcurrentJobs = Math.Clamp(MaxConcurrentJobs, 1, 4);
+        BatchRetryCount = Math.Clamp(BatchRetryCount, 0, 10);
+        Threads = Math.Clamp(Threads, 0, 256);
+        if (HbAudioBitrate <= 0) HbAudioBitrate = 160;
+        if (AudioBitrateDefault <= 0) AudioBitrateDefault = 160;
+        if (TargetSizeMb <= 0) TargetSizeMb = 25;
+        if (FpsNumA <= 0) FpsNumA = 24000;
+        if (FpsNumB <= 0) FpsNumB = 1001;
+        if (ShutdownWhenDone && PostJobAction == "none") PostJobAction = "shutdown";
+    }
+
     public void Save()
     {
         try
         {
+            Normalize();
+            ShutdownWhenDone = PostJobAction == "shutdown";
             Directory.CreateDirectory(Dir);
-            File.WriteAllText(FilePath, JsonSerializer.Serialize(this, new JsonSerializerOptions { WriteIndented = true }));
+            File.WriteAllText(FilePath, JsonSerializer.Serialize(this, JsonOpts));
         }
         catch { }
     }

@@ -1,0 +1,390 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using MarukoToolbox.Core;
+
+namespace MarukoToolbox.Tests;
+
+internal static class Program
+{
+    private static int _passed;
+    private static int _failed;
+
+    private static void Test(string name, Action body)
+    {
+        try
+        {
+            body();
+            _passed++;
+            Console.WriteLine($"  PASS  {name}");
+        }
+        catch (Exception ex)
+        {
+            _failed++;
+            Console.WriteLine($"  FAIL  {name}: {ex.Message}");
+        }
+    }
+
+    private static void Assert(bool cond, string msg = "Assertion failed")
+    {
+        if (!cond) throw new Exception(msg);
+    }
+
+    private static void AssertEq<T>(T actual, T expected, string msg = "")
+    {
+        if (!EqualityComparer<T>.Default.Equals(actual, expected))
+            throw new Exception($"{msg} expected={expected} actual={actual}");
+    }
+
+    private static int Main()
+    {
+        Console.WriteLine("MarukoToolbox Modern Unit Tests");
+        Console.WriteLine("===============================");
+
+        Test("Cmd.VideoStages: -frames:v MUST come after -i", () =>
+        {
+            var args = Cmd.VideoStages(new Cmd.VideoJob
+            {
+                Input = "in.mp4",
+                Output = "out.mp4",
+                FrameCount = 120,
+                Encoder = "x264",
+            })[0];
+            int idxI = args.IndexOf("-i");
+            int idxFrames = args.IndexOf("-frames:v");
+            Assert(idxI >= 0 && idxFrames > idxI, $"-frames:v ({idxFrames}) must appear after -i ({idxI})");
+            AssertEq(args[idxFrames + 1], "120");
+        });
+
+        Test("Cmd.VideoStages: Average bitrate works on NVENC/QSV/AMF/SVT-AV1/x264", () =>
+        {
+            foreach (var encId in new[] { "x264", "x265_10bit", "svt_av1_10bit", "nvenc_h265_10bit", "qsv_av1", "amf_h265" })
+            {
+                var args = Cmd.VideoStages(new Cmd.VideoJob
+                {
+                    Input = "in.mp4",
+                    Output = "out.mp4",
+                    Encoder = encId,
+                    RateMode = "bitrate",
+                    Bitrate = 3200,
+                    Speed = "slow",
+                })[0];
+                int idxB = args.IndexOf("-b:v");
+                Assert(idxB >= 0 && args[idxB + 1] == "3200k", $"Encoder {encId} missing -b:v 3200k: {string.Join(" ", args)}");
+            }
+        });
+
+        Test("Cmd.VideoStages: NVENC HEVC 10bit uses p010le pixel format and hvc1 tag in mp4", () =>
+        {
+            var args = Cmd.VideoStages(new Cmd.VideoJob
+            {
+                Input = "in.mp4",
+                Output = "out.mp4",
+                Container = "mp4",
+                Encoder = "nvenc_h265_10bit",
+                RateMode = "quality",
+                Quality = 22,
+            })[0];
+            int pix = args.IndexOf("-pix_fmt");
+            Assert(pix >= 0 && args[pix + 1] == "p010le", "NVENC HEVC 10bit must use p010le");
+            int tag = args.IndexOf("-tag:v");
+            Assert(tag >= 0 && args[tag + 1] == "hvc1", "HEVC in MP4 must set -tag:v hvc1");
+        });
+
+        Test("Cmd.VideoStages: Fractional FPS passes exact rational into -vf", () =>
+        {
+            var args = Cmd.VideoStages(new Cmd.VideoJob
+            {
+                Input = "in.mp4",
+                Output = "out.mp4",
+                TargetFps = "24000/1001",
+            })[0];
+            int vf = args.IndexOf("-vf");
+            Assert(vf >= 0 && args[vf + 1].Contains("fps=24000/1001"), "Expected fps=24000/1001 in -vf");
+        });
+
+        Test("Cmd.VideoStages: TargetSize computes accurate bitrate and 2-pass for software", () =>
+        {
+            var kbps = Cmd.ComputeBitrateForTargetSize(25, 100, 128, noAudio: false);
+            Assert(kbps is > 1800 and < 2000, $"Unexpected target bitrate: {kbps}");
+
+            var stages = Cmd.VideoStages(new Cmd.VideoJob
+            {
+                Input = "in.mp4",
+                Output = "out.mp4",
+                Encoder = "x264",
+                RateMode = "targetsize",
+                TargetSizeMb = 25,
+                SourceDuration = 100,
+                AudioMode = "aac",
+                AudioBitrate = 128,
+            });
+            AssertEq(stages.Count, 2, "Software TargetSize should run 2-pass");
+            Assert(stages[0].Contains("-pass") && stages[1].Contains("-pass"), "Both stages must contain -pass");
+        });
+
+        Test("Cmd.VideoStages: Soft subtitle vs Burn-in subtitle + Multi-track audio", () =>
+        {
+            var soft = Cmd.VideoStages(new Cmd.VideoJob
+            {
+                Input = "in.mkv",
+                Output = "out.mkv",
+                Container = "mkv",
+                SubtitleMode = "soft",
+                SubtitleFile = "sub.ass",
+                AudioTrackIndex = -1,
+            })[0];
+            Assert(soft.Contains("sub.ass") && soft.Contains("-c:s") && !soft.Contains("-vf"), "Soft subtitle should remux, not burn");
+            Assert(soft.Contains("0:a?"), "AudioTrackIndex=-1 should map all audio streams 0:a?");
+
+            var burn = Cmd.VideoStages(new Cmd.VideoJob
+            {
+                Input = "in.mp4",
+                Output = "out.mp4",
+                Container = "mp4",
+                SubtitleMode = "burn",
+                SubtitleFile = "sub.ass",
+            })[0];
+            Assert(burn.Contains("-vf") && burn.Contains("-sn"), "Burn subtitle should use -vf and -sn");
+        });
+
+        Test("Cmd.ValidateCompatibility: Burn-in MP4 allowed; WebM + x264/AAC caught", () =>
+        {
+            Assert(Cmd.ValidateCompatibility("x264", "mp4", "压制音频 (AAC)", "burn", "a.ass").Ok, "Burn-in in MP4 must be allowed");
+            var badWebm = Cmd.ValidateCompatibility("x264", "webm", "压制音频 (Opus)", "none");
+            Assert(!badWebm.Ok && badWebm.SuggestedContainer == "mkv", "x264 in WebM must be flagged");
+            var badAudio = Cmd.ValidateCompatibility("vp9", "webm", "压制音频 (AAC)", "none");
+            Assert(!badAudio.Ok && badAudio.SuggestedAudioMode == "压制音频 (Opus)", "AAC in WebM must suggest Opus");
+        });
+
+        Test("Cmd.AudioExtensionFor & AudioEncode: Formats + Loudnorm + SampleRate/Channels", () =>
+        {
+            AssertEq(Cmd.AudioExtensionFor("AAC"), ".m4a");
+            AssertEq(Cmd.AudioExtensionFor("Opus"), ".opus");
+            AssertEq(Cmd.AudioExtensionFor("MP3"), ".mp3");
+            AssertEq(Cmd.AudioExtensionFor("FLAC"), ".flac");
+            AssertEq(Cmd.AudioExtensionFor("ALAC"), ".m4a");
+            AssertEq(Cmd.AudioExtensionFor("WAV"), ".wav");
+
+            var args = Cmd.AudioEncode("a.wav", "a.opus", "Opus", 128, "", loudnorm: true, sampleRate: 48000, channels: 2);
+            Assert(args.Contains("libopus") && args.Contains("-af") && args.Contains("-ar") && args.Contains("-ac"),
+                "AudioEncode should apply libopus, loudnorm, sample rate, and channels");
+        });
+
+        Test("Cmd.MuxTracks: Audio-less MKV + Subtitle maps input index 1 (NOT 2!)", () =>
+        {
+            var args = Cmd.Mux("v.mp4", null, "s.ass", "out.mkv", "原样", "原样");
+            Assert(args.Contains("0:v:0"), "Must map video 0:v:0");
+            Assert(args.Contains("1:0"), $"Audio-less subtitle must map 1:0, got: {string.Join(" ", args)}");
+            Assert(!args.Contains("2:s:0"), "Must NOT hardcode 2:s:0 when audio is absent");
+        });
+
+        Test("Cmd.MuxTracks: Multi-track delay, language, title, default", () =>
+        {
+            var args = Cmd.MuxTracks(new[]
+            {
+                new MuxTrackInput("v.mkv", "video", 0),
+                new MuxTrackInput("a1.flac", "audio", 0, "jpn", "Japanese", true, 0.25),
+                new MuxTrackInput("s1.ass", "subtitle", 0, "chi", "简中", true, -0.5),
+            }, "out.mkv", "mkv");
+            Assert(args.Contains("-itsoffset") && args.Contains("0.25") && args.Contains("-0.5"), "Per-track delay expected");
+            Assert(args.Contains("language=jpn") && args.Contains("language=chi"), "Track language metadata expected");
+        });
+
+        Test("Cmd.OnePic / Clip / Rotate / GIF / WebP / Convert", () =>
+        {
+            var op = Cmd.OnePic("img.png", "a.mp3", "out.mp4", 1, 23, 160, false, maxSeconds: 30, fitWidth: 1920, fitHeight: 1080);
+            Assert(op.Contains("-t") && op.Contains("30") && !op.Contains("-shortest"), "OnePic maxSeconds must use -t");
+
+            var clipFast = Cmd.Clip("in.mp4", "out.mp4", "00:00:05", "00:00:15", reencode: false);
+            Assert(clipFast.Contains("copy") && clipFast.Contains("make_zero"), "Lossless clip expected");
+
+            var clipRe = Cmd.Clip("in.mp4", "out.mp4", "00:00:05", "00:00:15", reencode: true);
+            Assert(clipRe.Contains("libx264") && !clipRe.Contains("copy"), "Reencode clip expected");
+
+            var rotFast = Cmd.Rotate("in.mp4", "out.mp4", "顺时针90度", losslessMetadata: true);
+            Assert(rotFast.Contains("-display_rotation") && rotFast.Contains("copy"), "Lossless rotate expected");
+
+            var flip = Cmd.Rotate("in.mp4", "out.mp4", "水平翻转", losslessMetadata: true);
+            Assert(flip.Contains("hflip") && flip.Contains("libx264"), "Flips must always re-encode");
+
+            var gif = Cmd.ToAnimatedImage("in.mp4", "out.gif", "gif", 12, 480, 1, 4);
+            Assert(gif.Contains("-filter_complex") && gif.Any(x => x.Contains("palettegen")), "GIF must use palettegen");
+
+            var webp = Cmd.ToAnimatedImage("in.mp4", "out.webp", "webp", 12, 480, 0, 3);
+            Assert(webp.Contains("libwebp"), "WebP must use libwebp");
+
+            var conv = Cmd.Convert("in.flv", "out.mp4", "mp4", false, 160, threads: 4);
+            Assert(conv.Contains("-threads") && conv.Contains("4"), "Convert must respect threads");
+        });
+
+        Test("FilterBuilder: FFmpeg filtergraph + VapourSynth + modern AviSynth+ (no DirectShowSource)", () =>
+        {
+            var fs = new FilterSpec
+            {
+                VideoPath = "C:\\vid\\a.mp4",
+                EnableColor = true,
+                Brightness = 0.1,
+                EnableResize = true,
+                Width = 1280,
+                Height = 720,
+                EnableCrop = true,
+                CropExpr = "8,0,-8,0",
+                EnableDeinterlace = true,
+                EnableDeband = true,
+            };
+            var vf = FilterBuilder.BuildFfmpegFilter(fs);
+            Assert(vf.Contains("bwdif") && vf.Contains("crop=iw-16:ih-0:8:0") && vf.Contains("scale=1280:720") && vf.Contains("eq=") && vf.Contains("gradfun"),
+                "Unexpected FFmpeg filtergraph: " + vf);
+
+            var vpy = FilterBuilder.BuildVapourSynthScript(fs);
+            Assert(vpy.Contains("LWLibavSource"), "VapourSynth should use LWLibavSource");
+
+            var avs = FilterBuilder.BuildAviSynthPlusScript(fs);
+            Assert(avs.Contains("LSMASHVideoSource") && !avs.Contains("DirectShowSource"), "AviSynth+ must replace DirectShowSource");
+        });
+
+        Test("Runner.FfmpegProgressParser parses structured -progress pipe:1 output", () =>
+        {
+            var p = new FfmpegProgressParser();
+            Assert(!p.Feed("frame=125", out _), "frame should not flush");
+            Assert(!p.Feed("fps=62.5", out _), "fps should not flush");
+            Assert(!p.Feed("total_size=5242880", out _), "total_size should not flush");
+            Assert(!p.Feed("out_time_us=5000000", out _), "out_time_us should not flush");
+            Assert(!p.Feed("speed=2.50x", out _), "speed should not flush");
+            Assert(p.Feed("progress=continue", out var s), "progress=continue should flush sample");
+            AssertEq(s.Frame, 125L);
+            Assert(Math.Abs(s.Fps - 62.5) < 0.01);
+            Assert(Math.Abs(s.OutTimeSeconds - 5.0) < 0.001);
+            Assert(Math.Abs(s.Speed - 2.5) < 0.01);
+            AssertEq(s.TotalSizeBytes, 5242880L);
+            Assert(!s.IsEnd);
+        });
+
+        Test("Encoders: ParseEncoderList, Resolve legacy IDs, MapSpeed", () =>
+        {
+            var parsed = Encoders.ParseEncoderList(" V..... libx264 H.264\n V....D hevc_nvenc NVENC\n A..... aac Audio\n");
+            Assert(parsed.Contains("libx264") && parsed.Contains("hevc_nvenc") && !parsed.Contains("aac"), "Parser failed");
+
+            AssertEq(Encoders.Resolve("x265_64-10bit[gcc].exe").Id, "x265_10bit");
+            AssertEq(Encoders.Resolve("nvenc_h265_10bit").PixelFormat, "p010le");
+            AssertEq(Encoders.MapSpeed(Encoders.FindById("svt_av1"), "medium"), "6");
+            AssertEq(Encoders.MapSpeed(Encoders.FindById("nvenc_h264"), "slow"), "p6");
+            AssertEq(Encoders.MapSpeed(Encoders.FindById("amf_h265"), "fast"), "speed");
+        });
+
+        Test("Ff.ParseFfprobeJson detects HDR10, chapters, attachments, stream TypeIndex", () =>
+        {
+            const string json = """
+            {
+              "format": { "format_long_name": "Matroska", "duration": "120.5", "size": "104857600", "bit_rate": "6961000" },
+              "streams": [
+                { "index": 0, "codec_type": "video", "codec_name": "hevc", "width": 3840, "height": 2160, "avg_frame_rate": "24000/1001", "pix_fmt": "yuv420p10le", "color_transfer": "smpte2084", "side_data_list": [{ "side_data_type": "Mastering display metadata" }] },
+                { "index": 1, "codec_type": "audio", "codec_name": "flac", "channels": 2, "sample_rate": "48000", "tags": { "language": "jpn" } },
+                { "index": 2, "codec_type": "subtitle", "codec_name": "ass", "tags": { "language": "chi" } },
+                { "index": 3, "codec_type": "attachment", "codec_name": "ttf", "tags": { "filename": "font.ttf", "mimetype": "application/x-truetype-font" } }
+              ],
+              "chapters": [{ "start_time": "0.0", "end_time": "60.0", "tags": { "title": "OP" } }]
+            }
+            """;
+            var mi = Ff.ParseFfprobeJson(json, "movie.mkv");
+            Assert(mi != null, "Expected MediaInfo");
+            Assert(mi!.Video!.IsHdr && mi.Video.HdrLabel == "HDR10", "Expected HDR10 detection");
+            AssertEq(mi.Video.EffectiveBitDepth, 10);
+            AssertEq(mi.Audios.Count, 1);
+            AssertEq(mi.Subs.Count, 1);
+            AssertEq(mi.Attachments.Count, 1);
+            AssertEq(mi.Chapters.Count, 1);
+            AssertEq(Cmd.ExtractExtensionFor(mi.Audios[0]), ".flac");
+            AssertEq(Cmd.ExtractExtensionFor(mi.Subs[0]), ".ass");
+            AssertEq(Cmd.ExtractExtensionFor(mi.Attachments[0]), ".ttf");
+        });
+
+        Test("Presets: Categorized built-ins, SpecTags, and auto-switch to Custom on ANY param change", () =>
+        {
+            Assert(Presets.BuiltIns.Count >= 8, "Expected rich built-in preset catalog");
+            foreach (var p in Presets.BuiltIns)
+            {
+                Assert(!string.IsNullOrWhiteSpace(p.Name) && !string.IsNullOrWhiteSpace(p.Category), "Preset name/category required");
+                Assert(p.SpecTags().Count >= 3, $"Preset {p.Name} should produce spec badges");
+            }
+
+            var hevc = Presets.BuiltIns.First(p => p.EncoderId == "x265_10bit");
+            var exact = new PresetSnapshot(
+                Engine: "ffmpeg",
+                EncoderId: "x265_10bit",
+                Speed: hevc.Speed,
+                RateMode: hevc.RateMode,
+                Quality: hevc.Quality,
+                Bitrate: hevc.Bitrate,
+                TargetSizeMb: hevc.TargetSizeMb,
+                Container: hevc.Container,
+                KeepFps: true,
+                FpsText: "保持原帧率",
+                KeepResolution: true,
+                Width: 3840, // different source resolution must NOT break KeepResolution=true preset!
+                Height: 2160,
+                AudioMode: hevc.AudioMode,
+                AudioBitrate: hevc.AudioBitrate,
+                HdrToSdr: false,
+                Deinterlace: false);
+
+            Assert(hevc.Matches(exact), "Exact parameters (with arbitrary source width/height when KeepResolution=true) must match");
+            Assert(!hevc.Matches(exact with { Quality = hevc.Quality - 1 }), "Changing CRF must invalidate preset -> Custom");
+            Assert(!hevc.Matches(exact with { Speed = "fast" }), "Changing Speed must invalidate preset -> Custom");
+            Assert(!hevc.Matches(exact with { Container = "mkv" }), "Changing Container must invalidate preset -> Custom");
+            Assert(!hevc.Matches(exact with { EncoderId = "x264" }), "Changing Encoder must invalidate preset -> Custom");
+            Assert(!hevc.Matches(exact with { Engine = "handbrake" }), "Changing Engine must invalidate preset -> Custom");
+            Assert(!hevc.Matches(exact with { KeepResolution = false }), "Disabling KeepResolution must invalidate preset -> Custom");
+            Assert(!hevc.Matches(exact with { KeepFps = false, FpsText = "60" }), "Changing FPS must invalidate preset -> Custom");
+            Assert(!hevc.Matches(exact with { AudioBitrate = 320 }), "Changing AudioBitrate must invalidate preset -> Custom");
+            Assert(!hevc.Matches(exact with { HdrToSdr = true }), "Enabling HDR->SDR must invalidate preset -> Custom");
+            Assert(!hevc.Matches(exact with { Deinterlace = true }), "Enabling Deinterlace must invalidate preset -> Custom");
+
+            var p1080 = Presets.BuiltIns.First(p => !p.KeepResolution && p.Width == 1920 && p.Height == 1080);
+            var s1080 = new PresetSnapshot("ffmpeg", p1080.EncoderId, p1080.Speed, p1080.RateMode, p1080.Quality, p1080.Bitrate, p1080.TargetSizeMb, p1080.Container, true, "保持原帧率", false, 1920, 1080, p1080.AudioMode, p1080.AudioBitrate, false, false);
+            Assert(p1080.Matches(s1080), "1080p preset must match 1920x1080");
+            Assert(!p1080.Matches(s1080 with { Width = 1280, Height = 720 }), "Changing 1080p resolution to 720p must invalidate preset -> Custom");
+        });
+
+        Test("Encoders & HbCatalog: Container/encoder compatibility matrix (PR #3)", () =>
+        {
+            AssertEq(Encoders.GetCompatibility("x264", "mp4"), EncoderCompatibility.Supported);
+            AssertEq(Encoders.GetCompatibility("x264", "mkv"), EncoderCompatibility.Supported);
+            AssertEq(Encoders.GetCompatibility("x264", "webm"), EncoderCompatibility.Unsupported);
+            AssertEq(Encoders.GetCompatibility("x264_10bit", "mp4"), EncoderCompatibility.Warning);
+            AssertEq(Encoders.GetCompatibility("x265_12bit", "mp4"), EncoderCompatibility.Warning);
+            AssertEq(Encoders.GetCompatibility("vp9", "mp4"), EncoderCompatibility.Unsupported);
+            AssertEq(Encoders.GetCompatibility("vp9", "mkv"), EncoderCompatibility.Supported);
+            AssertEq(Encoders.GetCompatibility("vp9", "webm"), EncoderCompatibility.Supported);
+            AssertEq(Encoders.GetCompatibility("nvenc_av1", "webm"), EncoderCompatibility.Supported);
+            AssertEq(Encoders.GetCompatibility("nvenc_av1", "mov"), EncoderCompatibility.Unsupported);
+            AssertEq(Encoders.GetCompatibility("x264", "mov", "ffmpeg"), EncoderCompatibility.Supported);
+            AssertEq(Encoders.GetCompatibility("x264", "mov", "handbrake"), EncoderCompatibility.Unsupported);
+
+            AssertEq(Encoders.PreferredContainerFor("vp9"), "mkv");
+            AssertEq(Encoders.PreferredContainerFor("x264"), "mp4");
+            Assert(Encoders.CompatibilityTip("x264", "webm", forContainerOption: true) != null, "Unsupported pair must return tooltip");
+            Assert(Encoders.CompatibilityTip("x264", "mp4", forContainerOption: true) == null, "Supported pair must return null tooltip");
+
+            AssertEq(HbCatalog.GetCompatibility("x264_10bit", "mp4"), HbCompatibility.Warning);
+            AssertEq(HbCatalog.GetCompatibility("VP9", "mp4"), HbCompatibility.Unsupported);
+            AssertEq(HbCatalog.PreferredContainerFor("VP9"), "mkv");
+        });
+
+        Test("L: Bilingual T() and F() formatting", () =>
+        {
+            L.SetLanguage(L.English);
+            AssertEq(L.T("任务队列"), "Task queue");
+            AssertEq(L.F("音轨 {0}", "Audio {0}", 2), "Audio 2");
+            L.SetLanguage(L.Chinese);
+            AssertEq(L.T("任务队列"), "任务队列");
+            AssertEq(L.F("音轨 {0}", "Audio {0}", 2), "音轨 2");
+        });
+
+        Console.WriteLine($"-------------------------------");
+        Console.WriteLine($"Total: {_passed + _failed}, Passed: {_passed}, Failed: {_failed}");
+        return _failed == 0 ? 0 : 1;
+    }
+}

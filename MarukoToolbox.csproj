@@ -2,7 +2,7 @@
   <PropertyGroup>
     <AssemblyTitle>小丸工具箱 Modern</AssemblyTitle>
     <Product>小丸工具箱 Modern (MarukoToolboxModern)</Product>
-    <Description>小丸工具箱 Modern - WinUI 3 视频压制工具箱</Description>
+    <Description>小丸工具箱 Modern - WinUI 3 全能音视频压制工具箱（FFmpeg 主核心 + 可选 HandBrake）</Description>
     <OutputType>WinExe</OutputType>
     <TargetFramework>net10.0-windows10.0.19041.0</TargetFramework>
     <TargetPlatformMinVersion>10.0.17763.0</TargetPlatformMinVersion>
@@ -25,10 +25,10 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <!-- HandBrake.Interop is a project reference; keep its sources out of this project's glob. -->
-    <Compile Remove="HandBrake.Interop\**\*.cs" />
-    <None Remove="HandBrake.Interop\**\*" />
-    <Page Remove="HandBrake.Interop\**\*.xaml" />
+    <!-- Keep HandBrake.Interop and standalone test project out of the main WinUI project glob. -->
+    <Compile Remove="HandBrake.Interop\**\*.cs;tests\**\*.cs" />
+    <None Remove="HandBrake.Interop\**\*;tests\**\*" />
+    <Page Remove="HandBrake.Interop\**\*.xaml;tests\**\*.xaml" />
   </ItemGroup>
 
   <ItemGroup>
@@ -39,7 +39,7 @@
     <None Include="使用说明.md" CopyToPublishDirectory="PreserveNewest" Link="使用说明.md" />
     <None Include="CREDITS.md" CopyToPublishDirectory="PreserveNewest" Link="CREDITS.md" />
     <None Include="LICENSE" CopyToPublishDirectory="PreserveNewest" Link="LICENSE" />
-    <!-- Keep HandBrake's notices beside the redistributed libhb binary. -->
+    <!-- Keep HandBrake's notices beside the redistributed optional libhb binary. -->
     <None Include="tools\handbrake\doc\**\*" CopyToPublishDirectory="PreserveNewest" Link="licenses\HandBrake\%(RecursiveDir)%(Filename)%(Extension)" />
   </ItemGroup>
 
@@ -51,8 +51,9 @@
     <PackageReference Include="Microsoft.WindowsAppSDK" Version="2.6.5" />
     <PackageReference Include="Microsoft.Windows.SDK.BuildTools" Version="10.0.28000.2957" />
   </ItemGroup>
-  <!-- 发布目录保持干净：去掉调试符号、只留简体中文资源、删掉多余语言目录。 -->
+
+  <!-- 发布目录裁剪：去掉调试符号、只留中英文资源并严格校验目标目录。 -->
   <Target Name="TrimPublish" AfterTargets="Publish">
-    <Exec Command="powershell -NoProfile -ExecutionPolicy Bypass -File &quot;$(MSBuildProjectDirectory)\scripts\trim-publish.ps1&quot; -Dir &quot;$(PublishDir).&quot;"
-          ContinueOnError="true" />
-  </Target></Project>
+    <Exec Command="powershell -NoProfile -ExecutionPolicy Bypass -File &quot;$(MSBuildProjectDirectory)\scripts\trim-publish.ps1&quot; -Dir &quot;$(PublishDir).&quot;" />
+  </Target>
+</Project>

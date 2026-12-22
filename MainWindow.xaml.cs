@@ -1,19 +1,22 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
+using System.Threading;
+using System.Threading.Tasks;
+using MarukoToolbox.Core;
 using MarukoToolbox.Pages;
 using Microsoft.UI;
 using Microsoft.UI.Composition.SystemBackdrops;
-using Microsoft.UI.Windowing;
 using Microsoft.UI.Dispatching;
+using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
 using Windows.Graphics;
-using Windows.UI;
 
 namespace MarukoToolbox;
 
@@ -22,93 +25,6 @@ public sealed partial class MainWindow : Window
     private static readonly string[] Order = { "video", "audio", "common", "mux", "extract", "avs", "mediainfo", "settings", "help" };
     private readonly Dictionary<string, UserControl> _pages = new();
 
-    public MainWindow()
-    {
-        App.Trace("MainWindow: ctor start");
-        InitializeComponent();
-        App.Trace("MainWindow: InitializeComponent ok");
-        Title = Core.L.T("小丸工具箱 Modern");
-
-        // Modern Windows 11 chrome: the app draws into the title bar area and uses Mica as backdrop.
-        try
-        {
-            ExtendsContentIntoTitleBar = true;
-            SetTitleBar(AppTitleBar);
-            SystemBackdrop = new MicaBackdrop { Kind = MicaKind.BaseAlt };
-            App.Trace("MainWindow: mica ok");
-        }
-        catch (Exception ex)
-        {
-            App.Trace("MainWindow: mica failed " + ex.Message);
-        }
-
-        try
-        {
-            var icon = Path.Combine(AppContext.BaseDirectory, "Assets", "app-44.png");
-            if (File.Exists(icon)) AppIcon.Source = new BitmapImage(new Uri(icon));
-        }
-        catch (Exception ex)
-        {
-            App.Trace("MainWindow: icon failed " + ex.Message);
-        }
-
-        ApplyTheme();
-
-        // Resize only after the window has been activated: DisplayArea/AppWindow are not
-        // reliable inside the constructor, which used to leave the window maximized.
-        _startCompact = Array.IndexOf(Environment.GetCommandLineArgs(), "--compact") >= 0;
-        _saveBoundsTimer = DispatcherQueue.CreateTimer();
-        _saveBoundsTimer.Interval = TimeSpan.FromMilliseconds(500);
-        _saveBoundsTimer.IsRepeating = false;
-        _saveBoundsTimer.Tick += OnSaveBoundsTick;
-        AppWindow.Changed += OnAppWindowChanged;
-        AppWindow.Closing += OnAppWindowClosing;
-        Closed += OnWindowClosed;
-        Root.Loaded += OnRootLoaded;
-        Activated += (_, _) =>
-        {
-            if (_sizedOnce) return;
-            _sizedOnce = true;
-            ApplyMinimumWindowSize(force: true);
-            EnsureXamlRootHooked();
-
-            try
-            {
-                var icoPath = System.IO.Path.Combine(AppContext.BaseDirectory, "Assets", "app.ico");
-                if (System.IO.File.Exists(icoPath)) AppWindow.SetIcon(icoPath);
-            }
-            catch (Exception ex) { App.Trace("main icon failed: " + ex.Message); }
-
-            RestoreOrInitializeWindow();
-            SyncPaneToWidth(Nav.ActualWidth);
-        };
-
-        Root.ActualThemeChanged += (_, _) =>
-        {
-            if (_applyingTheme) return;
-            Core.S.UseTheme(ResolveDark());
-            DeferRebuild();
-        };
-
-        // PaneDisplayMode="Auto" (like DiskInfo): a wide window expands the pane, a narrow one
-        // falls back to the compact icon rail. A manual collapse is not sticky: the next
-        // width crossing re-syncs the pane.
-        Nav.SizeChanged += (_, e) => SyncPaneToWidth(e.NewSize.Width);
-        SyncPaneToWidth(Nav.ActualWidth);
-
-        foreach (var item in AllNavItems())
-        {
-            if (item.Tag is string tag && NavText.TryGetValue(tag, out var zh)) item.Content = Core.L.T(zh);
-        }
-        try { AppTitle.Text = Core.L.T("小丸工具箱 Modern"); } catch { }
-        Nav.SelectedItem = AllNavItems().First(i => (i.Tag as string) == "video");
-        App.Trace("MainWindow: nav ok");
-    }
-
-    // Items live in MenuItems or FooterMenuItems (help/settings sit at the bottom).
-    private IEnumerable<NavigationViewItem> AllNavItems() =>
-        Nav.MenuItems.Concat(Nav.FooterMenuItems).OfType<NavigationViewItem>();
-
     private static readonly Dictionary<string, string> NavText = new()
     {
         ["video"] = "视频",
@@ -116,32 +32,19 @@ public sealed partial class MainWindow : Window
         ["common"] = "常用",
         ["mux"] = "封装",
         ["extract"] = "抽取",
-        ["avs"] = "AVS",
+        ["avs"] = "滤镜/脚本",
         ["mediainfo"] = "MediaInfo",
         ["settings"] = "设置",
         ["help"] = "帮助",
     };
 
-    /// <summary>Switches the whole shell (title, nav labels, every page) to the current language.</summary>
-    public void ApplyLanguage()
-    {
-        Title = Core.L.T("小丸工具箱 Modern");
-        try { AppTitle.Text = Core.L.T("小丸工具箱 Modern"); } catch { }
-        foreach (var item in AllNavItems())
-        {
-            if (item.Tag is string tag && NavText.TryGetValue(tag, out var zh)) item.Content = Core.L.T(zh);
-        }
-
-        _pages.Clear();
-        RebuildCurrentPage();
-    }
-    private const int DefaultLogicalWidth = 940;
-    private const int CompactLogicalWidth = 760;
-    private const int DefaultLogicalHeight = 640;
+    private const int DefaultLogicalWidth = 1020;
+    private const int CompactLogicalWidth = 780;
+    private const int DefaultLogicalHeight = 700;
     private const int MinLogicalWidth = 760;
-    private const int MinLogicalHeight = 480;
-    private const double MaxStartupWidthRatio = 0.85;
-    private const double MaxStartupHeightRatio = 0.78;
+    private const int MinLogicalHeight = 520;
+    private const double MaxStartupWidthRatio = 0.88;
+    private const double MaxStartupHeightRatio = 0.84;
     private const double ExpandedThreshold = 900;
 
     private readonly bool _startCompact;
@@ -158,357 +61,332 @@ public sealed partial class MainWindow : Window
     private double _lastMinScale;
     private RectInt32 _lastWorkArea;
     private XamlRoot? _hookedXamlRoot;
+    private IntPtr _hwnd;
 
-    private void OnWindowClosed(object sender, WindowEventArgs args)
+    // On-demand popup window for encoding/batch tasks (only opened when a job starts)
+    private TaskQueueWindow? _queueWindow;
+    private bool _downloadingFfmpeg;
+
+    public MainWindow()
     {
-        if (_saveBoundsTimer is { } timer)
-        {
-            timer.Stop();
-            timer.Tick -= OnSaveBoundsTick;
-            _saveBoundsTimer = null;
-        }
-        AppWindow.Changed -= OnAppWindowChanged;
-        AppWindow.Closing -= OnAppWindowClosing;
-        Root.Loaded -= OnRootLoaded;
-        if (_hookedXamlRoot is { } xamlRoot)
-        {
-            xamlRoot.Changed -= OnXamlRootChanged;
-            _hookedXamlRoot = null;
-        }
-        SaveWindowPlacement();
-    }
+        App.Trace("MainWindow: ctor start");
+        InitializeComponent();
+        Title = L.T("小丸工具箱 Modern");
 
-    private void OnAppWindowClosing(AppWindow sender, AppWindowClosingEventArgs args)
-    {
-        _saveBoundsTimer?.Stop();
-        CaptureWindowPlacement();
-        SaveWindowPlacement();
-    }
-
-    private void OnSaveBoundsTick(DispatcherQueueTimer sender, object args)
-    {
-        SaveWindowPlacement();
-    }
-
-    private void OnAppWindowChanged(AppWindow sender, AppWindowChangedEventArgs args)
-    {
-        if (!_sizedOnce || _restoringWindow || _startCompact) return;
-        if (!(args.DidSizeChange || args.DidPositionChange || args.DidPresenterChange)) return;
-
-        if (args.DidPositionChange) ApplyMinimumWindowSize();
-        if (CaptureWindowPlacement() && _saveBoundsTimer is { } timer)
-        {
-            timer.Stop();
-            timer.Start();
-        }
-    }
-
-    private bool CaptureWindowPlacement()
-    {
-        if (_startCompact) return false;
         try
         {
-            if (AppWindow.Presenter is OverlappedPresenter op)
-            {
-                if (op.State == OverlappedPresenterState.Minimized) return false;
-                if (op.State == OverlappedPresenterState.Maximized)
-                {
-                    _windowMaximized = true;
-                    return _hasNormalBounds;
-                }
-                _windowMaximized = false;
-            }
-
-            var sz = AppWindow.Size;
-            var pos = AppWindow.Position;
-            if (sz.Width > 0 && sz.Height > 0 && pos.X > -30000 && pos.Y > -30000)
-            {
-                var scale = GetWindowScale();
-                _lastNormalX = pos.X;
-                _lastNormalY = pos.Y;
-                _lastNormalLogicalW = Math.Max(MinLogicalWidth, (int)Math.Round(sz.Width / scale));
-                _lastNormalLogicalH = Math.Max(MinLogicalHeight, (int)Math.Round(sz.Height / scale));
-                _hasNormalBounds = true;
-            }
+            ExtendsContentIntoTitleBar = true;
+            SetTitleBar(AppTitleBar);
+            SystemBackdrop = new MicaBackdrop { Kind = MicaKind.BaseAlt };
         }
-        catch (Exception ex)
-        {
-            App.Trace("capture placement failed " + ex.Message);
-        }
-        return _hasNormalBounds;
-    }
+        catch (Exception ex) { App.Trace("MainWindow: mica failed " + ex.Message); }
 
-    private void SaveWindowPlacement()
-    {
-        if (_startCompact || !_hasNormalBounds) return;
-        var s = App.Settings;
-        if (s.WindowWidth == _lastNormalLogicalW &&
-            s.WindowHeight == _lastNormalLogicalH &&
-            s.WindowX == _lastNormalX &&
-            s.WindowY == _lastNormalY &&
-            s.WindowMaximized == _windowMaximized)
-        {
-            return;
-        }
-
-        s.WindowWidth = _lastNormalLogicalW;
-        s.WindowHeight = _lastNormalLogicalH;
-        s.WindowX = _lastNormalX;
-        s.WindowY = _lastNormalY;
-        s.WindowMaximized = _windowMaximized;
-        s.Save();
-        App.Trace($"placement saved: {_lastNormalLogicalW}x{_lastNormalLogicalH} at ({_lastNormalX},{_lastNormalY}) max={_windowMaximized}");
-    }
-
-    private bool TryGetWorkAreaForRect(RectInt32 rect, out RectInt32 work)
-    {
         try
         {
-            var area = DisplayArea.GetFromRect(rect, DisplayAreaFallback.Primary);
-            work = area.WorkArea;
-            if (work.Width > 0 && work.Height > 0) return true;
-        }
-        catch (Exception ex)
-        {
-            App.Trace("display area rect failed " + ex.Message);
-        }
-        return TryGetWorkArea(out work);
-    }
-
-    private void RestoreOrInitializeWindow()
-    {
-        _restoringWindow = true;
-        try
-        {
-            var s = App.Settings;
-            if (!_startCompact && s.WindowWidth is > 0 and var savedW && s.WindowHeight is > 0 and var savedH)
-            {
-                var scale = GetWindowScale();
-                RectInt32 work;
-                bool hasWorkArea;
-                if (s.WindowX.HasValue && s.WindowY.HasValue)
-                {
-                    var probe = new RectInt32(
-                        s.WindowX.Value,
-                        s.WindowY.Value,
-                        Math.Max(1, (int)Math.Round(savedW * scale)),
-                        Math.Max(1, (int)Math.Round(savedH * scale)));
-                    hasWorkArea = TryGetWorkAreaForRect(probe, out work);
-                }
-                else
-                {
-                    hasWorkArea = TryGetWorkArea(out work);
-                }
-
-                var (minW, minH) = ComputeMinimumPhysicalSize(scale, work, hasWorkArea);
-                int w = (int)Math.Round(savedW * scale);
-                int h = (int)Math.Round(savedH * scale);
-                if (hasWorkArea)
-                {
-                    w = Math.Clamp(w, minW, work.Width);
-                    h = Math.Clamp(h, minH, work.Height);
-                }
-                else
-                {
-                    w = Math.Max(minW, w);
-                    h = Math.Max(minH, h);
-                }
-
-                int x = 0, y = 0;
-                if (hasWorkArea)
-                {
-                    if (s.WindowX.HasValue && s.WindowY.HasValue)
-                    {
-                        x = Math.Clamp(s.WindowX.Value, work.X, work.X + Math.Max(0, work.Width - w));
-                        y = Math.Clamp(s.WindowY.Value, work.Y, work.Y + Math.Max(0, work.Height - h));
-                    }
-                    else
-                    {
-                        x = work.X + Math.Max(0, (work.Width - w) / 2);
-                        y = work.Y + Math.Max(0, (work.Height - h) / 2);
-                    }
-                    AppWindow.Move(new PointInt32(x, y));
-
-                    var newScale = GetWindowScale();
-                    if (Math.Abs(newScale - scale) >= 0.001)
-                    {
-                        scale = newScale;
-                        ApplyMinimumWindowSize(force: true);
-                        (minW, minH) = ComputeMinimumPhysicalSize(scale, work, hasWorkArea);
-                        w = Math.Clamp((int)Math.Round(savedW * scale), minW, work.Width);
-                        h = Math.Clamp((int)Math.Round(savedH * scale), minH, work.Height);
-                        x = Math.Clamp(x, work.X, work.X + Math.Max(0, work.Width - w));
-                        y = Math.Clamp(y, work.Y, work.Y + Math.Max(0, work.Height - h));
-                        AppWindow.Move(new PointInt32(x, y));
-                    }
-                }
-
-                AppWindow.Resize(new SizeInt32(w, h));
-                _lastNormalX = x;
-                _lastNormalY = y;
-                _lastNormalLogicalW = Math.Max(MinLogicalWidth, savedW);
-                _lastNormalLogicalH = Math.Max(MinLogicalHeight, savedH);
-                _hasNormalBounds = true;
-                _windowMaximized = false;
-
-                if (s.WindowMaximized && AppWindow.Presenter is OverlappedPresenter op)
-                {
-                    op.Maximize();
-                    _windowMaximized = true;
-                }
-
-                if (!AppWindow.IsVisible) AppWindow.Show();
-                App.Trace($"placement restored: {w}x{h} at ({x},{y}) logical={savedW}x{savedH} max={_windowMaximized} @{scale:0.##}");
-                return;
-            }
-
-            ResizeForDpi(_startCompact ? CompactLogicalWidth : DefaultLogicalWidth, DefaultLogicalHeight);
-            if (!_startCompact) CaptureWindowPlacement();
-        }
-        catch (Exception ex)
-        {
-            App.Trace("restore placement failed " + ex.Message);
-            ResizeForDpi(_startCompact ? CompactLogicalWidth : DefaultLogicalWidth, DefaultLogicalHeight);
-        }
-        finally
-        {
-            _restoringWindow = false;
-        }
-    }
-
-    private void OnRootLoaded(object sender, RoutedEventArgs e)
-    {
-        EnsureXamlRootHooked();
-        ApplyMinimumWindowSize();
-    }
-
-    private void EnsureXamlRootHooked()
-    {
-        if (Root.XamlRoot is { } xamlRoot && _hookedXamlRoot is null)
-        {
-            _hookedXamlRoot = xamlRoot;
-            xamlRoot.Changed += OnXamlRootChanged;
-        }
-    }
-
-    private void OnXamlRootChanged(XamlRoot sender, XamlRootChangedEventArgs args)
-    {
-        ApplyMinimumWindowSize();
-    }
-
-    private double GetWindowScale()
-    {
-        try
-        {
-            var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
-            uint dpi = GetDpiForWindow(hwnd);
-            if (dpi > 0) return dpi / 96.0;
+            var icon = Path.Combine(AppContext.BaseDirectory, "Assets", "app-44.png");
+            if (File.Exists(icon)) AppIcon.Source = new BitmapImage(new Uri(icon));
         }
         catch { }
 
-        var rasterScale = Root.XamlRoot?.RasterizationScale ?? 0;
-        return rasterScale > 0 ? rasterScale : 1.0;
-    }
-
-    private bool TryGetWorkArea(out RectInt32 work)
-    {
-        try
+        // Wire TaskQueue dispatcher to this UI window
+        TaskQueue.UiDispatcher = action =>
         {
-            var area = DisplayArea.GetFromWindowId(AppWindow.Id, DisplayAreaFallback.Primary);
-            work = area.WorkArea;
-            return work.Width > 0 && work.Height > 0;
-        }
-        catch (Exception ex)
-        {
-            App.Trace("display area failed " + ex.Message);
-            work = default;
-            return false;
-        }
-    }
+            if (DispatcherQueue.HasThreadAccess) action();
+            else DispatcherQueue.TryEnqueue(() => action());
+        };
+        TaskQueue.Current.SummaryChanged += OnQueueSummaryChanged;
+        TaskQueue.Current.QueueOpenedRequested += OnQueueOpenedRequested;
+        TaskQueue.Current.AllJobsCompleted += OnAllJobsCompleted;
 
-    private (int MinW, int MinH) ComputeMinimumPhysicalSize(double scale, RectInt32 work, bool hasWorkArea)
-    {
-        var minW = (int)Math.Round(MinLogicalWidth * scale);
-        var minH = (int)Math.Round(MinLogicalHeight * scale);
-        if (hasWorkArea)
-        {
-            var margin = (int)Math.Round(24 * scale);
-            minW = Math.Min(minW, Math.Max(320, work.Width - margin));
-            minH = Math.Min(minH, Math.Max(320, work.Height - margin));
-        }
-        return (minW, minH);
-    }
+        ApplyTheme();
+        BuildBanner();
 
-    private void ApplyMinimumWindowSize(bool force = false)
-    {
-        try
-        {
-            if (AppWindow.Presenter is not OverlappedPresenter op) return;
-            if (!op.IsResizable) op.IsResizable = true;
+        _startCompact = Array.IndexOf(Environment.GetCommandLineArgs(), "--compact") >= 0;
+        _saveBoundsTimer = DispatcherQueue.CreateTimer();
+        _saveBoundsTimer.Interval = TimeSpan.FromMilliseconds(500);
+        _saveBoundsTimer.IsRepeating = false;
+        _saveBoundsTimer.Tick += OnSaveBoundsTick;
+        AppWindow.Changed += OnAppWindowChanged;
+        AppWindow.Closing += OnAppWindowClosing;
+        Closed += OnWindowClosed;
+        Root.Loaded += OnRootLoaded;
 
-            var scale = GetWindowScale();
-            var hasWorkArea = TryGetWorkArea(out var work);
-            if (!force &&
-                Math.Abs(scale - _lastMinScale) < 0.001 &&
-                work.X == _lastWorkArea.X &&
-                work.Y == _lastWorkArea.Y &&
-                work.Width == _lastWorkArea.Width &&
-                work.Height == _lastWorkArea.Height)
+        Activated += (_, _) =>
+        {
+            if (_sizedOnce) return;
+            _sizedOnce = true;
+            _hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
+            ApplyMinimumWindowSize(force: true);
+            EnsureXamlRootHooked();
+
+            try
             {
-                return;
+                var icoPath = Path.Combine(AppContext.BaseDirectory, "Assets", "app.ico");
+                if (File.Exists(icoPath)) AppWindow.SetIcon(icoPath);
             }
+            catch { }
 
-            _lastMinScale = scale;
-            _lastWorkArea = work;
+            RestoreOrInitializeWindow();
+            SyncPaneToWidth(Nav.ActualWidth);
+        };
 
-            var (minW, minH) = ComputeMinimumPhysicalSize(scale, work, hasWorkArea);
-            op.PreferredMinimumWidth = minW;
-            op.PreferredMinimumHeight = minH;
-            App.Trace($"min size: {minW}x{minH} @{scale:0.##}");
-        }
-        catch (Exception ex)
+        Nav.SizeChanged += (_, e) => SyncPaneToWidth(e.NewSize.Width);
+        SyncPaneToWidth(Nav.ActualWidth);
+
+        ApplyNavLabels();
+        Nav.SelectedItem = AllNavItems().First(i => (i.Tag as string) == "video");
+        App.Trace("MainWindow: ctor done");
+    }
+
+    private IEnumerable<NavigationViewItem> AllNavItems() =>
+        Nav.MenuItems.Concat(Nav.FooterMenuItems).OfType<NavigationViewItem>();
+
+    private void ApplyNavLabels()
+    {
+        Title = L.T("小丸工具箱 Modern");
+        try { AppTitle.Text = L.T("小丸工具箱 Modern"); } catch { }
+        foreach (var item in AllNavItems())
         {
-            App.Trace("min size failed " + ex.Message);
+            if (item.Tag is string tag && NavText.TryGetValue(tag, out var zh))
+                item.Content = L.T(zh);
         }
     }
 
-    private void SyncPaneToWidth(double width)
-    {
-        if (width <= 0) return;
-        var wide = width >= ExpandedThreshold;
-        App.Trace($"pane sync: width={width:0.0} wide={wide} win={AppWindow.Size.Width}");
-        if (wide == _paneWide) return;
-        _paneWide = wide;
-        Nav.IsPaneOpen = wide;
-    }
+    // =========================================================================
+    // Missing-FFmpeg onboarding banner
+    // =========================================================================
 
-    private bool _applyingTheme;
-    private int _rebuildQueued;
-
-    private static bool ResolveDark()
+    public void RefreshFfmpegBanner()
     {
-        var setting = App.Settings.Theme;
-        if (setting == "深色") return true;
-        if (setting == "浅色") return false;
-        return SystemPrefersDark();
-    }
-
-    /// <summary>Rebuild after the theme change has actually propagated, otherwise controls keep the old palette.</summary>
-    private void DeferRebuild()
-    {
-        if (System.Threading.Interlocked.Exchange(ref _rebuildQueued, 1) == 1) return;
-        DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, () =>
+        if (Tools.HasFfmpeg)
         {
-            System.Threading.Interlocked.Exchange(ref _rebuildQueued, 0);
-            Core.S.UseTheme(ResolveDark());
-            if (_pages.Count > 0) RebuildCurrentPage();
-        });
+            BannerHost.Visibility = Visibility.Collapsed;
+            BannerHost.Children.Clear();
+            return;
+        }
+        BuildBanner();
     }
 
-    /// <summary>Applies the 外观 setting (跟随系统 / 浅色 / 深色) to the whole window.</summary>
+    private void BuildBanner()
+    {
+        BannerHost.Children.Clear();
+        if (Tools.HasFfmpeg)
+        {
+            BannerHost.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        var dlBtn = Ui.PrimaryBtn("一键下载 FFmpeg", 148);
+        var setBtn = Ui.Btn("前往设置", 96);
+        var prog = new ProgressBar { Minimum = 0, Maximum = 1, Height = 4, Visibility = Visibility.Collapsed, Margin = new Thickness(0, 4, 0, 0) };
+        var dlStatus = Ui.Hint("");
+        dlStatus.Visibility = Visibility.Collapsed;
+
+        setBtn.Click += (_, _) => SelectTab("settings");
+        dlBtn.Click += async (_, _) =>
+        {
+            if (_downloadingFfmpeg) return;
+            _downloadingFfmpeg = true;
+            dlBtn.IsEnabled = false;
+            prog.Visibility = Visibility.Visible;
+            dlStatus.Visibility = Visibility.Visible;
+            try
+            {
+                var exe = await ToolDownloader.DownloadFfmpegAsync(p =>
+                {
+                    DispatcherQueue.TryEnqueue(() =>
+                    {
+                        prog.IsIndeterminate = p.Fraction <= 0;
+                        prog.Value = p.Fraction;
+                        var mb = p.TotalBytes is > 0
+                            ? $" ({p.BytesReceived / 1024.0 / 1024.0:0.0} / {p.TotalBytes.Value / 1024.0 / 1024.0:0.0} MB)"
+                            : "";
+                        dlStatus.Text = p.Stage + mb;
+                    });
+                }, CancellationToken.None);
+
+                App.Settings.FfmpegPath = exe;
+                App.Settings.FfprobePath = null;
+                App.Settings.Save();
+                Tools.Refresh(App.Settings);
+                _ = Encoders.ScanAsync(force: true);
+                RefreshFfmpegBanner();
+            }
+            catch (Exception ex)
+            {
+                dlStatus.Text = L.T("失败") + ": " + ex.Message;
+            }
+            finally
+            {
+                _downloadingFfmpeg = false;
+                dlBtn.IsEnabled = true;
+            }
+        };
+
+        var bar = new InfoBar
+        {
+            IsOpen = true,
+            IsClosable = true,
+            Severity = InfoBarSeverity.Warning,
+            Title = L.T("提示"),
+            Message = L.T("未检测到 FFmpeg，音视频功能需要 FFmpeg / FFprobe。"),
+            Content = new StackPanel
+            {
+                Spacing = 4,
+                Margin = new Thickness(0, 0, 0, 8),
+                Children = { Ui.HStack(8, dlBtn, setBtn), prog, dlStatus },
+            },
+        };
+        bar.Closed += (_, _) => BannerHost.Visibility = Visibility.Collapsed;
+
+        BannerHost.Children.Add(bar);
+        BannerHost.Visibility = Visibility.Visible;
+    }
+
+    // =========================================================================
+    // On-demand Task Queue Popup Window & Taskbar Progress
+    // =========================================================================
+
+    private void OnQueueOpenedRequested(QueueItem item)
+    {
+        ShowQueueWindow(item);
+    }
+
+    public void ShowQueueWindow(QueueItem? focusItem = null)
+    {
+        if (_queueWindow is null)
+        {
+            var win = new TaskQueueWindow(this);
+            _queueWindow = win;
+            win.Closed += (_, _) =>
+            {
+                if (ReferenceEquals(_queueWindow, win))
+                    _queueWindow = null;
+                UpdateTaskbarProgress();
+            };
+            win.Activate();
+        }
+        else
+        {
+            _queueWindow.FocusItem(focusItem);
+        }
+    }
+
+    private void OnQueueSummaryChanged()
+    {
+        UpdateTaskbarProgress();
+    }
+
+    private void UpdateTaskbarProgress()
+    {
+        if (_hwnd == IntPtr.Zero) return;
+        var q = TaskQueue.Current;
+        if (q.ActiveCount > 0)
+        {
+            var anyPaused = q.Items.Any(i => i.Status == JobStatus.Paused);
+            var prog = q.OverallProgress;
+            TaskbarProgress.SetState(_hwnd, anyPaused
+                ? TaskbarProgressState.Paused
+                : prog <= 0.001 ? TaskbarProgressState.Indeterminate : TaskbarProgressState.Normal);
+            if (prog > 0.001) TaskbarProgress.SetValue(_hwnd, prog);
+        }
+        else if (q.FailedCount > 0 && _queueWindow != null)
+        {
+            TaskbarProgress.SetState(_hwnd, TaskbarProgressState.Error);
+            TaskbarProgress.SetValue(_hwnd, 1);
+        }
+        else
+        {
+            TaskbarProgress.SetState(_hwnd, TaskbarProgressState.NoProgress);
+        }
+    }
+
+    // =========================================================================
+    // Post-queue completion actions (including cancellable 30s shutdown)
+    // =========================================================================
+
+    private async void OnAllJobsCompleted(string action, string? lastOutputPath)
+    {
+        try
+        {
+            switch (action)
+            {
+                case "open_folder":
+                    if (!string.IsNullOrEmpty(lastOutputPath))
+                        Runner.RevealInExplorer(lastOutputPath);
+                    break;
+                case "sound":
+                    MessageBeep(0x00000040);
+                    break;
+                case "sleep":
+                    Activate();
+                    if (await Ui.ShowConfirmAsync("队列完成", "所有任务已完成，是否立即使电脑休眠？", "立即休眠", "取消"))
+                        Process.Start(new ProcessStartInfo("rundll32.exe", "powrprof.dll,SetSuspendState 0,1,0") { UseShellExecute = false });
+                    break;
+                case "shutdown":
+                    Activate();
+                    await RunShutdownCountdownAsync();
+                    break;
+            }
+        }
+        catch { }
+    }
+
+    private async Task RunShutdownCountdownAsync()
+    {
+        if (Content is not FrameworkElement root || root.XamlRoot is null) return;
+        int remaining = 30;
+        var msg = new TextBlock
+        {
+            Text = L.F("所有任务已完成，电脑将在 {0} 秒后关机。", "All tasks finished. Shutting down in {0} seconds.", remaining),
+            TextWrapping = TextWrapping.Wrap,
+        };
+        var dlg = new ContentDialog
+        {
+            Title = L.T("准备关机"),
+            Content = msg,
+            CloseButtonText = L.T("取消关机"),
+            RequestedTheme = Root.RequestedTheme,
+            XamlRoot = root.XamlRoot,
+        };
+
+        var cancelled = false;
+        var timer = DispatcherQueue.CreateTimer();
+        timer.Interval = TimeSpan.FromSeconds(1);
+        timer.Tick += (_, _) =>
+        {
+            remaining--;
+            if (remaining <= 0)
+            {
+                timer.Stop();
+                dlg.Hide();
+                if (!cancelled)
+                {
+                    try { Process.Start(new ProcessStartInfo("shutdown.exe", "/s /t 0") { UseShellExecute = false, CreateNoWindow = true }); }
+                    catch { }
+                }
+            }
+            else
+            {
+                msg.Text = L.F("所有任务已完成，电脑将在 {0} 秒后关机。", "All tasks finished. Shutting down in {0} seconds.", remaining);
+            }
+        };
+        timer.Start();
+        try
+        {
+            await dlg.ShowAsync();
+            if (remaining > 0) cancelled = true;
+        }
+        catch { cancelled = true; }
+        finally { timer.Stop(); }
+    }
+
+    // =========================================================================
+    // Theme & Language (Theme updates live via ThemeResource — ZERO state loss!)
+    // =========================================================================
+
     public void ApplyTheme()
     {
-        _applyingTheme = true;
         var setting = App.Settings.Theme;
         var theme = setting switch
         {
@@ -517,8 +395,6 @@ public sealed partial class MainWindow : Window
             _ => ElementTheme.Default,
         };
         Root.RequestedTheme = theme;
-        var dark = ResolveDark();
-        Core.S.UseTheme(dark);
 
         try
         {
@@ -531,32 +407,25 @@ public sealed partial class MainWindow : Window
             };
             bar.ButtonBackgroundColor = Colors.Transparent;
             bar.ButtonInactiveBackgroundColor = Colors.Transparent;
-            App.Trace("MainWindow: theme " + setting);
         }
-        catch (Exception ex)
-        {
-            App.Trace("MainWindow: titlebar theme failed " + ex.Message);
-        }
+        catch { }
 
-        _applyingTheme = false;
-        if (_pages.Count > 0) DeferRebuild();
+        _queueWindow?.ApplyTheme();
     }
 
-    private static bool SystemPrefersDark()
+    /// <summary>Re-localizes shell, banner, popup queue window, and pages while keeping all inputs/queues in AppState.</summary>
+    public void ApplyLanguage()
     {
-        try
-        {
-            var bg = new Windows.UI.ViewManagement.UISettings().GetColorValue(Windows.UI.ViewManagement.UIColorType.Background);
-            return bg.R < 128;
-        }
-        catch { return false; }
+        ApplyNavLabels();
+        BuildBanner();
+        _queueWindow?.ApplyLanguage();
+        _pages.Clear();
+        RebuildCurrentPage();
     }
 
-    /// <summary>Pages are built in C#, so the palette change only reaches them after a rebuild.</summary>
     private void RebuildCurrentPage()
     {
         if (Nav.SelectedItem is not NavigationViewItem { Tag: string key }) return;
-        _pages.Clear();
         Host.Children.Clear();
         var page = CreatePage(key);
         _pages[key] = page;
@@ -583,15 +452,11 @@ public sealed partial class MainWindow : Window
         {
             if (!_pages.TryGetValue(key, out var page))
             {
-                App.Trace($"page: {key} building");
                 page = CreatePage(key);
                 _pages[key] = page;
-                App.Trace($"page: {key} built");
             }
-
             Host.Children.Clear();
             Host.Children.Add(page);
-            App.Trace($"page: {key} shown");
         }
         catch (Exception ex)
         {
@@ -600,15 +465,11 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    [DllImport("user32.dll")]
-    private static extern uint GetDpiForWindow(IntPtr hwnd);
-
     public int SelectedTabIndex
     {
         get
         {
-            var item = Nav.SelectedItem as NavigationViewItem;
-            var key = item?.Tag as string;
+            var key = (Nav.SelectedItem as NavigationViewItem)?.Tag as string;
             return key is null ? 0 : Array.IndexOf(Order, key);
         }
     }
@@ -616,16 +477,237 @@ public sealed partial class MainWindow : Window
     public void SelectTab(int index)
     {
         if (index < 0 || index >= Order.Length) return;
-        var key = Order[index];
+        SelectTab(Order[index]);
+    }
+
+    public void SelectTab(string key)
+    {
         var item = AllNavItems().FirstOrDefault(i => (i.Tag as string) == key);
         if (item != null) Nav.SelectedItem = item;
     }
 
-    /// <summary>Used by the settings page to jump back to a tab by key (e.g. "audio").</summary>
-    public void SelectTab(string key)
+    // =========================================================================
+    // Window placement, DPI, and clean teardown
+    // =========================================================================
+
+    private void OnWindowClosed(object sender, WindowEventArgs args)
     {
-        var index = Array.IndexOf(Order, key);
-        if (index >= 0) SelectTab(index);
+        if (_saveBoundsTimer is { } timer)
+        {
+            timer.Stop();
+            timer.Tick -= OnSaveBoundsTick;
+            _saveBoundsTimer = null;
+        }
+        TaskQueue.Current.SummaryChanged -= OnQueueSummaryChanged;
+        TaskQueue.Current.QueueOpenedRequested -= OnQueueOpenedRequested;
+        TaskQueue.Current.AllJobsCompleted -= OnAllJobsCompleted;
+        TaskQueue.Current.CancelAll();
+
+        _queueWindow?.ForceClose();
+        _queueWindow = null;
+
+        AppWindow.Changed -= OnAppWindowChanged;
+        AppWindow.Closing -= OnAppWindowClosing;
+        Root.Loaded -= OnRootLoaded;
+        if (_hookedXamlRoot is { } xamlRoot)
+        {
+            xamlRoot.Changed -= OnXamlRootChanged;
+            _hookedXamlRoot = null;
+        }
+
+        Host.Children.Clear();
+        _pages.Clear();
+        SaveWindowPlacement();
+        if (App.Settings.CleanupTempOnExit) AppPaths.CleanupSessionTemp();
+    }
+
+    private void OnAppWindowClosing(AppWindow sender, AppWindowClosingEventArgs args)
+    {
+        _saveBoundsTimer?.Stop();
+        CaptureWindowPlacement();
+        SaveWindowPlacement();
+    }
+
+    private void OnSaveBoundsTick(DispatcherQueueTimer sender, object args) => SaveWindowPlacement();
+
+    private void OnAppWindowChanged(AppWindow sender, AppWindowChangedEventArgs args)
+    {
+        if (!_sizedOnce || _restoringWindow || _startCompact) return;
+        if (!(args.DidSizeChange || args.DidPositionChange || args.DidPresenterChange)) return;
+        if (args.DidPositionChange) ApplyMinimumWindowSize();
+        if (CaptureWindowPlacement() && _saveBoundsTimer is { } timer)
+        {
+            timer.Stop();
+            timer.Start();
+        }
+    }
+
+    private bool CaptureWindowPlacement()
+    {
+        if (_startCompact) return false;
+        try
+        {
+            if (AppWindow.Presenter is OverlappedPresenter op)
+            {
+                if (op.State == OverlappedPresenterState.Minimized) return false;
+                if (op.State == OverlappedPresenterState.Maximized)
+                {
+                    _windowMaximized = true;
+                    return _hasNormalBounds;
+                }
+                _windowMaximized = false;
+            }
+            var sz = AppWindow.Size;
+            var pos = AppWindow.Position;
+            if (sz.Width > 0 && sz.Height > 0 && pos.X > -30000 && pos.Y > -30000)
+            {
+                var scale = GetWindowScale();
+                _lastNormalX = pos.X;
+                _lastNormalY = pos.Y;
+                _lastNormalLogicalW = Math.Max(MinLogicalWidth, (int)Math.Round(sz.Width / scale));
+                _lastNormalLogicalH = Math.Max(MinLogicalHeight, (int)Math.Round(sz.Height / scale));
+                _hasNormalBounds = true;
+            }
+        }
+        catch { }
+        return _hasNormalBounds;
+    }
+
+    private void SaveWindowPlacement()
+    {
+        if (_startCompact || !_hasNormalBounds) return;
+        var s = App.Settings;
+        if (s.WindowWidth == _lastNormalLogicalW && s.WindowHeight == _lastNormalLogicalH &&
+            s.WindowX == _lastNormalX && s.WindowY == _lastNormalY && s.WindowMaximized == _windowMaximized)
+            return;
+        s.WindowWidth = _lastNormalLogicalW;
+        s.WindowHeight = _lastNormalLogicalH;
+        s.WindowX = _lastNormalX;
+        s.WindowY = _lastNormalY;
+        s.WindowMaximized = _windowMaximized;
+        s.Save();
+    }
+
+    private void RestoreOrInitializeWindow()
+    {
+        _restoringWindow = true;
+        try
+        {
+            var s = App.Settings;
+            if (!_startCompact && s.WindowWidth is > 0 and var savedW && s.WindowHeight is > 0 and var savedH)
+            {
+                var scale = GetWindowScale();
+                bool hasWork = TryGetWorkArea(out var work);
+                var (minW, minH) = ComputeMinimumPhysicalSize(scale, work, hasWork);
+                int w = Math.Max(minW, (int)Math.Round(savedW * scale));
+                int h = Math.Max(minH, (int)Math.Round(savedH * scale));
+                if (hasWork)
+                {
+                    w = Math.Min(w, work.Width);
+                    h = Math.Min(h, work.Height);
+                    int x = s.WindowX.HasValue ? Math.Clamp(s.WindowX.Value, work.X, work.X + Math.Max(0, work.Width - w))
+                                               : work.X + Math.Max(0, (work.Width - w) / 2);
+                    int y = s.WindowY.HasValue ? Math.Clamp(s.WindowY.Value, work.Y, work.Y + Math.Max(0, work.Height - h))
+                                               : work.Y + Math.Max(0, (work.Height - h) / 2);
+                    AppWindow.Move(new PointInt32(x, y));
+                    _lastNormalX = x; _lastNormalY = y;
+                }
+                AppWindow.Resize(new SizeInt32(w, h));
+                _lastNormalLogicalW = Math.Max(MinLogicalWidth, savedW);
+                _lastNormalLogicalH = Math.Max(MinLogicalHeight, savedH);
+                _hasNormalBounds = true;
+                if (s.WindowMaximized && AppWindow.Presenter is OverlappedPresenter op)
+                {
+                    op.Maximize();
+                    _windowMaximized = true;
+                }
+                if (!AppWindow.IsVisible) AppWindow.Show();
+                return;
+            }
+            ResizeForDpi(_startCompact ? CompactLogicalWidth : DefaultLogicalWidth, DefaultLogicalHeight);
+            if (!_startCompact) CaptureWindowPlacement();
+        }
+        catch { ResizeForDpi(DefaultLogicalWidth, DefaultLogicalHeight); }
+        finally { _restoringWindow = false; }
+    }
+
+    private void OnRootLoaded(object sender, RoutedEventArgs e)
+    {
+        EnsureXamlRootHooked();
+        ApplyMinimumWindowSize();
+    }
+
+    private void EnsureXamlRootHooked()
+    {
+        if (Root.XamlRoot is { } xr && _hookedXamlRoot is null)
+        {
+            _hookedXamlRoot = xr;
+            xr.Changed += OnXamlRootChanged;
+        }
+    }
+
+    private void OnXamlRootChanged(XamlRoot sender, XamlRootChangedEventArgs args) => ApplyMinimumWindowSize();
+
+    private double GetWindowScale()
+    {
+        try
+        {
+            var hwnd = _hwnd != IntPtr.Zero ? _hwnd : WinRT.Interop.WindowNative.GetWindowHandle(this);
+            uint dpi = GetDpiForWindow(hwnd);
+            if (dpi > 0) return dpi / 96.0;
+        }
+        catch { }
+        return Root.XamlRoot?.RasterizationScale is > 0 and var r ? r : 1.0;
+    }
+
+    private bool TryGetWorkArea(out RectInt32 work)
+    {
+        try
+        {
+            work = DisplayArea.GetFromWindowId(AppWindow.Id, DisplayAreaFallback.Primary).WorkArea;
+            return work.Width > 0 && work.Height > 0;
+        }
+        catch { work = default; return false; }
+    }
+
+    private (int MinW, int MinH) ComputeMinimumPhysicalSize(double scale, RectInt32 work, bool hasWork)
+    {
+        var minW = (int)Math.Round(MinLogicalWidth * scale);
+        var minH = (int)Math.Round(MinLogicalHeight * scale);
+        if (hasWork)
+        {
+            var margin = (int)Math.Round(24 * scale);
+            minW = Math.Min(minW, Math.Max(320, work.Width - margin));
+            minH = Math.Min(minH, Math.Max(320, work.Height - margin));
+        }
+        return (minW, minH);
+    }
+
+    private void ApplyMinimumWindowSize(bool force = false)
+    {
+        try
+        {
+            if (AppWindow.Presenter is not OverlappedPresenter op) return;
+            op.IsResizable = true;
+            var scale = GetWindowScale();
+            var hasWork = TryGetWorkArea(out var work);
+            if (!force && Math.Abs(scale - _lastMinScale) < 0.001 && work.Equals(_lastWorkArea)) return;
+            _lastMinScale = scale;
+            _lastWorkArea = work;
+            var (minW, minH) = ComputeMinimumPhysicalSize(scale, work, hasWork);
+            op.PreferredMinimumWidth = minW;
+            op.PreferredMinimumHeight = minH;
+        }
+        catch { }
+    }
+
+    private void SyncPaneToWidth(double width)
+    {
+        if (width <= 0) return;
+        var wide = width >= ExpandedThreshold;
+        if (wide == _paneWide) return;
+        _paneWide = wide;
+        Nav.IsPaneOpen = wide;
     }
 
     public void LogLayout()
@@ -633,56 +715,36 @@ public sealed partial class MainWindow : Window
         try
         {
             var root = Content as FrameworkElement;
-            var scale = Content?.XamlRoot?.RasterizationScale ?? -1;
-            App.Trace($"layout: raster={scale} visible={AppWindow.IsVisible} root={root?.ActualWidth}x{root?.ActualHeight} " +
-                      $"nav={Nav.ActualWidth}x{Nav.ActualHeight} appWindow={AppWindow.Size.Width}x{AppWindow.Size.Height}");
-            if (Host.Children.Count > 0 && Host.Children[0] is FrameworkElement page)
-            {
-                App.Trace($"layout: page={page.ActualWidth}x{page.ActualHeight} desired={page.DesiredSize.Width}x{page.DesiredSize.Height}");
-                if (page is UserControl uc && uc.Content is FrameworkElement inner)
-                    App.Trace($"layout: inner={inner.ActualWidth}x{inner.ActualHeight} desired={inner.DesiredSize.Width}x{inner.DesiredSize.Height}");
-            }
+            App.Trace($"layout: visible={AppWindow.IsVisible} root={root?.ActualWidth}x{root?.ActualHeight} win={AppWindow.Size.Width}x{AppWindow.Size.Height}");
         }
-        catch (Exception ex)
-        {
-            App.Trace("layout: " + ex.Message);
-        }
+        catch { }
     }
-    /// <summary>Size the window in logical pixels, clamped to the screen work area.</summary>
+
     private void ResizeForDpi(int width, int height)
     {
         try
         {
             double scale = GetWindowScale();
-            bool hasWorkArea = TryGetWorkArea(out var work);
-            var (minW, minH) = ComputeMinimumPhysicalSize(scale, work, hasWorkArea);
+            bool hasWork = TryGetWorkArea(out var work);
+            var (minW, minH) = ComputeMinimumPhysicalSize(scale, work, hasWork);
             int w = (int)Math.Round(width * scale);
             int h = (int)Math.Round(height * scale);
-
-            if (hasWorkArea)
+            if (hasWork)
             {
                 int margin = (int)Math.Round(24 * scale);
-                int maxStartupW = Math.Min(work.Width - margin, (int)Math.Round(work.Width * MaxStartupWidthRatio));
-                int maxStartupH = Math.Min(work.Height - margin, (int)Math.Round(work.Height * MaxStartupHeightRatio));
-                w = Math.Max(minW, Math.Min(w, maxStartupW));
-                h = Math.Max(minH, Math.Min(h, maxStartupH));
-                int x = work.X + Math.Max(0, (work.Width - w) / 2);
-                int y = work.Y + Math.Max(0, (work.Height - h) / 2);
-                AppWindow.Move(new PointInt32(x, y));
-                AppWindow.Resize(new SizeInt32(w, h));
+                w = Math.Max(minW, Math.Min(w, Math.Min(work.Width - margin, (int)Math.Round(work.Width * MaxStartupWidthRatio))));
+                h = Math.Max(minH, Math.Min(h, Math.Min(work.Height - margin, (int)Math.Round(work.Height * MaxStartupHeightRatio))));
+                AppWindow.Move(new PointInt32(work.X + Math.Max(0, (work.Width - w) / 2), work.Y + Math.Max(0, (work.Height - h) / 2)));
             }
-            else
-            {
-                AppWindow.Resize(new SizeInt32(Math.Max(minW, w), Math.Max(minH, h)));
-            }
-
+            AppWindow.Resize(new SizeInt32(Math.Max(minW, w), Math.Max(minH, h)));
             if (!AppWindow.IsVisible) AppWindow.Show();
-
-            App.Trace($"resize: {AppWindow.Size.Width}x{AppWindow.Size.Height} (asked {width}x{height} min {minW}x{minH} @{scale:0.##})");
         }
-        catch (Exception ex)
-        {
-            App.Trace("resize: failed " + ex.Message);
-        }
+        catch { }
     }
+
+    [DllImport("user32.dll")]
+    private static extern uint GetDpiForWindow(IntPtr hwnd);
+
+    [DllImport("user32.dll")]
+    private static extern bool MessageBeep(uint uType);
 }

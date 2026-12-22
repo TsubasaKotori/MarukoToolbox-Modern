@@ -1,5 +1,6 @@
 using System;
 using System.Collections.ObjectModel;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using MarukoToolbox.Core;
@@ -8,190 +9,300 @@ using Microsoft.UI.Xaml.Controls;
 
 namespace MarukoToolbox.Pages;
 
+/// <summary>
+/// Unified multi-track muxer (MP4 / MKV / MOV / WebM) + batch lossless remuxer.
+/// Dynamically computes stream indices (fixing audio-less MKV + sub), supports per-track language/title/delay/default,
+/// corrects DAR vs PAR, and optionally delegates MKV muxing to mkvmerge when MKVToolNix is installed.
+/// </summary>
 public sealed class MuxPage : UserControl
 {
-    private readonly PathRow _mp4Video = new("视频");
-    private readonly PathRow _mp4Audio = new("音频");
-    private readonly PathRow _mp4Out = new("输出");
-    private readonly ComboBox _fps = Ui.Combo("auto", "23.976", "24", "25", "29.97", "30", "50", "59.94", "60");
-    private readonly ComboBox _par = Ui.Combo("1:1", "4:3", "16:9");
+    private readonly ObservableCollection<MuxTrackItemState> _tracks = AppState.Current.MuxTracks;
+    private readonly ListView _trackList = Ui.List(170);
 
-    private readonly PathRow _mkvVideo = new("视频");
-    private readonly PathRow _mkvAudio = new("音频");
-    private readonly PathRow _mkvSub = new("字幕");
-    private readonly PathRow _mkvOut = new("输出");
+    private readonly TextBox _langBox = Ui.Text();
+    private readonly TextBox _titleBox = Ui.Text();
+    private readonly NumBox _delayBox = Ui.Num(0, -3600, 3600, 0.1, 88);
+    private readonly CheckBox _defaultChk = Ui.Chk("设为默认轨");
 
-    private readonly ObservableCollection<string> _batch = new();
-    private readonly ListView _batchList = Ui.List(220);
-    private readonly ComboBox _aacEncoder = Ui.Combo("aac", "复制音频流");
-    private readonly ComboBox _outFormat = Ui.Combo("mp4", "flv", "mkv", "ts", "mov");
-    private readonly TextBlock _batchInfo = Ui.Hint("封装转换：转换为 flv 时源视频须为 H.264，音频须为 AAC/MP3。输出到原文件目录。");
+    private readonly PathRow _outRow = new("输出");
+    private readonly ComboBox _container = Ui.Combo("mp4", "mkv", "mov", "webm");
+    private readonly ComboBox _fps = Ui.Combo("原样", "23.976", "24", "25", "29.97", "30", "50", "59.94", "60");
+    private readonly ComboBox _dar = Ui.Combo("原样", "16:9", "4:3", "21:9", "1:1");
+    private readonly CheckBox _preferMkvMerge = Ui.Chk("优先使用 MKVToolNix (mkvmerge)", true);
+
+    private readonly ObservableCollection<string> _batch = AppState.Current.MuxBatch;
+    private readonly ListView _batchList = Ui.List(190);
+    private readonly ComboBox _audioPolicy = Ui.Combo("复制音频流", "转为 AAC");
+    private readonly ComboBox _batchFormat = Ui.Combo(Cmd.RemuxContainers);
+    private readonly TextBlock _info = Ui.Hint("");
+
+    private bool _syncTrackEditor;
 
     public MuxPage()
     {
-        _mp4Video.Button.Click += async (_, _) =>
+        var st = AppState.Current;
+        _outRow.Text = st.MuxOutput;
+        var cIdx = Array.IndexOf(new[] { "mp4", "mkv", "mov", "webm" }, st.MuxContainer);
+        if (cIdx >= 0) _container.SelectedIndex = cIdx;
+
+        _trackList.SelectionMode = ListViewSelectionMode.Single;
+        _trackList.SelectionChanged += (_, _) => LoadSelectedTrackMeta();
+        Ui.AttachFileDrop(_trackList, files =>
         {
-            var p = await Pick.FileAsync(Pick.MediaFilters);
-            if (p != null) { _mp4Video.Text = p; SuggestMp4Out(); }
+            foreach (var f in files) AddTrackByPath(f);
+        });
+
+        _langBox.PlaceholderText = "chi / eng / jpn";
+        _langBox.Width = 104;
+        _titleBox.PlaceholderText = L.T("轨道标题");
+        _titleBox.Width = 150;
+
+        _langBox.TextChanged += (_, _) => ApplySelectedTrackMeta();
+        _titleBox.TextChanged += (_, _) => ApplySelectedTrackMeta();
+        _delayBox.ValueChanged += (_, _) => ApplySelectedTrackMeta();
+        _defaultChk.Checked += (_, _) => ApplySelectedTrackMeta();
+        _defaultChk.Unchecked += (_, _) => ApplySelectedTrackMeta();
+
+        var addVid = Ui.Btn("添加视频", 92);
+        var addAud = Ui.Btn("添加音频", 92);
+        var addSub = Ui.Btn("添加字幕", 92);
+        var delTrack = Ui.Btn("删除", 72);
+        var clrTrack = Ui.Btn("清空", 72);
+
+        addVid.Click += async (_, _) => { foreach (var f in await Pick.FilesAsync(Pick.MediaFilters)) AddTrack(f, "video"); };
+        addAud.Click += async (_, _) => { foreach (var f in await Pick.FilesAsync(Pick.AudioFilters)) AddTrack(f, "audio"); };
+        addSub.Click += async (_, _) => { foreach (var f in await Pick.FilesAsync(Pick.SubFilters)) AddTrack(f, "subtitle"); };
+        delTrack.Click += (_, _) =>
+        {
+            if (_trackList.SelectedIndex >= 0 && _trackList.SelectedIndex < _tracks.Count)
+            {
+                _tracks.RemoveAt(_trackList.SelectedIndex);
+                RefreshTrackListUi();
+            }
         };
-        _mp4Audio.Button.Click += async (_, _) =>
+        clrTrack.Click += (_, _) => { _tracks.Clear(); RefreshTrackListUi(); };
+
+        _outRow.Box.TextChanged += (_, _) => st.MuxOutput = _outRow.Text;
+        _outRow.Button.Click += async (_, _) =>
         {
-            var p = await Pick.FileAsync(Pick.AudioFilters);
-            if (p != null) { _mp4Audio.Text = p; SuggestMp4Out(); }
+            var ext = "." + (_container.SelectedItem as string ?? "mp4");
+            var first = _tracks.FirstOrDefault()?.FilePath;
+            var name = string.IsNullOrWhiteSpace(first) ? "muxed" : Path.GetFileNameWithoutExtension(first) + "_mux";
+            var p = await Pick.SaveAsync(name, ext);
+            if (p != null) _outRow.Text = p;
         };
-        _mp4Out.Button.Click += async (_, _) =>
+        _container.SelectionChanged += (_, _) =>
         {
-            var p = await Pick.SaveAsync(BaseName(_mp4Video.Text) + "_mux", ".mp4");
-            if (p != null) _mp4Out.Text = p;
+            var fmt = _container.SelectedItem as string ?? "mp4";
+            st.MuxContainer = fmt;
+            if (!string.IsNullOrWhiteSpace(_outRow.Text))
+                _outRow.Text = Cmd.ChangeExt(_outRow.Text, "." + fmt);
+            UpdateMkvMergeState();
         };
 
-        var muxGo = Ui.AccentBtn("封装", 96);
+        var muxGo = Ui.AccentBtn("开始封装", double.NaN);
+        muxGo.MinWidth = 112;
+        muxGo.Padding = new Thickness(16, 4, 16, 4);
         muxGo.HorizontalAlignment = HorizontalAlignment.Right;
-        muxGo.Click += (_, _) => OnMux(false);
-        var replaceAudio = Ui.Btn("替换音频", 96);
-        replaceAudio.Click += (_, _) => OnReplaceAudio();
+        muxGo.Click += OnMux;
 
-        var mp4Panel = new StackPanel { Spacing = 3 };
-        mp4Panel.Children.Add(Ui.Row(6,
-            (Ui.Px(40), Ui.Label("FPS")), (Ui.Px(110), _fps),
-            (Ui.Px(40), Ui.Label("PAR")), (Ui.Px(100), _par),
-            (Ui.Auto(), replaceAudio),
-            (Ui.Star(), new Border()),
-            (Ui.Auto(), muxGo)));
+        var trackMetaRow = Ui.HStack(8,
+            Ui.Label("语言代码"), _langBox,
+            Ui.Label("轨道标题"), _titleBox,
+            Ui.Label("延迟(秒)"), _delayBox,
+            _defaultChk);
 
-        var mkvPanel = new StackPanel { Spacing = 3 };
-        var mkvGo = Ui.AccentBtn("封装", 96);
-        mkvGo.HorizontalAlignment = HorizontalAlignment.Right;
-        mkvGo.Click += (_, _) => OnMux(true);
-        mkvPanel.Children.Add(Ui.Row(6, (Ui.Star(), new Border()), (Ui.Auto(), mkvGo)));
+        var muxPanel = Ui.VStack(6,
+            Ui.HStack(6, addVid, addAud, addSub, delTrack, clrTrack),
+            _trackList,
+            trackMetaRow,
+            _outRow,
+            Ui.Row(8,
+                (Ui.Px(68), Ui.Label("输出格式")), (Ui.Px(92), _container),
+                (Ui.Px(34), Ui.Label("FPS")), (Ui.Px(96), _fps),
+                (Ui.Px(68), Ui.Label("显示比例")), (Ui.Px(92), _dar),
+                (Ui.Star(), _preferMkvMerge),
+                (Ui.Auto(), muxGo)));
 
-        _mkvVideo.Button.Click += async (_, _) =>
-        {
-            var p = await Pick.FileAsync(Pick.MediaFilters);
-            if (p != null) { _mkvVideo.Text = p; SuggestMkvOut(); }
-        };
-        _mkvAudio.Button.Click += async (_, _) =>
-        {
-            var p = await Pick.FileAsync(Pick.AudioFilters);
-            if (p != null) { _mkvAudio.Text = p; SuggestMkvOut(); }
-        };
-        _mkvSub.Button.Click += async (_, _) =>
-        {
-            var p = await Pick.FileAsync(Pick.SubFilters);
-            if (p != null) _mkvSub.Text = p;
-        };
-        _mkvOut.Button.Click += async (_, _) =>
-        {
-            var p = await Pick.SaveAsync(BaseName(_mkvVideo.Text) + "_mux", ".mkv");
-            if (p != null) _mkvOut.Text = p;
-        };
-
+        // ---- Batch remux ----
         _batchList.ItemsSource = _batch;
         _batchList.SelectionMode = ListViewSelectionMode.Extended;
-        Ui.AttachFileDrop(_batchList, files => { foreach (var f in files) _batch.Add(f); });
-
-        var batchButtons = new StackPanel { Spacing = 6, VerticalAlignment = VerticalAlignment.Top };
-        var addBtn = Ui.Btn("添加");
-        var delBtn = Ui.Btn("删除");
-        var clearBtn = Ui.Btn("清空");
-        var batchGo = Ui.AccentBtn("封装", 96);
-        batchGo.HorizontalAlignment = HorizontalAlignment.Right;
-        addBtn.Click += async (_, _) =>
+        Ui.AttachFileDrop(_batchList, files =>
         {
-            var files = await Pick.FilesAsync(Pick.MediaFilters);
-            foreach (var f in files) _batch.Add(f);
+            foreach (var f in files)
+                if (!_batch.Contains(f, StringComparer.OrdinalIgnoreCase)) _batch.Add(f);
+        });
+
+        var bAdd = Ui.Btn("添加", 104);
+        var bDel = Ui.Btn("删除", 104);
+        var bClr = Ui.Btn("清空", 104);
+        var bGo = Ui.AccentBtn("开始批量封装", double.NaN);
+        bGo.MinWidth = 116;
+        bGo.Padding = new Thickness(16, 4, 16, 4);
+        bGo.HorizontalAlignment = HorizontalAlignment.Right;
+        bAdd.Click += async (_, _) =>
+        {
+            foreach (var f in await Pick.FilesAsync(Pick.MediaFilters))
+                if (!_batch.Contains(f, StringComparer.OrdinalIgnoreCase)) _batch.Add(f);
         };
-        delBtn.Click += (_, _) =>
+        bDel.Click += (_, _) =>
         {
             foreach (var item in _batchList.SelectedItems.Cast<string>().ToList()) _batch.Remove(item);
         };
-        clearBtn.Click += (_, _) => _batch.Clear();
-        batchGo.Click += OnBatch;
-        batchButtons.Children.Add(addBtn);
-        batchButtons.Children.Add(delBtn);
-        batchButtons.Children.Add(clearBtn);
+        bClr.Click += (_, _) => _batch.Clear();
+        bGo.Click += OnBatchRemux;
 
-        var batchGrid = new Grid { ColumnSpacing = 8 };
-        batchGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = Ui.Star() });
-        batchGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        Grid.SetColumn(_batchList, 0);
-        Grid.SetColumn(batchButtons, 1);
-        batchGrid.Children.Add(_batchList);
-        batchGrid.Children.Add(batchButtons);
-
-        var batchPanel = new StackPanel { Spacing = 4 };
-        batchPanel.Children.Add(batchGrid);
-        batchPanel.Children.Add(Ui.Row(6,
-            (Ui.Px(70), Ui.Label("AAC编码器")), (Ui.Px(120), _aacEncoder),
-            (Ui.Px(70), Ui.Label("输出格式")), (Ui.Px(100), _outFormat),
-            (Ui.Star(), _batchInfo),
-            (Ui.Auto(), batchGo)));
+        var batchBtns = Ui.VStack(6, bAdd, bDel, bClr);
+        var batchPanel = Ui.VStack(6,
+            Ui.Row(8, (Ui.Star(), _batchList), (Ui.Auto(), batchBtns)),
+            Ui.Row(8,
+                (Ui.Px(68), Ui.Label("音频策略")), (Ui.Px(130), _audioPolicy),
+                (Ui.Px(68), Ui.Label("输出格式")), (Ui.Px(96), _batchFormat),
+                (Ui.Star(), _info),
+                (Ui.Auto(), bGo)));
 
         Content = Ui.Page(
-            Ui.Group("合并为MP4", new StackPanel { Spacing = 3, Children = { _mp4Video, _mp4Audio, _mp4Out, mp4Panel } }),
-            Ui.Group("合并为MKV", new StackPanel { Spacing = 3, Children = { _mkvVideo, _mkvAudio, _mkvSub, _mkvOut, mkvPanel } }),
-            Ui.Group("封装转换", batchPanel));
+            Ui.Group("多轨混流 / 封装", muxPanel, "拖入任意视频、多条音轨或字幕轨即可混流；支持无音频纯视频+字幕封装、语言标签与时间偏移。"),
+            Ui.Group("批量封装转换", batchPanel, "批量无损转换容器格式（MP4/MKV/MOV/WebM/TS/FLV）；可选将不兼容音频转为 AAC。"));
+
+        RefreshTrackListUi();
+        UpdateMkvMergeState();
     }
 
-    private static string BaseName(string path) =>
-        string.IsNullOrWhiteSpace(path) ? "output" : Path.GetFileNameWithoutExtension(path);
-
-    private void SuggestMp4Out()
+    private void UpdateMkvMergeState()
     {
-        if (string.IsNullOrWhiteSpace(_mp4Video.Text)) return;
-        var dir = Path.GetDirectoryName(_mp4Video.Text) ?? "";
-        _mp4Out.Text = Cmd.UniquePath(Path.Combine(dir, BaseName(_mp4Video.Text) + "_mux.mp4"));
+        var isMkv = (_container.SelectedItem as string) == "mkv";
+        _preferMkvMerge.IsEnabled = isMkv && Tools.HasMkvMerge;
+        if (!Tools.HasMkvMerge) _preferMkvMerge.IsChecked = false;
     }
 
-    private void SuggestMkvOut()
+    private void AddTrackByPath(string path)
     {
-        if (string.IsNullOrWhiteSpace(_mkvVideo.Text)) return;
-        var dir = Path.GetDirectoryName(_mkvVideo.Text) ?? "";
-        _mkvOut.Text = Cmd.UniquePath(Path.Combine(dir, BaseName(_mkvVideo.Text) + "_mux.mkv"));
+        var ext = Path.GetExtension(path).ToLowerInvariant();
+        if (Pick.SubFilters.Contains(ext)) AddTrack(path, "subtitle");
+        else if (Pick.AudioFilters.Contains(ext)) AddTrack(path, "audio");
+        else AddTrack(path, "video");
     }
 
-    private async void OnMux(bool mkv)
+    private void AddTrack(string path, string kind)
     {
-        var video = mkv ? _mkvVideo.Text : _mp4Video.Text;
-        var audio = mkv ? _mkvAudio.Text : _mp4Audio.Text;
-        var sub = mkv ? _mkvSub.Text : null;
-        var output = mkv ? _mkvOut.Text : _mp4Out.Text;
-        if (Ui.WarnIfInvalid(video, "视频")) return;
-        if (Ui.WarnIfInvalid(output, "输出文件")) return;
-
-        var fps = mkv ? "auto" : _fps.SelectedItem as string ?? "auto";
-        var par = mkv ? "1:1" : _par.SelectedItem as string ?? "1:1";
-        var args = Cmd.Mux(video, string.IsNullOrWhiteSpace(audio) ? null : audio,
-            string.IsNullOrWhiteSpace(sub) ? null : sub, output, fps, par);
-        var ok = await Job.RunAsync("封装", async ctx => await ctx.RunAsync(args));
-        if (ok) _batchInfo.Text = "封装完成：" + output;
+        _tracks.Add(new MuxTrackItemState
+        {
+            FilePath = path,
+            Kind = kind,
+            IsDefault = _tracks.All(t => t.Kind != kind),
+        });
+        if (string.IsNullOrWhiteSpace(_outRow.Text))
+        {
+            var fmt = _container.SelectedItem as string ?? "mp4";
+            _outRow.Text = Cmd.OutputIn(path, "_mux", "." + fmt, "");
+        }
+        RefreshTrackListUi();
+        _trackList.SelectedIndex = _tracks.Count - 1;
     }
 
-    private async void OnReplaceAudio()
+    private void RefreshTrackListUi()
     {
-        if (Ui.WarnIfInvalid(_mp4Video.Text, "视频")) return;
-        if (Ui.WarnIfInvalid(_mp4Audio.Text, "音频")) return;
-        if (Ui.WarnIfInvalid(_mp4Out.Text, "输出文件")) return;
-        var args = Cmd.Mux(_mp4Video.Text, _mp4Audio.Text, null, _mp4Out.Text, "auto", "1:1");
-        var ok = await Job.RunAsync("替换音频", async ctx => await ctx.RunAsync(args));
-        if (ok) _batchInfo.Text = "替换完成：" + _mp4Out.Text;
+        var sel = _trackList.SelectedIndex;
+        _trackList.Items.Clear();
+        foreach (var t in _tracks)
+            _trackList.Items.Add(t.DisplayName);
+        if (sel >= 0 && sel < _trackList.Items.Count) _trackList.SelectedIndex = sel;
     }
 
-    private async void OnBatch(object sender, RoutedEventArgs e)
+    private void LoadSelectedTrackMeta()
+    {
+        if (_trackList.SelectedIndex < 0 || _trackList.SelectedIndex >= _tracks.Count) return;
+        var t = _tracks[_trackList.SelectedIndex];
+        _syncTrackEditor = true;
+        _langBox.Text = t.Language;
+        _titleBox.Text = t.Title;
+        _delayBox.Value = t.DelaySeconds;
+        _defaultChk.IsChecked = t.IsDefault;
+        _syncTrackEditor = false;
+    }
+
+    private void ApplySelectedTrackMeta()
+    {
+        if (_syncTrackEditor || _trackList.SelectedIndex < 0 || _trackList.SelectedIndex >= _tracks.Count) return;
+        var idx = _trackList.SelectedIndex;
+        var t = _tracks[idx];
+        t.Language = _langBox.Text.Trim();
+        t.Title = _titleBox.Text.Trim();
+        t.DelaySeconds = Ui.Val(_delayBox);
+        t.IsDefault = _defaultChk.IsChecked == true;
+        _trackList.Items[idx] = t.DisplayName;
+        _trackList.SelectedIndex = idx;
+    }
+
+    private void OnMux(object sender, RoutedEventArgs e)
+    {
+        if (_tracks.Count == 0) { Ui.ShowError("请至少添加一条视频或音频轨道"); return; }
+        if (Ui.WarnIfInvalid(_outRow.Text, "输出")) return;
+
+        var container = _container.SelectedItem as string ?? "mp4";
+        var output = _outRow.Text;
+        var inputs = _tracks.Select(t => t.ToInput()).ToList();
+        var fps = _fps.SelectedItem as string;
+        var dar = _dar.SelectedItem as string;
+        bool useMkvMerge = container == "mkv" && _preferMkvMerge.IsChecked == true && Tools.HasMkvMerge;
+
+        if (useMkvMerge)
+        {
+            var args = Cmd.MkvMergeTracks(inputs, output);
+            TaskQueue.Current.Enqueue(
+                L.T("封装") + " (mkvmerge) · " + Path.GetFileName(output),
+                async ctx => await ctx.RunExternalAsync(Tools.MkvMerge, args).ConfigureAwait(false),
+                outputPath: output,
+                engineTag: "MKVToolNix",
+                commandPreview: Runner.FormatCommandLine(Tools.MkvMerge, args),
+                openWindow: true);
+        }
+        else
+        {
+            var args = Cmd.MuxTracks(inputs, output, container, fps, dar);
+            TaskQueue.Current.Enqueue(
+                L.T("封装") + " · " + Path.GetFileName(output),
+                async ctx =>
+                {
+                    var first = inputs.FirstOrDefault(t => t.Kind == "video")?.FilePath ?? inputs[0].FilePath;
+                    var mi = await Ff.ProbeAsync(first, ctx.Token).ConfigureAwait(false);
+                    ctx.ExpectedSeconds = mi?.Duration ?? 0;
+                    await ctx.RunFfmpegAsync(args).ConfigureAwait(false);
+                },
+                outputPath: output,
+                engineTag: "FFmpeg",
+                commandPreview: Runner.FormatCommandLine(Tools.HasFfmpeg ? Tools.Ffmpeg : "ffmpeg", args),
+                openWindow: true);
+        }
+        _info.Text = L.T("封装任务已加入队列");
+    }
+
+    private void OnBatchRemux(object sender, RoutedEventArgs e)
     {
         if (_batch.Count == 0) { Ui.ShowError("列表为空"); return; }
-        var format = _outFormat.SelectedItem as string ?? "mp4";
-        var aac = _aacEncoder.SelectedIndex == 0;
-        int done = 0;
-        foreach (var file in _batch.ToArray())
+        var files = _batch.Where(File.Exists).ToArray();
+        var format = _batchFormat.SelectedItem as string ?? "mp4";
+        var toAac = _audioPolicy.SelectedIndex == 1;
+
+        for (int i = 0; i < files.Length; i++)
         {
-            if (!File.Exists(file)) continue;
+            var file = files[i];
             var output = Cmd.OutputIn(file, "_" + format, "." + format, "");
-            var args = Cmd.Convert(file, output, format, aac, 128, App.Settings.Threads);
-            var ok = await Job.RunAsync("封装转换：" + Path.GetFileName(file), async ctx => await ctx.RunAsync(args));
-            if (!ok) { _batchInfo.Text = $"已处理 {done} / {_batch.Count}"; return; }
-            done++;
+            var args = Cmd.Convert(file, output, format, toAac, 160, App.Settings.Threads);
+            TaskQueue.Current.Enqueue(
+                $"{Path.GetFileName(file)} → .{format} ({i + 1}/{files.Length})",
+                async ctx =>
+                {
+                    var mi = await Ff.ProbeAsync(file, ctx.Token).ConfigureAwait(false);
+                    ctx.ExpectedSeconds = mi?.Duration ?? 0;
+                    await ctx.RunFfmpegAsync(args).ConfigureAwait(false);
+                },
+                outputPath: output,
+                engineTag: "FFmpeg",
+                commandPreview: Runner.FormatCommandLine(Tools.HasFfmpeg ? Tools.Ffmpeg : "ffmpeg", args),
+                openWindow: i == 0);
         }
-        _batchInfo.Text = $"封装转换完成：{done} 个文件";
+        _info.Text = L.F("已加入批量封装队列：{0} 个文件", "Queued {0} remux jobs", files.Length);
     }
 }

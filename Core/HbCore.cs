@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Text.Json;
@@ -48,7 +49,7 @@ public sealed class HbTitle
         $"{Width}x{Height} · {Fps:0.###}fps · {TimeSpan.FromSeconds(Seconds):hh\\:mm\\:ss} · 音轨 {Audios.Count} · 字幕轨 {Subs.Count}";
 }
 
-/// <summary>Options handed to libhb for one encode.</summary>
+/// <summary>Options handed to optional HandBrake engine (HandBrakeCLI or lazy in-process libhb).</summary>
 public sealed class HbSpec
 {
     public string Input { get; set; } = "";
@@ -56,7 +57,7 @@ public sealed class HbSpec
     public int TitleIndex { get; set; } = 1;
     public string Encoder { get; set; } = "x264";
     public string Speed { get; set; } = "medium";
-    public double Quality { get; set; } = 24;
+    public double Quality { get; set; } = 23;
     public int Bitrate { get; set; }
     public bool MultiPass { get; set; }
     public bool Turbo { get; set; }
@@ -66,45 +67,58 @@ public sealed class HbSpec
     public int Width { get; set; }
     public int Height { get; set; }
 
-    /// <summary>"保持原帧率" (keep source) or a frame rate like "25" / "120".</summary>
     public string FpsText { get; set; } = "保持原帧率";
 
-    /// <summary>0 = copy, 1 = re-encode to AAC, 2 = drop audio.</summary>
+    /// <summary>0 = copy, 1 = AAC, 2 = none, 3 = Opus, 4 = FLAC.</summary>
     public int AudioMode { get; set; }
     public int AudioBitrate { get; set; } = 160;
+    public int AudioTrackIndex { get; set; } = 0;
 
     /// <summary>none / soft / burn.</summary>
     public string SubtitleMode { get; set; } = "none";
     public string? SubtitleFile { get; set; }
+    public int SubtitleTrackIndex { get; set; } = 0;
     public List<HbSubInfo> SourceSubs { get; } = new();
 
     public int StartFrame { get; set; }
     public int FrameCount { get; set; }
+    public bool Deinterlace { get; set; }
 }
 
-/// <summary>In-process HandBrake engine (libhb via hb.dll). No child process, no CLI.</summary>
+/// <summary>
+/// Optional HandBrake engine wrapper.
+/// Strictly LAZY-LOADED: never initialized on app startup so daily FFmpeg usage pays zero memory overhead.
+/// Respects process-isolation red lines: hardware encoders never enter libhb, and all libhb calls serialize through Gate.
+/// </summary>
 public static class HbCore
 {
     private static readonly SemaphoreSlim Gate = new(1, 1);
     private static string? _unavailableReason;
+    private static bool _loadedOnce;
 
-    public static string DllPath => System.IO.Path.Combine(AppContext.BaseDirectory, "hb.dll");
-
+    public static string DllPath => Path.Combine(AppContext.BaseDirectory, "hb.dll");
     public static bool Available => File.Exists(DllPath);
+    public static bool IsLoaded => _loadedOnce;
 
     public static string UnavailableReason
     {
         get
         {
             if (_unavailableReason != null) return _unavailableReason;
-            return Available ? "" : "缺少 hb.dll（HandBrake libhb 引擎），请放在程序目录下。";
+            return Available ? "" : L.T("缺少 hb.dll（可选 HandBrake libhb 引擎），软件编码可直接使用默认 FFmpeg 引擎。");
         }
     }
 
-    /// <summary>Loads hb.dll once so the UI can report a clear error before an encode starts.</summary>
+    /// <summary>Lazily probes hb.dll on demand (never call from App constructor).</summary>
     public static bool TryLoad(out string error)
     {
         error = "";
+        if (_loadedOnce) return true;
+        if (!Available)
+        {
+            error = UnavailableReason;
+            return false;
+        }
         try
         {
             var hb = new HandBrakeInstance();
@@ -112,17 +126,18 @@ public static class HbCore
             _ = hb.Version;
             hb.Dispose();
             _unavailableReason = null;
+            _loadedOnce = true;
             return true;
         }
         catch (Exception ex)
         {
-            _unavailableReason = "无法加载 hb.dll：" + ex.Message;
+            _unavailableReason = L.T("无法加载 hb.dll：") + ex.Message;
             error = _unavailableReason;
             return false;
         }
     }
 
-    /// <summary>Scans a file with libhb and returns all titles.</summary>
+    /// <summary>Scans a file with lazy libhb and returns all titles.</summary>
     public static async Task<List<HbTitle>> ScanAsync(string path, Action<string>? log, CancellationToken ct)
     {
         await Gate.WaitAsync(ct).ConfigureAwait(false);
@@ -138,12 +153,8 @@ public static class HbCore
             try
             {
                 hb.Initialize(1, false);
-                hb.ScanCompleted += (_, _) =>
-        {
-            var json = hb.TitlesJson ?? "{}";
-            try { System.IO.File.WriteAllText(System.IO.Path.Combine(System.IO.Path.GetTempPath(), "hb-titles-raw.json"), json); } catch { }
-            done.TrySetResult(json);
-        };
+                _loadedOnce = true;
+                hb.ScanCompleted += (_, _) => done.TrySetResult(hb.TitlesJson ?? "{}");
                 hb.StartScan(new List<string> { path }, 1, TimeSpan.Zero, TimeSpan.Zero, 0, null, 0, false);
                 using var reg = ct.Register(() => done.TrySetCanceled(ct));
                 var json = await done.Task.ConfigureAwait(false);
@@ -159,7 +170,7 @@ public static class HbCore
         {
             if (hb is not null)
             {
-                // Same reasoning as in EncodeAsync: let libhb's own threads wind down first.
+                // Let libhb worker threads wind down before disposing handle.
                 await Task.Delay(200).ConfigureAwait(false);
                 try { hb.Dispose(); } catch { }
             }
@@ -177,9 +188,7 @@ public static class HbCore
         {
             if (!doc.RootElement.TryGetProperty("TitleList", out var list) ||
                 list.ValueKind != JsonValueKind.Array)
-            {
                 yield break;
-            }
 
             foreach (var t in list.EnumerateArray())
             {
@@ -235,29 +244,21 @@ public static class HbCore
     private static double Num(JsonElement e, string parent, string name, double fallback) =>
         e.TryGetProperty(parent, out var p) && p.TryGetProperty(name, out var v) && v.TryGetDouble(out var d) ? d : fallback;
 
-    /// <summary>libhb 的 Duration 是 {Hours,Minutes,Seconds} 三段，必须相加才算总秒数。</summary>
     private static double DurationSeconds(JsonElement t)
     {
         if (!t.TryGetProperty("Duration", out var d) || d.ValueKind != JsonValueKind.Object) return 0;
-        // libhb 的 Duration 以 90 kHz 为时基；Seconds 字段不含小数，必须用 Ticks 才对。
         var ticks = Num1(d, "Ticks");
         if (ticks > 0) return ticks / 90000.0;
-        var h = Num1(d, "Hours");
-        var m = Num1(d, "Minutes");
-        var s = Num1(d, "Seconds");
-        return h * 3600 + m * 60 + s;
+        return Num1(d, "Hours") * 3600 + Num1(d, "Minutes") * 60 + Num1(d, "Seconds");
     }
 
     private static double Num1(JsonElement e, string name) =>
         e.TryGetProperty(name, out var v) && v.TryGetDouble(out var d) ? d : 0;
 
-    private static double Num2(JsonElement e, string parent, string name) =>
-        e.TryGetProperty(parent, out var p) && p.TryGetProperty(name, out var v) && v.TryGetDouble(out var d) ? d : 0;
-
     private static string Str(JsonElement e, string name) =>
         e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() ?? "" : "";
 
-    /// <summary>Builds the libhb encode JSON for a spec (exposed for tests).</summary>
+    /// <summary>Builds the libhb encode JSON for a spec.</summary>
     public static string BuildJobJson(HbSpec spec)
     {
         var range = spec.StartFrame > 0 || spec.FrameCount > 0
@@ -277,33 +278,35 @@ public static class HbCore
             ["Turbo"] = spec.Turbo,
             ["HardwareDecode"] = 0,
         };
-        if (spec.Bitrate > 0)
-        {
-            video["Bitrate"] = spec.Bitrate;
-        }
-        else
-        {
-            video["Quality"] = Math.Round(spec.Quality, 2);
-        }
+        if (spec.Bitrate > 0) video["Bitrate"] = spec.Bitrate;
+        else video["Quality"] = Math.Round(spec.Quality, 2);
 
         var audioList = new JsonArray();
+        int trackIdx = Math.Max(0, spec.AudioTrackIndex);
         if (spec.AudioMode != 2)
         {
             if (spec.AudioMode == 0)
             {
-                audioList.Add(new JsonObject { ["Track"] = 0, ["Encoder"] = "copy", ["Mixdown"] = -1 });
+                audioList.Add(new JsonObject { ["Track"] = trackIdx, ["Encoder"] = "copy", ["Mixdown"] = -1 });
             }
             else
             {
-                audioList.Add(new JsonObject
+                var hbAudioEnc = spec.AudioMode switch
                 {
-                    ["Track"] = 0,
-                    ["Encoder"] = "av_aac",
-                    ["Bitrate"] = spec.AudioBitrate,
+                    3 => "opus",
+                    4 => "flac16",
+                    _ => "av_aac",
+                };
+                var item = new JsonObject
+                {
+                    ["Track"] = trackIdx,
+                    ["Encoder"] = hbAudioEnc,
                     ["Mixdown"] = -1,
                     ["Samplerate"] = 0,
                     ["NormalizeMixLevel"] = false,
-                });
+                };
+                if (hbAudioEnc != "flac16") item["Bitrate"] = spec.AudioBitrate > 0 ? spec.AudioBitrate : 160;
+                audioList.Add(item);
             }
         }
 
@@ -317,13 +320,13 @@ public static class HbCore
             bool burn = spec.SubtitleMode == "burn";
             if (!string.IsNullOrWhiteSpace(spec.SubtitleFile) && File.Exists(spec.SubtitleFile))
             {
-                var ext = System.IO.Path.GetExtension(spec.SubtitleFile).ToLowerInvariant();
+                var ext = Path.GetExtension(spec.SubtitleFile).ToLowerInvariant();
                 subList.Add(new JsonObject
                 {
                     ["Track"] = -1,
                     ["Default"] = true,
                     ["Burn"] = burn,
-                    ["Name"] = System.IO.Path.GetFileName(spec.SubtitleFile),
+                    ["Name"] = Path.GetFileName(spec.SubtitleFile),
                     ["Import"] = new JsonObject
                     {
                         ["Format"] = ext is ".ass" or ".ssa" ? "SSA" : "SRT",
@@ -333,23 +336,44 @@ public static class HbCore
                     },
                 });
             }
-            else
+            else if (spec.SourceSubs.Count > 0)
             {
-                for (int i = 0; i < spec.SourceSubs.Count; i++)
+                if (spec.SubtitleTrackIndex >= 0 && spec.SubtitleTrackIndex < spec.SourceSubs.Count)
                 {
+                    var s = spec.SourceSubs[spec.SubtitleTrackIndex];
                     subList.Add(new JsonObject
                     {
-                        ["Track"] = i,
-                        ["ID"] = spec.SourceSubs[i].TrackNumber,
-                        ["Default"] = i == 0,
+                        ["Track"] = spec.SubtitleTrackIndex,
+                        ["ID"] = s.TrackNumber,
+                        ["Default"] = true,
                         ["Burn"] = burn,
                     });
+                }
+                else
+                {
+                    for (int i = 0; i < spec.SourceSubs.Count; i++)
+                    {
+                        subList.Add(new JsonObject
+                        {
+                            ["Track"] = i,
+                            ["ID"] = spec.SourceSubs[i].TrackNumber,
+                            ["Default"] = i == 0,
+                            ["Burn"] = burn && i == 0,
+                        });
+                    }
                 }
             }
         }
 
         var filters = new JsonArray();
-
+        if (spec.Deinterlace)
+        {
+            filters.Add(new JsonObject
+            {
+                ["ID"] = (int)hb_filter_ids.HB_FILTER_DECOMB,
+                ["Settings"] = new JsonObject { ["mode"] = "7" },
+            });
+        }
         if (!spec.KeepResolution && spec.Width > 0 && spec.Height > 0)
         {
             filters.Add(new JsonObject
@@ -357,8 +381,8 @@ public static class HbCore
                 ["ID"] = (int)hb_filter_ids.HB_FILTER_CROP_SCALE,
                 ["Settings"] = new JsonObject
                 {
-                    ["width"] = spec.Width.ToString(),
-                    ["height"] = spec.Height.ToString(),
+                    ["width"] = spec.Width.ToString(CultureInfo.InvariantCulture),
+                    ["height"] = spec.Height.ToString(CultureInfo.InvariantCulture),
                     ["crop-top"] = "0",
                     ["crop-bottom"] = "0",
                     ["crop-left"] = "0",
@@ -420,37 +444,68 @@ public static class HbCore
         };
 
         if (range is not null) job["Source"]!.AsObject()["Range"] = range;
-
         return job.ToJsonString(new JsonSerializerOptions { WriteIndented = true });
     }
 
     private static (int num, int den) ParseFps(string text)
     {
-        if (string.IsNullOrWhiteSpace(text)) return (0, 0);
-        var t = text.Trim();
-
-        // Explicit fraction ("24000/1001") is passed through untouched.
-        var slash = t.IndexOf('/');
-        if (slash > 0
-            && int.TryParse(t[..slash], out var a)
-            && int.TryParse(t[(slash + 1)..], out var b)
-            && a > 0 && b > 0)
+        var expr = Cmd.NormalizeFpsExpr(text);
+        if (string.IsNullOrEmpty(expr)) return (0, 0);
+        var slash = expr.IndexOf('/');
+        if (slash > 0 &&
+            int.TryParse(expr[..slash], out var a) &&
+            int.TryParse(expr[(slash + 1)..], out var b) &&
+            a > 0 && b > 0)
             return (a, b);
-
-        if (!double.TryParse(t, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var v) || v <= 0)
-            return (0, 0);
-
-        // The familiar NTSC rates map to their exact rational form.
-        return v switch
-        {
-            23.976 => (24000, 1001),
-            29.97 => (30000, 1001),
-            59.94 => (60000, 1001),
-            _ => ((int)Math.Round(v), 1),
-        };
+        if (double.TryParse(expr, NumberStyles.Float, CultureInfo.InvariantCulture, out var v) && v > 0)
+            return ((int)Math.Round(v * 1000), 1000);
+        return (0, 0);
     }
 
-    /// <summary>Runs an encode entirely inside this process.</summary>
+    /// <summary>Builds out-of-process HandBrakeCLI.exe arguments when user has HandBrakeCLI installed.</summary>
+    public static List<string> BuildCliArgs(HbSpec spec)
+    {
+        var a = new List<string>
+        {
+            "-i", spec.Input,
+            "-o", spec.Output,
+            "-f", spec.Container switch { "mkv" => "av_mkv", "webm" => "av_webm", _ => "av_mp4" },
+            "-e", spec.Encoder,
+            "--encoder-preset", spec.Speed,
+        };
+        if (spec.Bitrate > 0)
+        {
+            a.AddRange(new[] { "-b", spec.Bitrate.ToString(CultureInfo.InvariantCulture) });
+            if (spec.MultiPass) a.Add("--multi-pass");
+        }
+        else
+        {
+            a.AddRange(new[] { "-q", Math.Round(spec.Quality, 2).ToString("0.##", CultureInfo.InvariantCulture) });
+        }
+        if (!spec.KeepResolution && spec.Width > 0 && spec.Height > 0)
+            a.AddRange(new[] { "-w", spec.Width.ToString(CultureInfo.InvariantCulture), "-l", spec.Height.ToString(CultureInfo.InvariantCulture), "--non-anamorphic" });
+        var fpsExpr = Cmd.NormalizeFpsExpr(spec.FpsText);
+        if (!string.IsNullOrEmpty(fpsExpr))
+            a.AddRange(new[] { "-r", fpsExpr, "--cfr" });
+        if (spec.AudioMode == 2) a.Add("--audio-lang-list=none");
+        else if (spec.AudioMode == 0) a.AddRange(new[] { "-E", "copy", "-a", (Math.Max(0, spec.AudioTrackIndex) + 1).ToString(CultureInfo.InvariantCulture) });
+        else
+        {
+            var enc = spec.AudioMode == 3 ? "opus" : spec.AudioMode == 4 ? "flac16" : "av_aac";
+            a.AddRange(new[] { "-E", enc, "-a", (Math.Max(0, spec.AudioTrackIndex) + 1).ToString(CultureInfo.InvariantCulture) });
+            if (enc != "flac16") a.AddRange(new[] { "-B", (spec.AudioBitrate > 0 ? spec.AudioBitrate : 160).ToString(CultureInfo.InvariantCulture) });
+        }
+        if (spec.SubtitleMode != "none" && !string.IsNullOrWhiteSpace(spec.SubtitleFile) && File.Exists(spec.SubtitleFile))
+        {
+            a.AddRange(new[] { "--srt-file", spec.SubtitleFile });
+            if (spec.SubtitleMode == "burn") a.AddRange(new[] { "--srt-burn", "1" });
+        }
+        if (spec.Deinterlace) a.Add("--decomb");
+        a.Add("--optimize");
+        return a;
+    }
+
+    /// <summary>Runs an encode inside this process via lazy libhb (serialized by Gate).</summary>
     public static async Task EncodeAsync(
         HbSpec spec,
         Action<JobProgress>? onProgress,
@@ -461,17 +516,9 @@ public static class HbCore
         HandBrakeInstance? hb = null;
         try
         {
-            if (System.IO.File.Exists(spec.Output)) System.IO.File.Delete(spec.Output);
+            if (File.Exists(spec.Output)) File.Delete(spec.Output);
 
             var json = BuildJobJson(spec);
-            log?.Invoke("libhb job json: " + System.IO.Path.Combine(System.IO.Path.GetTempPath(), "maruko-hb-job.json"));
-            try
-            {
-                var logPath = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "maruko-hb-job.json");
-                System.IO.File.WriteAllText(logPath, json);
-            }
-            catch { }
-
             var done = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
             hb = new HandBrakeInstance();
 
@@ -481,6 +528,7 @@ public static class HbCore
             try
             {
                 hb.Initialize(1, false);
+                _loadedOnce = true;
                 hb.EncodeProgress += (_, e) =>
                 {
                     try
@@ -504,9 +552,7 @@ public static class HbCore
                 hb.StartEncode(json);
                 var error = await done.Task.ConfigureAwait(false);
                 if (error != 0)
-                {
                     throw new InvalidOperationException($"libhb 返回错误码 {error}（{DescribeError(error)}）");
-                }
             }
             finally
             {
@@ -517,8 +563,7 @@ public static class HbCore
         {
             if (hb is not null)
             {
-                // libhb keeps its own worker threads alive for a moment after EncodeCompleted;
-                // closing the handle immediately can take the whole process down.
+                // Preserve 400ms wind-down before releasing libhb handle.
                 await Task.Delay(400).ConfigureAwait(false);
                 try { hb.Dispose(); }
                 catch (Exception ex) { log?.Invoke("libhb dispose failed: " + ex.Message); }
@@ -529,10 +574,10 @@ public static class HbCore
 
     private static string DescribeError(int code) => code switch
     {
-        1 => "已取消",
-        2 => "无有效输入",
-        3 => "初始化失败",
-        4 => "编码失败",
-        _ => "未知错误",
+        1 => L.T("已取消"),
+        2 => L.T("无有效输入"),
+        3 => L.T("初始化失败"),
+        4 => L.T("编码失败"),
+        _ => L.T("未知错误"),
     };
 }

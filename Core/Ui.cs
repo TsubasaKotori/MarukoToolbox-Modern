@@ -1,70 +1,45 @@
 using System;
 using System.Collections.Generic;
+using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.UI;
 using Microsoft.UI.Text;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Documents;
 using Microsoft.UI.Xaml.Media;
+using Windows.ApplicationModel.DataTransfer;
 using Windows.UI;
 
 namespace MarukoToolbox.Core;
 
-/// <summary>Shared brushes, sizes and small layout factories (the UI is built in code for brevity).</summary>
+/// <summary>Shared typography, dimensions, and theme-aware resource lookup helpers.</summary>
 public static class S
 {
     public static readonly FontFamily UiFont = new("Microsoft YaHei UI");
     public static readonly FontFamily MonoFont = new("Consolas");
-
-    // Transparent page background lets the window backdrop (Mica) show through, like native WinUI 3 apps.
     public static readonly SolidColorBrush PageBg = new(Color.FromArgb(0, 0, 0, 0));
-    public static SolidColorBrush GroupBg { get; private set; } = new(Color.FromArgb(255, 0xFD, 0xFD, 0xFD));
-    public static SolidColorBrush GroupBorder { get; private set; } = new(Color.FromArgb(255, 0xE4, 0xE4, 0xE4));
-    public static SolidColorBrush Hint { get; private set; } = new(Color.FromArgb(255, 0x6E, 0x6E, 0x6E));
-    public static SolidColorBrush Accent { get; private set; } = new(Color.FromArgb(255, 0x00, 0x5F, 0xB8));
-
-    /// <summary>Swaps the palette so every page built afterwards matches the current light/dark theme.</summary>
-    public static void UseTheme(bool dark)
-    {
-        GroupBg = dark ? new SolidColorBrush(Color.FromArgb(255, 0x2C, 0x2C, 0x2C))
-                       : new SolidColorBrush(Color.FromArgb(255, 0xFD, 0xFD, 0xFD));
-        GroupBorder = dark ? new SolidColorBrush(Color.FromArgb(255, 0x3D, 0x3D, 0x3D))
-                           : new SolidColorBrush(Color.FromArgb(255, 0xE4, 0xE4, 0xE4));
-        Hint = dark ? new SolidColorBrush(Color.FromArgb(255, 0xA5, 0xA5, 0xA5))
-                    : new SolidColorBrush(Color.FromArgb(255, 0x6E, 0x6E, 0x6E));
-        ListBg = dark ? new SolidColorBrush(Color.FromArgb(255, 0x24, 0x24, 0x24))
-                      : new SolidColorBrush(Color.FromArgb(255, 0xFF, 0xFF, 0xFF));
-        Accent = new SolidColorBrush(SystemAccent(dark));
-
-    }
-
-    /// <summary>The user's Windows accent colour, so highlighted text matches the rest of the OS.</summary>
-    public static Color SystemAccent(bool dark)
-    {
-        try
-        {
-            var ui = new Windows.UI.ViewManagement.UISettings();
-            return ui.GetColorValue(dark
-                ? Windows.UI.ViewManagement.UIColorType.AccentLight2
-                : Windows.UI.ViewManagement.UIColorType.Accent);
-        }
-        catch
-        {
-            return Color.FromArgb(255, 0x00, 0x78, 0xD4);
-        }
-    }
 
     public const double BtnW = 84;
     public const double LabelW = 70;
     public const double FontSize = 13;
 
-    public static SolidColorBrush ListBg { get; private set; } = new(Color.FromArgb(255, 0xFF, 0xFF, 0xFF));
+    public static Style? AppStyle(string key) =>
+        Application.Current?.Resources.TryGetValue(key, out var v) == true ? v as Style : null;
+
+    /// <summary>No-op compatibility shim: theme resources now update live via App.xaml ThemeResource styles.</summary>
+    public static void UseTheme(bool dark) { }
 }
 
 public static class Ui
 {
+    private static readonly SemaphoreSlim DialogGate = new(1, 1);
+
     public static GridLength Star(double v = 1) => new(v, GridUnitType.Star);
     public static GridLength Auto() => GridLength.Auto;
     public static GridLength Px(double v) => new(v, GridUnitType.Pixel);
+
+    public const double CtlH = 32;
 
     public static TextBlock Label(string text, double width = 0, bool bold = false)
     {
@@ -77,7 +52,7 @@ public static class Ui
             TextWrapping = TextWrapping.NoWrap,
         };
         if (bold) tb.FontWeight = FontWeights.SemiBold;
-        if (width > 0) { tb.Width = width; }
+        if (width > 0) tb.Width = width;
         return tb;
     }
 
@@ -89,27 +64,98 @@ public static class Ui
             Glyph = "\uE946",
             FontFamily = new FontFamily("Segoe Fluent Icons"),
             FontSize = size,
-            Foreground = S.Hint,
             VerticalAlignment = VerticalAlignment.Center,
-            // The info glyph sits a hair high inside its em box; nudge it to the optical centre.
+            Opacity = 0.65,
             Margin = new Thickness(0, 2, 0, 0),
         };
         ToolTipService.SetToolTip(icon, L.T(tip));
         return icon;
     }
 
-    /// <summary>Replaces the tooltip text of an icon created by <see cref="Info"/>.</summary>
-    public static void SetTip(DependencyObject target, string tip) => ToolTipService.SetToolTip(target, tip);
+    public static void SetTip(DependencyObject target, string tip) => ToolTipService.SetToolTip(target, L.T(tip));
+
+    /// <summary>Enforces tabular (monospaced) numerals for metrics, durations, bitrates, and table columns.</summary>
+    public static T Tabular<T>(T target) where T : DependencyObject
+    {
+        Typography.SetNumeralAlignment(target, FontNumeralAlignment.Tabular);
+        return target;
+    }
+
+    public static FontIcon Icon(string glyph, double size = 13, double opacity = 0.82) => new()
+    {
+        Glyph = glyph,
+        FontFamily = new FontFamily("Segoe Fluent Icons"),
+        FontSize = size,
+        Opacity = opacity,
+        VerticalAlignment = VerticalAlignment.Center,
+        HorizontalAlignment = HorizontalAlignment.Center,
+    };
+
+    /// <summary>Monochrome linear icon button using Segoe Fluent Icons (replaces Unicode symbols/emoji).</summary>
+    public static Button IconBtn(string glyph, string tooltip, double size = 28, double iconSize = 11)
+    {
+        var b = new Button
+        {
+            Content = Icon(glyph, iconSize, 0.8),
+            Width = size,
+            Height = size,
+            MinWidth = size,
+            MinHeight = size,
+            Padding = new Thickness(0),
+            Background = new SolidColorBrush(Colors.Transparent),
+            BorderThickness = new Thickness(0),
+            CornerRadius = new CornerRadius(4),
+            VerticalAlignment = VerticalAlignment.Center,
+            HorizontalAlignment = HorizontalAlignment.Center,
+        };
+        if (!string.IsNullOrEmpty(tooltip)) SetTip(b, tooltip);
+        return b;
+    }
 
     public static TextBlock Hint(string text)
     {
-        var tb = Label(text);
-        tb.Foreground = S.Hint;
-        tb.TextWrapping = TextWrapping.Wrap;
-        return tb;
+        var tb = new TextBlock
+        {
+            Text = L.T(text),
+            FontFamily = S.UiFont,
+            VerticalAlignment = VerticalAlignment.Center,
+            Style = S.AppStyle("HintTextStyle"),
+        };
+        return Tabular(tb);
     }
 
-    public const double CtlH = 32;
+    /// <summary>Borderless secondary specification readout with tabular numerals.</summary>
+    public static TextBlock SpecText(string text)
+    {
+        var tb = new TextBlock
+        {
+            Text = text,
+            FontFamily = S.UiFont,
+            VerticalAlignment = VerticalAlignment.Center,
+            TextTrimming = TextTrimming.CharacterEllipsis,
+            Style = S.AppStyle("SpecMetaTextStyle"),
+        };
+        return Tabular(tb);
+    }
+
+    public static Border Badge(string text, bool accent = false)
+    {
+        var tb = Tabular(new TextBlock
+        {
+            Text = text,
+            FontSize = 11.5,
+            FontFamily = S.UiFont,
+            FontWeight = accent ? FontWeights.SemiBold : FontWeights.Normal,
+            VerticalAlignment = VerticalAlignment.Center,
+        });
+        if (accent) tb.Style = S.AppStyle("AccentTextStyle");
+        return new Border
+        {
+            Style = S.AppStyle("BadgeBorderStyle"),
+            VerticalAlignment = VerticalAlignment.Center,
+            Child = tb,
+        };
+    }
 
     public static TextBox Text(string value = "", bool readOnly = false)
     {
@@ -143,34 +189,30 @@ public static class Ui
 
     public static Button Btn(string text, double width = S.BtnW)
     {
-        return new Button
+        var b = new Button
         {
             Content = L.T(text),
-            Width = width,
             FontSize = S.FontSize,
             FontFamily = S.UiFont,
             Height = CtlH,
             MinHeight = CtlH,
             HorizontalAlignment = HorizontalAlignment.Left,
             VerticalAlignment = VerticalAlignment.Center,
-            Padding = new Thickness(6, 4, 6, 4),
+            Padding = new Thickness(10, 4, 10, 4),
         };
+        if (!double.IsNaN(width) && width > 0) b.Width = width;
+        return b;
+    }
+
+    public static Button PrimaryBtn(string text, double width = 120)
+    {
+        var b = Btn(text, width);
+        if (S.AppStyle("AccentButtonStyle") is { } style) b.Style = style;
+        return b;
     }
 
     /// <summary>Primary action button using WinUI 3's AccentButtonStyle so it stands out in both light and dark themes.</summary>
-    public static Button AccentBtn(string text, double width = S.BtnW)
-    {
-        var btn = Btn(text, width);
-        if (Application.Current?.Resources.TryGetValue("AccentButtonStyle", out var res) == true && res is Style style)
-        {
-            btn.Style = style;
-        }
-        else
-        {
-            btn.Background = S.Accent;
-        }
-        return btn;
-    }
+    public static Button AccentBtn(string text, double width = S.BtnW) => PrimaryBtn(text, width);
 
     public static CheckBox Chk(string text, bool value = false)
     {
@@ -240,7 +282,6 @@ public static class Ui
     }
 
     public static double Val(NumBox box) => double.IsNaN(box.Value) ? 0 : box.Value;
-
     public static int IVal(NumBox box) => (int)Math.Round(Val(box));
 
     public static Grid Row(double spacing, params (GridLength w, FrameworkElement c)[] cells)
@@ -275,51 +316,85 @@ public static class Ui
         return p;
     }
 
-    /// <summary>Card-like group with an optional ⓘ tooltip next to the title and optional right-aligned header control.</summary>
-    public static Border Group(string title, UIElement content, string? tip = null, UIElement? headerRight = null)
+    /// <summary>Clean section header used above flat SettingsCard lists (avoids nested cards).</summary>
+    public static StackPanel SectionTitle(string title, string? tip = null)
     {
-        var header = new StackPanel
+        var row = new StackPanel
         {
             Orientation = Orientation.Horizontal,
             Spacing = 6,
-            Margin = headerRight is null ? new Thickness(0, 0, 0, 2) : new Thickness(0),
+            Margin = new Thickness(2, 4, 0, 2),
             VerticalAlignment = VerticalAlignment.Center,
         };
-        header.Children.Add(Label(title, 0, true));
-        if (!string.IsNullOrEmpty(tip)) header.Children.Add(Info(tip!));
+        row.Children.Add(Label(title, 0, true));
+        if (!string.IsNullOrEmpty(tip)) row.Children.Add(Info(tip!));
+        return row;
+    }
 
-        var panel = new StackPanel { Spacing = 4 };
-        if (headerRight is null)
+    /// <summary>Native Windows 11 card group backed by App.xaml ThemeResource CardBorderStyle.</summary>
+    public static Border Group(string title, UIElement content, string? tip = null, FrameworkElement? rightHeader = null)
+    {
+        var headerGrid = new Grid { ColumnSpacing = 8, Margin = new Thickness(0, 0, 0, 6) };
+        headerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = Star() });
+        headerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+        var leftHeader = new StackPanel
         {
-            panel.Children.Add(header);
-        }
-        else
+            Orientation = Orientation.Horizontal,
+            Spacing = 6,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        leftHeader.Children.Add(Label(title, 0, true));
+        if (!string.IsNullOrEmpty(tip)) leftHeader.Children.Add(Info(tip!));
+
+        Grid.SetColumn(leftHeader, 0);
+        headerGrid.Children.Add(leftHeader);
+        if (rightHeader != null)
         {
-            var headerRow = new Grid { ColumnSpacing = 8, Margin = new Thickness(0, 0, 0, 4) };
-            headerRow.ColumnDefinitions.Add(new ColumnDefinition { Width = Star() });
-            headerRow.ColumnDefinitions.Add(new ColumnDefinition { Width = Auto() });
-            if (headerRight is FrameworkElement fe)
-            {
-                fe.VerticalAlignment = VerticalAlignment.Center;
-                fe.HorizontalAlignment = HorizontalAlignment.Right;
-                Grid.SetColumn(fe, 1);
-            }
-            Grid.SetColumn(header, 0);
-            headerRow.Children.Add(header);
-            headerRow.Children.Add(headerRight);
-            panel.Children.Add(headerRow);
+            rightHeader.VerticalAlignment = VerticalAlignment.Center;
+            rightHeader.HorizontalAlignment = HorizontalAlignment.Right;
+            Grid.SetColumn(rightHeader, 1);
+            headerGrid.Children.Add(rightHeader);
         }
+
+        var panel = new StackPanel { Spacing = 6 };
+        panel.Children.Add(headerGrid);
         panel.Children.Add(content);
 
         return new Border
         {
-            Background = S.GroupBg,
-            BorderBrush = S.GroupBorder,
-            BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(8),
-            Padding = new Thickness(10, 6, 10, 8),
-            Margin = new Thickness(0, 6, 0, 0),
+            Style = S.AppStyle("CardBorderStyle"),
             Child = panel,
+        };
+    }
+
+    /// <summary>Windows 11 SettingsCard-style row: monochrome linear icon + title/description on left, control on right.</summary>
+    public static Border SettingsCard(string glyph, string title, string description, FrameworkElement control)
+    {
+        var g = new Grid { ColumnSpacing = 12 };
+        g.ColumnDefinitions.Add(new ColumnDefinition { Width = Px(20) });
+        g.ColumnDefinitions.Add(new ColumnDefinition { Width = Star() });
+        g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+        var icon = Icon(glyph, 16, 0.82);
+        var textStack = new StackPanel { Spacing = 2, VerticalAlignment = VerticalAlignment.Center };
+        textStack.Children.Add(Label(title, 0, true));
+        if (!string.IsNullOrEmpty(description))
+            textStack.Children.Add(Hint(description));
+
+        control.VerticalAlignment = VerticalAlignment.Center;
+        Grid.SetColumn(icon, 0);
+        Grid.SetColumn(textStack, 1);
+        Grid.SetColumn(control, 2);
+        g.Children.Add(icon);
+        g.Children.Add(textStack);
+        g.Children.Add(control);
+
+        return new Border
+        {
+            Style = S.AppStyle("CardBorderStyle"),
+            Padding = new Thickness(16, 12, 16, 12),
+            Child = g,
         };
     }
 
@@ -327,8 +402,8 @@ public static class Ui
     {
         var panel = new StackPanel
         {
-            Spacing = 2,
-            Padding = new Thickness(12, 8, 12, 10),
+            Spacing = 12,
+            Padding = new Thickness(20, 14, 20, 20),
         };
         foreach (var c in children) panel.Children.Add(c);
 
@@ -349,10 +424,7 @@ public static class Ui
         return new ListView
         {
             Height = height,
-            Background = S.ListBg,
-            BorderBrush = S.GroupBorder,
-            BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(6),
+            Style = S.AppStyle("SurfaceListViewStyle"),
             SelectionMode = ListViewSelectionMode.Single,
             AllowDrop = true,
             CanReorderItems = false,
@@ -360,25 +432,91 @@ public static class Ui
         };
     }
 
+    public static void CopyToClipboard(string text)
+    {
+        if (string.IsNullOrEmpty(text)) return;
+        try
+        {
+            var dp = new DataPackage();
+            dp.SetText(text);
+            Clipboard.SetContent(dp);
+        }
+        catch { }
+    }
+
     public static async void ShowError(string message) => await ShowDialog("提示", message);
 
     public static async Task ShowDialog(string title, string message)
     {
         if (App.Window?.Content is not FrameworkElement root || root.XamlRoot is null) return;
-        var dlg = new ContentDialog
+        await DialogGate.WaitAsync();
+        try
         {
-            Title = title,
-            Content = new TextBlock { Text = message, TextWrapping = TextWrapping.Wrap },
-            CloseButtonText = "确定",
-            XamlRoot = root.XamlRoot,
-        };
-        try { await dlg.ShowAsync(); } catch { }
+            var dlg = new ContentDialog
+            {
+                Title = L.T(title),
+                Content = new TextBlock { Text = L.T(message), TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true },
+                CloseButtonText = L.T("确定"),
+                RequestedTheme = root.RequestedTheme,
+                XamlRoot = root.XamlRoot,
+            };
+            await dlg.ShowAsync();
+        }
+        catch { }
+        finally { DialogGate.Release(); }
+    }
+
+    public static async Task<bool> ShowConfirmAsync(string title, string message, string primaryText = "确定", string closeText = "取消")
+    {
+        if (App.Window?.Content is not FrameworkElement root || root.XamlRoot is null) return false;
+        await DialogGate.WaitAsync();
+        try
+        {
+            var dlg = new ContentDialog
+            {
+                Title = L.T(title),
+                Content = new TextBlock { Text = L.T(message), TextWrapping = TextWrapping.Wrap },
+                PrimaryButtonText = L.T(primaryText),
+                CloseButtonText = L.T(closeText),
+                DefaultButton = ContentDialogButton.Primary,
+                RequestedTheme = root.RequestedTheme,
+                XamlRoot = root.XamlRoot,
+            };
+            return await dlg.ShowAsync() == ContentDialogResult.Primary;
+        }
+        catch { return false; }
+        finally { DialogGate.Release(); }
+    }
+
+    public static async Task<string?> ShowPromptAsync(string title, string placeholder, string defaultValue = "")
+    {
+        if (App.Window?.Content is not FrameworkElement root || root.XamlRoot is null) return null;
+        await DialogGate.WaitAsync();
+        try
+        {
+            var box = Text(defaultValue);
+            box.PlaceholderText = L.T(placeholder);
+            var dlg = new ContentDialog
+            {
+                Title = L.T(title),
+                Content = box,
+                PrimaryButtonText = L.T("确定"),
+                CloseButtonText = L.T("取消"),
+                DefaultButton = ContentDialogButton.Primary,
+                RequestedTheme = root.RequestedTheme,
+                XamlRoot = root.XamlRoot,
+            };
+            var res = await dlg.ShowAsync();
+            return res == ContentDialogResult.Primary ? box.Text.Trim() : null;
+        }
+        catch { return null; }
+        finally { DialogGate.Release(); }
     }
 
     public static bool WarnIfInvalid(string value, string what)
     {
         if (!string.IsNullOrWhiteSpace(value)) return false;
-        ShowError("请选择" + what);
+        ShowError(L.F("请选择{0}", "Please select {0}", L.T(what)));
         return true;
     }
 
@@ -388,19 +526,17 @@ public static class Ui
         target.AllowDrop = true;
         target.DragOver += (_, e) =>
         {
-            if (e.DataView.Contains(Windows.ApplicationModel.DataTransfer.StandardDataFormats.StorageItems))
+            if (e.DataView.Contains(StandardDataFormats.StorageItems))
             {
-                e.AcceptedOperation = Windows.ApplicationModel.DataTransfer.DataPackageOperation.Copy;
-                if (e.DragUIOverride != null) e.DragUIOverride.Caption = "拖放以添加";
+                e.AcceptedOperation = DataPackageOperation.Copy;
+                if (e.DragUIOverride != null) e.DragUIOverride.Caption = L.T("拖放以添加");
             }
         };
         target.Drop += async (_, e) =>
         {
             try
             {
-                if (!e.DataView.Contains(Windows.ApplicationModel.DataTransfer.StandardDataFormats.StorageItems)) return;
-                // Must be set before any await: after awaiting, the routed event has already
-                // continued bubbling and a page-level drop handler would also see these files.
+                if (!e.DataView.Contains(StandardDataFormats.StorageItems)) return;
                 e.Handled = true;
                 var items = await e.DataView.GetStorageItemsAsync();
                 var files = new List<string>();
@@ -413,7 +549,7 @@ public static class Ui
     }
 }
 
-/// <summary>TextBox + browse button, the layout used all over the original tool.</summary>
+/// <summary>TextBox + browse button, the classic MarukoToolbox input row.</summary>
 public sealed class PathRow : Grid
 {
     public TextBox Box { get; }
