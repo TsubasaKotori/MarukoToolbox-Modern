@@ -17,7 +17,7 @@ if (Test-Path -LiteralPath (Join-Path $root 'MarukoToolbox.csproj')) {
     throw "trim-publish: refusing to run on repository source root: $root"
 }
 if (-not (Test-Path -LiteralPath (Join-Path $root 'MarukoToolbox.exe') -PathType Leaf)) {
-    throw "trim-publish: refusing to run — MarukoToolbox.exe not found in $root"
+    throw "trim-publish: refusing to run - MarukoToolbox.exe not found in $root"
 }
 
 # Shrink the publish folder:
