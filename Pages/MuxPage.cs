@@ -45,20 +45,25 @@ public sealed class MuxPage : UserControl
             if (p != null) _mp4Out.Text = p;
         };
 
-        var muxGo = Ui.Btn("封装", 96);
+        var muxGo = Ui.AccentBtn("封装", 96);
+        muxGo.HorizontalAlignment = HorizontalAlignment.Right;
         muxGo.Click += (_, _) => OnMux(false);
         var replaceAudio = Ui.Btn("替换音频", 96);
         replaceAudio.Click += (_, _) => OnReplaceAudio();
 
         var mp4Panel = new StackPanel { Spacing = 3 };
-        mp4Panel.Children.Add(Ui.Row(6, (Ui.Px(40), Ui.Label("FPS")), (Ui.Px(110), _fps),
+        mp4Panel.Children.Add(Ui.Row(6,
+            (Ui.Px(40), Ui.Label("FPS")), (Ui.Px(110), _fps),
             (Ui.Px(40), Ui.Label("PAR")), (Ui.Px(100), _par),
-            (Ui.Auto(), Ui.HStack(10, replaceAudio, muxGo))));
+            (Ui.Auto(), replaceAudio),
+            (Ui.Star(), new Border()),
+            (Ui.Auto(), muxGo)));
 
         var mkvPanel = new StackPanel { Spacing = 3 };
-        var mkvGo = Ui.Btn("封装", 96);
+        var mkvGo = Ui.AccentBtn("封装", 96);
+        mkvGo.HorizontalAlignment = HorizontalAlignment.Right;
         mkvGo.Click += (_, _) => OnMux(true);
-        mkvPanel.Children.Add(Ui.HStack(10, mkvGo));
+        mkvPanel.Children.Add(Ui.Row(6, (Ui.Star(), new Border()), (Ui.Auto(), mkvGo)));
 
         _mkvVideo.Button.Click += async (_, _) =>
         {
@@ -89,7 +94,8 @@ public sealed class MuxPage : UserControl
         var addBtn = Ui.Btn("添加");
         var delBtn = Ui.Btn("删除");
         var clearBtn = Ui.Btn("清空");
-        var batchGo = Ui.Btn("封装", 96);
+        var batchGo = Ui.AccentBtn("封装", 96);
+        batchGo.HorizontalAlignment = HorizontalAlignment.Right;
         addBtn.Click += async (_, _) =>
         {
             var files = await Pick.FilesAsync(Pick.MediaFilters);
@@ -104,7 +110,6 @@ public sealed class MuxPage : UserControl
         batchButtons.Children.Add(addBtn);
         batchButtons.Children.Add(delBtn);
         batchButtons.Children.Add(clearBtn);
-        batchButtons.Children.Add(batchGo);
 
         var batchGrid = new Grid { ColumnSpacing = 8 };
         batchGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = Ui.Star() });
@@ -116,8 +121,11 @@ public sealed class MuxPage : UserControl
 
         var batchPanel = new StackPanel { Spacing = 4 };
         batchPanel.Children.Add(batchGrid);
-        batchPanel.Children.Add(Ui.Row(6, (Ui.Px(70), Ui.Label("AAC编码器")), (Ui.Px(120), _aacEncoder),
-            (Ui.Px(70), Ui.Label("输出格式")), (Ui.Px(100), _outFormat), (Ui.Star(), _batchInfo)));
+        batchPanel.Children.Add(Ui.Row(6,
+            (Ui.Px(70), Ui.Label("AAC编码器")), (Ui.Px(120), _aacEncoder),
+            (Ui.Px(70), Ui.Label("输出格式")), (Ui.Px(100), _outFormat),
+            (Ui.Star(), _batchInfo),
+            (Ui.Auto(), batchGo)));
 
         Content = Ui.Page(
             Ui.Group("合并为MP4", new StackPanel { Spacing = 3, Children = { _mp4Video, _mp4Audio, _mp4Out, mp4Panel } }),

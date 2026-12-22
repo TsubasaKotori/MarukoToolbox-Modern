@@ -157,6 +157,21 @@ public static class Ui
         };
     }
 
+    /// <summary>Primary action button using WinUI 3's AccentButtonStyle so it stands out in both light and dark themes.</summary>
+    public static Button AccentBtn(string text, double width = S.BtnW)
+    {
+        var btn = Btn(text, width);
+        if (Application.Current?.Resources.TryGetValue("AccentButtonStyle", out var res) == true && res is Style style)
+        {
+            btn.Style = style;
+        }
+        else
+        {
+            btn.Background = S.Accent;
+        }
+        return btn;
+    }
+
     public static CheckBox Chk(string text, bool value = false)
     {
         return new CheckBox
