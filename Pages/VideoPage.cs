@@ -20,9 +20,9 @@ public sealed class VideoPage : UserControl
     private readonly PathRow _out = new("输出");
     private readonly PathRow _sub = new("字幕");
 
-    private readonly ComboBox _encoder = Ui.Combo(HbCatalog.EncoderLabels);
+    private readonly ComboBox _encoder = MakeCompatCombo(HbCatalog.EncoderLabels);
     private readonly ComboBox _speed = Ui.Combo(HbCatalog.Speeds);
-    private readonly ComboBox _container = Ui.Combo(HbCatalog.Containers);
+    private readonly ComboBox _container = MakeCompatCombo(HbCatalog.Containers);
     private readonly ComboBox _fpsMode = Ui.Combo("常用帧率", "整数帧率", "分数帧率");
     private readonly ComboBox _fps = Ui.Combo(HbCatalog.FpsModes);
     private readonly Core.NumBox _fpsNum = Ui.Num(30, 1, 480, 1, 154);
@@ -51,7 +51,13 @@ public sealed class VideoPage : UserControl
     private double _srcRatio;
     private double _lockedRatio;
     private bool _syncResolution;
+    private bool _syncCompat;
+    private ComboBoxItem? _lastValidEncoder;
+    private ComboBoxItem? _lastValidContainer;
     private readonly TextBlock _info = Ui.Hint("");
+
+    private string SelectedEncoderLabel => (_encoder.SelectedItem as ComboBoxItem)?.Tag as string ?? HbCatalog.EncoderLabels[0];
+    private string SelectedContainer => (_container.SelectedItem as ComboBoxItem)?.Tag as string ?? "mp4";
 
     private readonly ObservableCollection<string> _batch = new();
     private readonly ScrollViewer _batchScroll = new()
@@ -108,9 +114,14 @@ public sealed class VideoPage : UserControl
         _start.Value = s.StartFrame;
         _frames.Value = s.FrameCount;
 
-        SelectItem(_encoder, HbCatalog.EncoderLabels, s.HbEncoder);
+        SelectCompatItem(_encoder, s.HbEncoder);
         SelectItem(_speed, HbCatalog.Speeds, s.HbSpeed);
-        SelectItem(_container, HbCatalog.Containers, s.HbContainer);
+        SelectCompatItem(_container, s.HbContainer);
+        if (HbCatalog.GetCompatibility(SelectedEncoderLabel, SelectedContainer) == HbCompatibility.Unsupported)
+        {
+            SelectCompatItem(_container, HbCatalog.PreferredContainerFor(SelectedEncoderLabel));
+        }
+        RefreshCompatibility();
         SelectItem(_fpsMode, new[] { "常用帧率", "整数帧率", "分数帧率" }, s.HbFpsMode);
         if (double.TryParse(s.HbFps, out var savedFps))
         {
@@ -133,8 +144,8 @@ public sealed class VideoPage : UserControl
         _rateValueHost.HorizontalAlignment = HorizontalAlignment.Left;
 
         _rateMode.SelectionChanged += (_, _) => UpdateRateMode();
-        _encoder.SelectionChanged += (_, _) => UpdateSummary();
-        _container.SelectionChanged += (_, _) => UpdateSummary();
+        _encoder.SelectionChanged += OnEncoderSelectionChanged;
+        _container.SelectionChanged += OnContainerSelectionChanged;
         _quality.ValueChanged += (_, _) => UpdateSummary();
         _bitrate.ValueChanged += (_, _) => UpdateSummary();
         _audioMode.SelectionChanged += (_, _) => UpdateSummary();
@@ -615,6 +626,147 @@ public sealed class VideoPage : UserControl
         grid.Children.Add(element);
     }
 
+    private static ComboBox MakeCompatCombo(IReadOnlyList<string> values)
+    {
+        var cb = new ComboBox
+        {
+            FontSize = S.FontSize,
+            FontFamily = S.UiFont,
+            MinWidth = 0,
+            Height = Ui.CtlH,
+            MinHeight = Ui.CtlH,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        foreach (var v in values)
+        {
+            cb.Items.Add(new ComboBoxItem
+            {
+                Tag = v,
+                Content = Core.L.T(v),
+                FontSize = S.FontSize,
+                FontFamily = S.UiFont,
+            });
+        }
+        if (cb.Items.Count > 0) cb.SelectedIndex = 0;
+        return cb;
+    }
+
+    private static void SelectCompatItem(ComboBox box, string? value)
+    {
+        var idx = 0;
+        for (int i = 0; i < box.Items.Count; i++)
+        {
+            if (box.Items[i] is ComboBoxItem item &&
+                string.Equals(item.Tag as string, value, StringComparison.OrdinalIgnoreCase))
+            {
+                idx = i;
+                break;
+            }
+        }
+        box.SelectedIndex = Math.Min(idx, Math.Max(0, box.Items.Count - 1));
+    }
+
+    private void OnEncoderSelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_syncCompat) return;
+        if (_encoder.SelectedItem is ComboBoxItem item &&
+            item.Tag is string encLabel &&
+            HbCatalog.GetCompatibility(encLabel, SelectedContainer) == HbCompatibility.Unsupported)
+        {
+            _syncCompat = true;
+            try { _encoder.SelectedItem = _lastValidEncoder; }
+            finally { _syncCompat = false; }
+            return;
+        }
+        _lastValidEncoder = _encoder.SelectedItem as ComboBoxItem;
+        RefreshCompatibility();
+        UpdateSummary();
+    }
+
+    private void OnContainerSelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_syncCompat) return;
+        if (_container.SelectedItem is ComboBoxItem item &&
+            item.Tag is string container &&
+            HbCatalog.GetCompatibility(SelectedEncoderLabel, container) == HbCompatibility.Unsupported)
+        {
+            _syncCompat = true;
+            try { _container.SelectedItem = _lastValidContainer; }
+            finally { _syncCompat = false; }
+            return;
+        }
+        _lastValidContainer = _container.SelectedItem as ComboBoxItem;
+        RefreshCompatibility();
+        UpdateSummary();
+    }
+
+    private void RefreshCompatibility()
+    {
+        _syncCompat = true;
+        try
+        {
+            var curEnc = SelectedEncoderLabel;
+            var curContainer = SelectedContainer;
+
+            foreach (var obj in _encoder.Items)
+            {
+                if (obj is not ComboBoxItem item || item.Tag is not string encLabel) continue;
+                var level = HbCatalog.GetCompatibility(encLabel, curContainer);
+                var tip = HbCatalog.CompatibilityTip(encLabel, curContainer, forContainerOption: false);
+                ApplyCompatItemState(_encoder, item, encLabel, level, tip);
+            }
+
+            foreach (var obj in _container.Items)
+            {
+                if (obj is not ComboBoxItem item || item.Tag is not string container) continue;
+                var level = HbCatalog.GetCompatibility(curEnc, container);
+                var tip = HbCatalog.CompatibilityTip(curEnc, container, forContainerOption: true);
+                ApplyCompatItemState(_container, item, container, level, tip);
+            }
+
+            if (HbCatalog.GetCompatibility(curEnc, curContainer) == HbCompatibility.Warning)
+            {
+                var activeTip = HbCatalog.CompatibilityTip(curEnc, curContainer, forContainerOption: false);
+                ToolTipService.SetToolTip(_encoder, activeTip);
+                ToolTipService.SetToolTip(_container, activeTip);
+            }
+            else
+            {
+                ToolTipService.SetToolTip(_encoder, null);
+                ToolTipService.SetToolTip(_container, null);
+            }
+
+            _lastValidEncoder = _encoder.SelectedItem as ComboBoxItem;
+            _lastValidContainer = _container.SelectedItem as ComboBoxItem;
+        }
+        finally
+        {
+            _syncCompat = false;
+        }
+    }
+
+    private static void ApplyCompatItemState(ComboBox owner, ComboBoxItem item, string rawLabel, HbCompatibility level, string? tooltip)
+    {
+        // Keep IsEnabled = true so WinUI 3 continues raising hover ToolTips; selection is blocked in SelectionChanged.
+        item.IsEnabled = true;
+        item.Opacity = level == HbCompatibility.Unsupported ? 0.45 : 1.0;
+
+        var displayText = level == HbCompatibility.Warning ? $"{Core.L.T(rawLabel)} ⚠" : Core.L.T(rawLabel);
+        if (!Equals(item.Content, displayText))
+        {
+            item.Content = displayText;
+            if (ReferenceEquals(owner.SelectedItem, item))
+            {
+                var idx = owner.SelectedIndex;
+                owner.SelectedIndex = -1;
+                owner.SelectedIndex = idx;
+            }
+        }
+
+        ToolTipService.SetToolTip(item, tooltip);
+    }
+
     private static void SelectItem(ComboBox box, IReadOnlyList<string> items, string? value)
     {
         var idx = 0;
@@ -650,13 +802,13 @@ public sealed class VideoPage : UserControl
     private void UpdateSummary()
     {
         if (!HbCore.Available) return;
-        var enc = _encoder.SelectedItem as string ?? "x264";
+        var enc = SelectedEncoderLabel;
         var rate = ModeName switch
         {
             "quality" => $"CRF {Ui.Val(_quality):0.##}",
             _ => $"目标码率 {Ui.IVal(_bitrate)} kbps",
         };
-        var container = _container.SelectedItem as string ?? "mp4";
+        var container = SelectedContainer;
         var audio = _audioMode.SelectedItem as string ?? "复制音频流";
         var prefix = _isBatchMode
             ? (_batch.Count > 0
@@ -761,7 +913,7 @@ public sealed class VideoPage : UserControl
     private async void OnPickOut(object sender, RoutedEventArgs e)
     {
         if (string.IsNullOrWhiteSpace(_in.Text)) { Ui.ShowError("请先选择视频"); return; }
-        var ext = "." + ((_container.SelectedItem as string) ?? "mp4");
+        var ext = "." + SelectedContainer;
         var name = Path.GetFileNameWithoutExtension(_in.Text) + "_hb";
         var p = await Pick.SaveAsync(name, ext);
         if (p != null) _out.Text = p;
@@ -778,7 +930,7 @@ public sealed class VideoPage : UserControl
         _in.Text = path;
         var dir = Path.GetDirectoryName(path) ?? "";
         var name = Path.GetFileNameWithoutExtension(path);
-        var ext = "." + ((_container.SelectedItem as string) ?? "mp4");
+        var ext = "." + SelectedContainer;
         _out.Text = Cmd.UniquePath(Path.Combine(dir, name + "_hb" + ext));
         _ = LoadInfoAsync(path);
     }
@@ -840,13 +992,13 @@ public sealed class VideoPage : UserControl
             Input = input,
             Output = output,
             TitleIndex = title?.Index ?? 1,
-            Encoder = HbCatalog.EncoderByName(_encoder.SelectedItem as string)?.Name ?? "x264",
+            Encoder = HbCatalog.EncoderByName(SelectedEncoderLabel)?.Name ?? "x264",
             Speed = _speed.SelectedItem as string ?? "medium",
             Quality = Ui.Val(_quality) > 0 ? Math.Round(Ui.Val(_quality)) : 24,
             Bitrate = ModeName == "quality" ? 0 : Math.Max(1, Ui.IVal(_bitrate)),
             MultiPass = ModeName == "twopass",
             Turbo = false,
-            Container = _container.SelectedItem as string ?? "mp4",
+            Container = SelectedContainer,
             Width = Ui.IVal(_width),
             Height = Ui.IVal(_height),
             KeepResolution = _keep.IsChecked == true,
@@ -939,12 +1091,18 @@ public sealed class VideoPage : UserControl
     /// <summary>Soft subtitles and some codecs need Matroska; switch the container instead of failing.</summary>
     private async Task SanitizeForContainerAsync()
     {
-        var container = _container.SelectedItem as string ?? "mp4";
+        var container = SelectedContainer;
         var needsMkv = _subMode.SelectedIndex == 1 || _subMode.SelectedIndex == 2;
         if (needsMkv && container != "mkv")
         {
-            _container.SelectedItem = "mkv";
+            SelectCompatItem(_container, "mkv");
             await Ui.ShowDialog("已自动改为 mkv", "内嵌字幕（软字幕/烧录）需要 mkv 容器，已把容器切换为 mkv。");
+            return;
+        }
+        if (HbCatalog.GetCompatibility(SelectedEncoderLabel, container) == HbCompatibility.Unsupported)
+        {
+            SelectCompatItem(_container, "mkv");
+            await Ui.ShowDialog("已自动改为 mkv", $"当前编码器 {SelectedEncoderLabel} 与容器 {container} 不兼容，已把容器切换为 mkv。");
         }
     }
 
@@ -966,7 +1124,7 @@ public sealed class VideoPage : UserControl
             var files = _batch.Where(File.Exists).ToArray();
             if (files.Length == 0) { Ui.ShowError("列表里的文件都不存在或已被移动。"); return; }
 
-            var format = _container.SelectedItem as string ?? "mp4";
+            var format = SelectedContainer;
             // Snapshot every UI value before the body runs on a worker thread.
             var embedSub = _batchSub.IsChecked == true;
             // 每个文件都是独立窗口，标题里的（i/总数）由我们自己拼，避免失败时后缀错位。
@@ -1053,12 +1211,12 @@ public sealed class VideoPage : UserControl
     private void Persist()
     {
         var s = App.Settings;
-        s.HbEncoder = _encoder.SelectedItem as string ?? HbCatalog.EncoderLabels[0];
+        s.HbEncoder = SelectedEncoderLabel;
         s.HbSpeed = _speed.SelectedItem as string ?? "medium";
         s.HbMode = ModeName;
         s.HbQuality = Math.Round(Ui.Val(_quality));
         s.HbBitrate = Ui.IVal(_bitrate);
-        s.HbContainer = _container.SelectedItem as string ?? "mp4";
+        s.HbContainer = SelectedContainer;
         s.HbFpsMode = _fpsMode.SelectedItem as string ?? "常用帧率";
         s.HbFps = _keepFps.IsChecked == true
             ? "保持原帧率"
@@ -1076,7 +1234,7 @@ public sealed class VideoPage : UserControl
         s.VideoBatchMode = _isBatchMode;
         s.OutputDir = _batchOut.Text.Trim();
         s.EmbedSubBatch = _batchSub.IsChecked == true;
-        s.BatchFormat = _container.SelectedItem as string ?? "mp4";
+        s.BatchFormat = SelectedContainer;
         s.Save();
     }
 }

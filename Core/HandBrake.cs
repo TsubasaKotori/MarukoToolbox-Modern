@@ -10,6 +10,9 @@ namespace MarukoToolbox.Core;
 /// <summary>One selectable HandBrake video encoder.</summary>
 public sealed record HbEncoder(string Label, string Name, bool Hardware = false, bool IsAv1 = false);
 
+/// <summary>Compatibility level between a video encoder and a container format.</summary>
+public enum HbCompatibility { Supported, Warning, Unsupported }
+
 public static class HbCatalog
 {
     public static string Exe { get; private set; } = "";
@@ -120,5 +123,59 @@ public static class HbCatalog
            ?? Encoders.FirstOrDefault(e => string.Equals(e.Name, label, StringComparison.OrdinalIgnoreCase))
            ?? Encoders[0];
 
+    public static HbCompatibility GetCompatibility(string? encoderLabelOrName, string? container)
+    {
+        var enc = EncoderByName(encoderLabelOrName);
+        var c = (container ?? "mp4").Trim().ToLowerInvariant();
+        return c switch
+        {
+            "mkv" => HbCompatibility.Supported,
+            "webm" => enc.Name is "svt_av1" or "svt_av1_10bit" or "nvenc_av1" or "VP9" or "VP9_10bit"
+                ? HbCompatibility.Supported
+                : HbCompatibility.Unsupported,
+            "mp4" => enc.Name switch
+            {
+                "VP9" or "VP9_10bit" => HbCompatibility.Unsupported,
+                "x264_10bit" or "x265_12bit" => HbCompatibility.Warning,
+                _ => HbCompatibility.Supported,
+            },
+            _ => HbCompatibility.Supported,
+        };
+    }
 
+    public static string[] SupportedContainersFor(string? encoderLabelOrName)
+        => Containers.Where(c => GetCompatibility(encoderLabelOrName, c) != HbCompatibility.Unsupported).ToArray();
+
+    public static string PreferredContainerFor(string? encoderLabelOrName)
+    {
+        var enc = EncoderByName(encoderLabelOrName);
+        return GetCompatibility(enc.Label, "mp4") == HbCompatibility.Supported ? "mp4" : "mkv";
+    }
+
+    public static string? CompatibilityTip(string? encoderLabelOrName, string? container, bool forContainerOption)
+    {
+        var enc = EncoderByName(encoderLabelOrName);
+        var c = (container ?? "mp4").Trim().ToLowerInvariant();
+        var level = GetCompatibility(enc.Label, c);
+        if (level == HbCompatibility.Supported) return null;
+
+        if (level == HbCompatibility.Warning)
+        {
+            return L.IsEnglish
+                ? $"Container {c} with {enc.Label} is not recommended due to tool or standard limitations. Consider using mkv."
+                : $"容器 {c} 与编码器 {enc.Label} 视工具/软件实现或标准限制而不建议使用，推荐改用 mkv 容器。";
+        }
+
+        var supportedContainers = string.Join(" / ", SupportedContainersFor(enc.Label));
+        if (forContainerOption)
+        {
+            return L.IsEnglish
+                ? $"Container {c} does not support the current encoder {enc.Label} (unsupported by spec or likely to fail). Supported containers: {supportedContainers}."
+                : $"容器 {c} 与当前编码器 {enc.Label} 不支持（标准/常规不支持或极易报错）。当前编码器可选容器：{supportedContainers}。";
+        }
+
+        return L.IsEnglish
+            ? $"Current container {c} does not support {enc.Label} (unsupported by spec or likely to fail). Supported containers for this encoder: {supportedContainers}."
+            : $"当前容器 {c} 与编码器 {enc.Label} 不支持（标准/常规不支持或极易报错）。该编码器可选容器：{supportedContainers}。";
+    }
 }
