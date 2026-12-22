@@ -10,7 +10,7 @@
             <RowDefinition Height="*" />
         </Grid.RowDefinitions>
 
-        <!-- Custom title bar: app icon + title, caption buttons are drawn by the system. -->
+        <!-- Custom title bar: app icon + title; system draws caption buttons. -->
         <Grid x:Name="AppTitleBar" Grid.Row="0" Background="Transparent" Padding="12,0,0,0">
             <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
                 <Image x:Name="AppIcon" Width="16" Height="16" />
@@ -59,7 +59,7 @@
                         <SymbolIcon Symbol="Copy" />
                     </NavigationViewItem.Icon>
                 </NavigationViewItem>
-                <NavigationViewItem Tag="avs" Content="AVS">
+                <NavigationViewItem Tag="avs" Content="滤镜/脚本">
                     <NavigationViewItem.Icon>
                         <SymbolIcon Symbol="Font" />
                     </NavigationViewItem.Icon>
@@ -69,7 +69,6 @@
                         <SymbolIcon Symbol="List" />
                     </NavigationViewItem.Icon>
                 </NavigationViewItem>
-
             </NavigationView.MenuItems>
 
             <NavigationView.FooterMenuItems>
@@ -85,7 +84,18 @@
                 </NavigationViewItem>
             </NavigationView.FooterMenuItems>
 
-            <Grid x:Name="Host" />
+            <Grid>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="*" />
+                </Grid.RowDefinitions>
+
+                <!-- Non-blocking missing-FFmpeg onboarding banner -->
+                <Grid x:Name="BannerHost" Grid.Row="0" Padding="14,6,14,0" Visibility="Collapsed" />
+
+                <!-- Active page host -->
+                <Grid x:Name="Host" Grid.Row="1" />
+            </Grid>
         </NavigationView>
     </Grid>
 </Window>

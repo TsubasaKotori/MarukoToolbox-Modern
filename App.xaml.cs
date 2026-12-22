@@ -15,47 +15,12 @@ public partial class App : Application
     public static MainWindow? Window { get; private set; }
     public static AppSettings Settings { get; private set; } = new();
 
-    private static string? _dataDir;
-
-    /// <summary>
-    /// First writable candidate: %LOCALAPPDATA%\MarukoToolbox, then the temp folder,
-    /// then the app folder. The app may run inside a restricted sandbox in development.
-    /// </summary>
-    public static string DataDir
-    {
-        get
-        {
-            if (_dataDir != null) return _dataDir;
-
-            var candidates = new[]
-            {
-                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "MarukoToolbox"),
-                Path.Combine(Path.GetTempPath(), "MarukoToolbox"),
-                AppContext.BaseDirectory,
-            };
-
-            foreach (var dir in candidates)
-            {
-                try
-                {
-                    Directory.CreateDirectory(dir);
-                    var probe = Path.Combine(dir, ".writable");
-                    File.WriteAllText(probe, "1");
-                    File.Delete(probe);
-                    _dataDir = dir;
-                    return dir;
-                }
-                catch { }
-            }
-
-            _dataDir = Path.GetTempPath();
-            return _dataDir;
-        }
-    }
+    public static string DataDir => AppPaths.DataDir;
 
     public static void ResetSettings()
     {
         Settings = new AppSettings();
+        Settings.Normalize();
     }
 
     public static void Trace(string message)
@@ -72,22 +37,16 @@ public partial class App : Application
     {
         Trace("ctor: start");
         InitializeComponent();
-        Trace("ctor: InitializeComponent ok");
 
         Settings = AppSettings.Load();
+        Tools.SettingsProvider = () => Settings;
+        TaskQueue.SettingsProvider = () => Settings;
+
         Core.L.SetLanguage(Settings.Language);
-        Trace($"ctor: language={Core.L.IsEnglish}");
-        Trace("ctor: settings ok");
-        Tools.Refresh();
-        Trace($"ctor: tools ok ffmpeg={!string.IsNullOrEmpty(Tools.Ffmpeg)} ffprobe={!string.IsNullOrEmpty(Tools.Ffprobe)}");
-        try { Encoders.Scan(); } catch { }
-        Trace($"ctor: encoders ok {Encoders.Labels.Count} usable");
-        try
-        {
-            var loaded = HbCore.TryLoad(out _);
-            Trace($"ctor: libhb loaded={loaded} dllFound={File.Exists(HbCore.DllPath)}");
-        }
-        catch (Exception ex) { Trace("libhb init failed: " + ex); }
+        // Fast filesystem-only tool lookup; ZERO child processes and ZERO hb.dll loading on startup!
+        Tools.Refresh(Settings);
+        Trace($"ctor: tools ok ffmpeg={Tools.HasFfmpeg} ffprobe={Tools.HasFfprobe} hbDllPresent={HbCore.Available} (lazy)");
+
         AppDomain.CurrentDomain.UnhandledException += (_, e) => LogCrash(e.ExceptionObject as Exception);
         UnhandledException += (_, e) => { LogCrash(e.Exception); };
         Trace("ctor: done");
@@ -96,9 +55,7 @@ public partial class App : Application
     protected override void OnLaunched(LaunchActivatedEventArgs args)
     {
         Trace("OnLaunched: start");
-
         var argv = Environment.GetCommandLineArgs();
-        // Record switch names only: --enc and other arguments may contain private file paths.
         var flags = argv.Skip(1).Where(a => a.StartsWith("--", StringComparison.Ordinal))
             .Select(a => a.Split('=')[0]).Distinct();
         Trace($"OnLaunched: argc={argv.Length - 1} flags=[{string.Join(" | ", flags)}]");
@@ -110,16 +67,17 @@ public partial class App : Application
         }
 
         Window = new MainWindow();
-        Trace("OnLaunched: window created");
         Window.Activate();
+
+        // Kick off non-blocking background encoder & real GPU hardware probe after first paint
+        _ = Encoders.ScanAsync();
+
         if (Array.IndexOf(argv, "--lang-en") >= 0)
         {
-            // 验证“运行时切换语言”走的就是设置页那条路径。
             Core.L.SetLanguage(Core.L.English);
             Window.ApplyLanguage();
             Trace("lang: switched to English at runtime");
         }
-        Trace("OnLaunched: activated");
 
         for (int i = 1; i < argv.Length; i++)
         {
@@ -130,17 +88,12 @@ public partial class App : Application
             }
         }
 
-        Window.DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
-        {
-            Window.LogLayout();
-        });
+        Window.DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () => Window.LogLayout());
 
         if (Array.IndexOf(argv, "--switch-theme") >= 0)
-        {
             _ = SwitchThemeAsync();
-        }
 
-        // Diagnostic hook: exercise the (independent) progress window without touching the UI.
+        // Diagnostic hook: exercise the unified TaskQueue progress/error handling
         if (Array.IndexOf(argv, "--jobtest") >= 0 || Array.IndexOf(argv, "--jobfail") >= 0)
         {
             bool fail = Array.IndexOf(argv, "--jobfail") >= 0;
@@ -148,30 +101,26 @@ public partial class App : Application
             {
                 var dir = Path.Combine(DataDir, "jobtest");
                 Directory.CreateDirectory(dir);
-                // A missing subdirectory makes ffmpeg fail without touching files outside app data.
                 var target = fail
                     ? Path.Combine(dir, "missing-folder", "should_not_write.mp4")
                     : Path.Combine(dir, "out.mp4");
-                ctx.Progress(0.1);
-                await ctx.RunAsync(new[]
+                ctx.ExpectedSeconds = 6;
+                await ctx.RunFfmpegAsync(new[]
                 {
                     "-y", "-hide_banner", "-nostdin",
                     "-f", "lavfi", "-i", "testsrc=size=640x360:rate=25",
                     "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=44100",
-                    "-t", "12", "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+                    "-t", "6", "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
                     "-c:a", "aac", target,
                 }).ConfigureAwait(false);
-                ctx.Progress(1);
             });
         }
 
-        // Diagnostic hook: exercise the real libhb encode path (same code as the 压制 button).
+        // Diagnostic hook: exercise the optional lazy libhb encode path
         if (Array.IndexOf(argv, "--hbtest") >= 0)
-        {
             _ = RunHbTestAsync();
-        }
 
-        // Diagnostic hook: encode a real file through exactly the same path as the 压制 button.
+        // Diagnostic hook: encode a real file through the primary FFmpeg VideoJob path
         var encIdx = Array.IndexOf(argv, "--enc");
         if (encIdx >= 0 && encIdx + 1 < argv.Length)
         {
@@ -180,64 +129,13 @@ public partial class App : Application
         }
     }
 
-    private static async Task RunEncodeCliAsync(string input, string? output)
-    {
-        var dir = Path.Combine(DataDir, "enctest");
-        Directory.CreateDirectory(dir);
-        var dst = string.IsNullOrWhiteSpace(output) ? Path.Combine(dir, "out.mp4") : output;
-        Trace($"enc: start inputExt={Path.GetExtension(input)} outputExt={Path.GetExtension(dst)}");
-        bool ok = false;
-        string err = "";
-        try
-        {
-            ok = await Job.RunAsync("测试：真实文件压制", async ctx =>
-            {
-                var titles = await HbCore.ScanAsync(input, line => ctx.Log(line), ctx.Token).ConfigureAwait(false);
-                var title = titles.OrderByDescending(t => t.Seconds).First();
-                Trace($"enc: scanned title {title.Index} {title.Width}x{title.Height} {title.Seconds:F1}s");
-                var s = App.Settings;
-                var spec = new HbSpec
-                {
-                    Input = input,
-                    Output = dst,
-                    TitleIndex = title.Index,
-                    Encoder = HbCatalog.EncoderByName(s.HbEncoder)?.Name ?? "x264",
-                    Speed = s.HbSpeed,
-                    Quality = s.HbQuality > 0 ? s.HbQuality : 24,
-                    Container = Path.GetExtension(dst).TrimStart('.').ToLowerInvariant() is "mkv" ? "mkv" : "mp4",
-                    KeepResolution = true,
-                    AudioMode = 1,
-                    AudioBitrate = 160,
-                    SubtitleMode = "none",
-                };
-                ctx.ExpectedSeconds = title.Seconds;
-                ctx.ExpectedFrames = Math.Round(title.Seconds * (title.Fps > 0 ? title.Fps : 25));
-                await ctx.RunHandBrakeAsync(spec).ConfigureAwait(false);
-            }).ConfigureAwait(false);
-        }
-        catch (Exception ex)
-        {
-            err = ex.ToString();
-            Trace("enc: exception " + ex.GetType().Name);
-        }
-        Trace($"enc: ok={ok} exists={File.Exists(dst)}");
-        try { File.WriteAllText(Path.Combine(dir, "enc.log"), $"ok={ok} exists={File.Exists(dst)}\n{err}\n"); } catch { }
-    }
-
     private static async Task SwitchThemeAsync()
     {
-        // 模拟用户操作：先在视频页，再切到设置页改主题，最后回到视频页。
         await Task.Delay(1200);
-        Window?.SelectTab(7);
-        await Task.Delay(1800);
-        var next = App.Settings.Theme == "浅色" ? "深色" : "浅色";
-        App.Trace("switch-theme: " + App.Settings.Theme + " -> " + next);
-        App.Settings.Theme = next;
-        App.Settings.Save();
-        Window?.ApplyTheme();
-        await Task.Delay(2000);
-        Window?.SelectTab(0);
-        App.Trace("switch-theme: back to video tab");
+        if (Window is null) return;
+        Settings.Theme = Settings.Theme == "深色" ? "浅色" : "深色";
+        Window.ApplyTheme();
+        Trace("switch-theme: toggled to " + Settings.Theme);
     }
 
     private static async Task RunHbTestAsync()
@@ -246,40 +144,74 @@ public partial class App : Application
         Directory.CreateDirectory(dir);
         var src = Path.Combine(dir, "src.mp4");
         var dst = Path.Combine(dir, "out.mp4");
-        try { if (File.Exists(src)) File.Delete(src); File.Delete(dst); } catch { }
-        Trace("hbtest: making source");
-        var mk = await Runner.RunAsync(Tools.Ffmpeg, new[]
+        await Job.RunAsync("测试：可选 HandBrake 编码", async ctx =>
         {
-            "-y", "-hide_banner", "-nostdin",
-            "-f", "lavfi", "-i", "testsrc=size=640x360:rate=25",
-            "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=44100",
-            "-t", "8", "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
-            "-c:a", "aac", "-shortest", src,
-        }, null, CancellationToken.None);
-        Trace($"hbtest: source exit {mk}");
-
-        bool ok = await Job.RunAsync("测试：压制", async ctx =>
-        {
+            if (Tools.HasFfmpeg && !File.Exists(src))
+            {
+                await ctx.RunFfmpegAsync(new[]
+                {
+                    "-y", "-hide_banner", "-nostdin",
+                    "-f", "lavfi", "-i", "testsrc=size=320x240:rate=25",
+                    "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=44100",
+                    "-t", "2", "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+                    "-c:a", "aac", "-shortest", src
+                }).ConfigureAwait(false);
+            }
+            var titles = await HbCore.ScanAsync(src, ctx.Log, ctx.Token).ConfigureAwait(false);
+            var title = titles.OrderByDescending(t => t.Seconds).FirstOrDefault();
             var spec = new HbSpec
             {
                 Input = src,
                 Output = dst,
+                TitleIndex = title?.Index ?? 1,
                 Encoder = "x264",
-                Speed = "medium",
-                Quality = 24,
+                Speed = "ultrafast",
+                Quality = 28,
                 Container = "mp4",
                 KeepResolution = true,
-                AudioMode = 0,
-                AudioBitrate = 160,
-                SubtitleMode = "none",
+                AudioMode = 1,
+                AudioBitrate = 96,
             };
+            ctx.ExpectedSeconds = title?.Seconds ?? 2;
             await ctx.RunHandBrakeAsync(spec).ConfigureAwait(false);
         });
-        Trace($"hbtest: job ok={ok}, exists={File.Exists(dst)}");
-        try { File.WriteAllText(Path.Combine(dir, "hbtest.log"), $"ok={ok} exists={File.Exists(dst)}\n"); } catch { }
     }
 
-    /// <summary>End-to-end pipeline check used while developing without a mouse (--selftest).</summary>
+    private static async Task RunEncodeCliAsync(string input, string? output)
+    {
+        var dir = Path.Combine(DataDir, "enctest");
+        Directory.CreateDirectory(dir);
+        var dst = string.IsNullOrWhiteSpace(output) ? Path.Combine(dir, "out.mp4") : output;
+        Trace($"enc: start inputExt={Path.GetExtension(input)} outputExt={Path.GetExtension(dst)}");
+        try
+        {
+            await Job.RunAsync("测试：真实文件压制", async ctx =>
+            {
+                var mi = await Ff.ProbeAsync(input, ctx.Token).ConfigureAwait(false);
+                var s = Settings;
+                var job = new Cmd.VideoJob
+                {
+                    Input = input,
+                    Output = dst,
+                    Container = Path.GetExtension(dst).TrimStart('.').ToLowerInvariant() is { Length: > 0 } c ? c : "mp4",
+                    Encoder = Encoders.Resolve(s.HbEncoder).Id,
+                    Speed = s.HbSpeed,
+                    RateMode = "quality",
+                    Quality = s.HbQuality > 0 ? s.HbQuality : 23,
+                    SourceDuration = mi?.Duration ?? 0,
+                    SourceFps = mi?.Video?.Fps ?? 25,
+                    KeepResolution = true,
+                    AudioMode = "aac",
+                    AudioBitrate = 160,
+                };
+                ctx.ExpectedSeconds = job.SourceDuration;
+                await ctx.RunVideoJobAsync(job).ConfigureAwait(false);
+            }).ConfigureAwait(false);
+        }
+        catch (Exception ex) { Trace("enc: exception " + ex.GetType().Name); }
+    }
+
+    /// <summary>Comprehensive end-to-end pipeline self-test (--selftest) covering unified FFmpeg core + optional lazy libhb.</summary>
     private static async Task RunSelfTestAsync()
     {
         var dir = Path.Combine(DataDir, "selftest");
@@ -292,7 +224,7 @@ public partial class App : Application
 
         async Task<bool> Step(string name, List<string> args, string? expect = null, string? exe = null)
         {
-            Say($"[{name}] {string.Join(" ", args)}");
+            Say($"[{name}] {Runner.FormatCommandLine(exe ?? Tools.Ffmpeg, args)}");
             int code;
             try { code = await Runner.RunAsync(exe ?? Tools.Ffmpeg, args, null, CancellationToken.None); }
             catch (Exception ex) { Say($"[{name}] EXCEPTION {ex.Message}"); failed++; return false; }
@@ -310,15 +242,17 @@ public partial class App : Application
 
         try
         {
-            Say($"selftest start, ffmpeg={Tools.Ffmpeg}");
-            Say($"selftest start, ffprobe={Tools.Ffprobe}");
-            if (string.IsNullOrEmpty(Tools.Ffmpeg) || !File.Exists(Tools.Ffmpeg))
+            Say($"selftest start, ffmpeg={Tools.Ffmpeg}, ffprobe={Tools.Ffprobe}");
+            if (!Tools.HasFfmpeg || !Tools.HasFfprobe)
             {
-                Say("FAIL: ffmpeg not found");
+                Say("FAIL: ffmpeg/ffprobe not found");
                 failed++;
             }
             else
             {
+                await Encoders.ScanAsync(force: true);
+                Say("hardware: " + Encoders.HardwareSummary());
+
                 var src = Path.Combine(dir, "src.mp4");
                 var pic = Path.Combine(dir, "pic.png");
 
@@ -337,91 +271,139 @@ public partial class App : Application
                 }, pic);
 
                 var mi = await Ff.ProbeAsync(src);
-                Say("[probe] " + (mi == null ? "FAILED" : mi.Describe().Replace("\r\n", " | ")));
-                if (mi == null) failed++;
+                Say("[probe] " + (mi == null ? "FAILED" : mi.CompactSummary));
+                if (mi == null || mi.Video == null || mi.Audios.Count == 0) failed++;
 
-                var job = new Cmd.VideoJob
+                // 1) Video CRF + frame count (verifies -frames:v placed AFTER -i!)
+                var jobCrf = new Cmd.VideoJob
                 {
                     Input = src,
-                    Output = Path.Combine(dir, "out_video.mp4"),
+                    Output = Path.Combine(dir, "out_video_crf.mp4"),
                     Encoder = "x264",
-                    Mode = "crf",
-                    Crf = 30,
-                    Preset = "ultrafast",
+                    RateMode = "quality",
+                    Quality = 30,
+                    Speed = "ultrafast",
                     KeepResolution = true,
-                    Width = 0,
-                    Height = 0,
-                    AudioMode = 1,
+                    FrameCount = 30,
+                    AudioMode = "aac",
                     AudioBitrate = 96,
                 };
-                var stages = Cmd.VideoStages(job);
-                for (int i = 0; i < stages.Count; i++)
-                    await Step($"video#{i}", stages[i], i == stages.Count - 1 ? job.Output : null);
+                foreach (var stg in Cmd.VideoStages(jobCrf))
+                    await Step("video-crf-frames", stg, jobCrf.Output);
 
-                var aac = Path.Combine(dir, "out.aac");
-                await Step("audio", Cmd.AudioEncode(src, aac, "AAC", 96, ""), aac);
+                // 2) Video Average Bitrate
+                var jobBr = new Cmd.VideoJob
+                {
+                    Input = src,
+                    Output = Path.Combine(dir, "out_video_br.mp4"),
+                    Encoder = "x264",
+                    RateMode = "bitrate",
+                    Bitrate = 300,
+                    Speed = "ultrafast",
+                    TargetFps = "24000/1001",
+                    AudioMode = "copy",
+                };
+                foreach (var stg in Cmd.VideoStages(jobBr))
+                    await Step("video-bitrate-fracfps", stg, jobBr.Output);
 
-                var mp3 = Path.Combine(dir, "out.mp3");
-                await Step("audio-mp3", Cmd.AudioEncode(src, mp3, "MP3", 128, ""), mp3);
-
-                var muxed = Path.Combine(dir, "out_mux.mp4");
-                await Step("mux", Cmd.Mux(job.Output, aac, null, muxed, "auto", "1:1"), muxed);
-
-                var extA = Path.Combine(dir, "a0.aac");
-                await Step("extract-audio", Cmd.Extract(src, 'a', 0, extA), extA);
-
-                var extV = Path.Combine(dir, "v0.mp4");
-                await Step("extract-video", Cmd.Extract(src, 'v', 0, extV), extV);
-
-                var clip = Path.Combine(dir, "out_clip.mp4");
-                await Step("clip", Cmd.Clip(src, clip, "00:00:00", "00:00:01", true, 30, 96), clip);
-
-                var rot = Path.Combine(dir, "out_rot.mp4");
-                await Step("rotate", Cmd.Rotate(src, rot, "180度", 30, 0), rot);
-
-                var conv = Path.Combine(dir, "out.mkv");
-                await Step("convert", Cmd.Convert(src, conv, "mkv", true, 96, 0), conv);
-
-                var onepic = Path.Combine(dir, "out_onepic.mp4");
-                await Step("onepic", Cmd.OnePic(pic, src, onepic, 25, 30, 96, true), onepic);
-
-                var twoPass = new Cmd.VideoJob
+                // 3) Video 2Pass + TargetSize
+                var jobSz = new Cmd.VideoJob
                 {
                     Input = src,
                     Output = Path.Combine(dir, "out_2pass.mp4"),
                     Encoder = "x264",
-                    Mode = "2pass",
-                    Bitrate = 200,
-                    Preset = "ultrafast",
-                    KeepResolution = true,
-                    AudioMode = 2,
+                    RateMode = "targetsize",
+                    TargetSizeMb = 0.5,
+                    SourceDuration = mi?.Duration ?? 2,
+                    Speed = "ultrafast",
+                    AudioMode = "none",
                     PassLogFile = Path.Combine(dir, "pass.log"),
                 };
-                var tp = Cmd.VideoStages(twoPass);
+                var tp = Cmd.VideoStages(jobSz);
                 for (int i = 0; i < tp.Count; i++)
-                    await Step($"2pass#{i}", tp[i], i == tp.Count - 1 ? twoPass.Output : null);
+                    await Step($"video-targetsize#{i}", tp[i], i == tp.Count - 1 ? jobSz.Output : null);
 
+                // 4) Subtitles: burn-in into MP4 + audio-less MKV soft mux
                 var srt = Path.Combine(dir, "sub.srt");
-                File.WriteAllText(srt, "1\r\n00:00:00,000 --> 00:00:01,500\r\n小丸工具箱 测试字幕\r\n", new UTF8Encoding(true));
-                var subJob = new Cmd.VideoJob
+                File.WriteAllText(srt, "1\r\n00:00:00,000 --> 00:00:01,500\r\n小丸工具箱 Modern 测试字幕\r\n", new UTF8Encoding(true));
+
+                var subBurn = new Cmd.VideoJob
                 {
                     Input = src,
-                    Output = Path.Combine(dir, "out_sub.mp4"),
-                    Subtitle = srt,
+                    Output = Path.Combine(dir, "out_sub_burn.mp4"),
                     Encoder = "x264",
-                    Mode = "crf",
-                    Crf = 30,
-                    Preset = "ultrafast",
+                    RateMode = "quality",
+                    Quality = 30,
+                    Speed = "ultrafast",
                     KeepResolution = false,
                     Width = 160,
                     Height = 120,
-                    AudioMode = 1,
+                    AudioMode = "aac",
                     AudioBitrate = 96,
+                    SubtitleMode = "burn",
+                    SubtitleFile = srt,
                 };
-                var subs = Cmd.VideoStages(subJob);
-                for (int i = 0; i < subs.Count; i++)
-                    await Step($"subtitle#{i}", subs[i], i == subs.Count - 1 ? subJob.Output : null);
+                await Step("subtitle-burn-mp4", Cmd.VideoStages(subBurn)[0], subBurn.Output);
 
+                var mkvNoAudio = Path.Combine(dir, "out_noaudio_sub.mkv");
+                await Step("mux-mkv-noaudio-sub", Cmd.Mux(src, null, srt, mkvNoAudio, "原样", "原样"), mkvNoAudio);
+
+                // 5) Audio: AAC + Opus + MP3 + Loudnorm
+                var aac = Path.Combine(dir, "out.m4a");
+                await Step("audio-aac", Cmd.AudioEncode(src, aac, "AAC", 96), aac);
+
+                var opus = Path.Combine(dir, "out.opus");
+                await Step("audio-opus-loudnorm", Cmd.AudioEncode(src, opus, "Opus", 96, "", loudnorm: true), opus);
+
+                var mp3 = Path.Combine(dir, "out.mp3");
+                await Step("audio-mp3", Cmd.AudioEncode(src, mp3, "MP3", 128), mp3);
+
+                // 6) Extract streams
+                var extA = Path.Combine(dir, "a0.aac");
+                await Step("extract-audio", Cmd.ExtractStream(src, mi!.Audios[0], extA), extA);
+
+                var extV = Path.Combine(dir, "v0.mp4");
+                await Step("extract-video", Cmd.ExtractStream(src, mi.Video!, extV), extV);
+
+                // 7) Common: OnePic with duration cap, Lossless Clip, Reencode Clip, Lossless Rotate, Reencode Rotate, GIF & WebP
+                var onepic = Path.Combine(dir, "out_onepic.mp4");
+                await Step("onepic-cap", Cmd.OnePic(pic, src, onepic, 15, 30, 96, true, maxSeconds: 1.5, fitWidth: 320, fitHeight: 240), onepic);
+
+                var clipFast = Path.Combine(dir, "out_clip_fast.mp4");
+                await Step("clip-lossless", Cmd.Clip(src, clipFast, "00:00:00", "00:00:01", false), clipFast);
+
+                var clipRe = Path.Combine(dir, "out_clip_re.mp4");
+                await Step("clip-reencode", Cmd.Clip(src, clipRe, "00:00:00", "00:00:01", true, 30, 96), clipRe);
+
+                var rotFast = Path.Combine(dir, "out_rot_lossless.mp4");
+                await Step("rotate-lossless", Cmd.Rotate(src, rotFast, "顺时针90度", losslessMetadata: true), rotFast);
+
+                var rotRe = Path.Combine(dir, "out_rot_re.mp4");
+                await Step("rotate-reencode", Cmd.Rotate(src, rotRe, "180度", 30, 0, losslessMetadata: false), rotRe);
+
+                var gifOut = Path.Combine(dir, "out.gif");
+                await Step("export-gif", Cmd.ToAnimatedImage(src, gifOut, "gif", 8, 160, 0, 1), gifOut);
+
+                var webpOut = Path.Combine(dir, "out.webp");
+                await Step("export-webp", Cmd.ToAnimatedImage(src, webpOut, "webp", 8, 160, 0, 1), webpOut);
+
+                // 8) Visual Filter Workshop (zero-dependency FFmpeg filtergraph)
+                var fSpec = new FilterSpec
+                {
+                    VideoPath = src,
+                    EnableColor = true,
+                    Brightness = 0.05,
+                    Contrast = 1.1,
+                    Saturation = 1.1,
+                    EnableResize = true,
+                    Width = 240,
+                    Height = 180,
+                    EnableSharpen = true,
+                };
+                var filtOut = Path.Combine(dir, "out_filter.mp4");
+                await Step("filter-workshop", FilterBuilder.BuildFfmpegEncodeArgs(fSpec, filtOut, null, "x264", 30), filtOut);
+
+                // 9) Optional HandBrake lazy engine check
                 if (HbCore.Available)
                 {
                     var hbOut = Path.Combine(dir, "out_hb.mp4");
@@ -439,24 +421,23 @@ public partial class App : Application
                     };
                     try
                     {
-                        var titles = await HbCore.ScanAsync(src, Say, CancellationToken.None);
-                        Say($"hb scan: {titles.Count} title(s), first={titles.FirstOrDefault()?.Summary}");
+                        var titles = await HbCore.ScanAsync(src, null, CancellationToken.None);
+                        Say($"hb-optional scan: {titles.Count} title(s), first={titles.FirstOrDefault()?.Summary}");
                         hbSpec.TitleIndex = titles.OrderByDescending(t => t.Seconds).FirstOrDefault()?.Index ?? 1;
-                        await HbCore.EncodeAsync(hbSpec, p => { }, Say, CancellationToken.None);
+                        await HbCore.EncodeAsync(hbSpec, _ => { }, null, CancellationToken.None);
                         var size = new FileInfo(hbOut).Length;
-                        Say($"handbrake: ok, {size} bytes");
+                        Say($"hb-optional encode: ok, {size} bytes");
                         if (size <= 0) { Say("FAIL: handbrake output empty"); failed++; }
                     }
                     catch (Exception ex)
                     {
-                        Say("FAIL handbrake: " + ex.Message);
+                        Say("FAIL hb-optional: " + ex.Message);
                         failed++;
                     }
                 }
                 else
                 {
-                    Say("FAIL: hb.dll not available - " + HbCore.UnavailableReason);
-                    failed++;
+                    Say("hb-optional: skipped (hb.dll not present)");
                 }
             }
         }
@@ -468,12 +449,11 @@ public partial class App : Application
 
         Say(failed == 0 ? "SELFTEST: PASS" : $"SELFTEST: FAIL ({failed})");
         try { File.WriteAllLines(outFile, lines, new UTF8Encoding(false)); } catch { }
-
-        foreach (var w in new[] { MainWindowInstance }) { w?.Close(); }
+        AppPaths.CleanupSessionTemp();
         Environment.Exit(failed == 0 ? 0 : 1);
     }
 
-    private static Window? MainWindowInstance => Window;    private static void LogCrash(Exception? ex)
+    private static void LogCrash(Exception? ex)
     {
         try
         {

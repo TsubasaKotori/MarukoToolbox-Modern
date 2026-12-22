@@ -28,6 +28,9 @@ jobs:
       - name: Restore
         run: dotnet restore .\MarukoToolbox.csproj -p:Platform=x64
 
+      - name: Unit tests
+        run: dotnet run --project .\tests\MarukoToolbox.Tests\MarukoToolbox.Tests.csproj -c Release
+
       - name: Build
         run: dotnet build .\MarukoToolbox.csproj -c Release --no-restore -p:Platform=x64
 

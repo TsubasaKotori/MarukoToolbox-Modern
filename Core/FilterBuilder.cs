@@ -1,0 +1,261 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Text;
+
+namespace MarukoToolbox.Core;
+
+/// <summary>
+/// Parameters for the visual Filter / Script Workshop.
+/// Compiles directly into zero-dependency FFmpeg filtergraphs (default),
+/// or modern VapourSynth (.vpy) / AviSynth+ (.avs with LSMASHVideoSource) scripts.
+/// </summary>
+public sealed class FilterSpec
+{
+    public string VideoPath { get; set; } = "";
+    public string SubtitlePath { get; set; } = "";
+    public string WatermarkPath { get; set; } = "";
+    public string WatermarkPosition { get; set; } = "右下"; // 左上 | 右上 | 左下 | 右下
+
+    public bool EnableColor { get; set; }
+    public double Brightness { get; set; } = 0.0;   // -1.0 .. 1.0 (eq)
+    public double Contrast { get; set; } = 1.0;     // 0.0 .. 2.0
+    public double Saturation { get; set; } = 1.0;   // 0.0 .. 3.0
+    public double Gamma { get; set; } = 1.0;        // 0.1 .. 3.0
+
+    public bool EnableResize { get; set; }
+    public int Width { get; set; } = 1280;
+    public int Height { get; set; } = 720;
+
+    public bool EnableCrop { get; set; }
+    /// <summary>FFmpeg crop expression "w:h:x:y" or AVS style "left,top,-right,-bottom".</summary>
+    public string CropExpr { get; set; } = "";
+
+    public bool EnablePad { get; set; }
+    public int PadLeft { get; set; }
+    public int PadTop { get; set; }
+    public int PadRight { get; set; }
+    public int PadBottom { get; set; }
+
+    public bool EnableDeinterlace { get; set; }
+    public bool EnableDenoise { get; set; }
+    public double DenoiseStrength { get; set; } = 4.0;
+    public bool EnableDeband { get; set; }
+    public bool EnableSharpen { get; set; }
+    public double SharpenStrength { get; set; } = 0.6;
+    public bool EnableHdrToSdr { get; set; }
+
+    public bool EnableTrim { get; set; }
+    public int TrimStartFrame { get; set; }
+    public int TrimEndFrame { get; set; } = 1440;
+}
+
+public static class FilterBuilder
+{
+    private const string Inv = "0.###";
+
+    /// <summary>Builds a zero-dependency FFmpeg `-vf` filtergraph string.</summary>
+    public static string BuildFfmpegFilter(FilterSpec f)
+    {
+        var chain = new List<string>();
+
+        if (f.EnableDeinterlace)
+            chain.Add("bwdif=mode=send_frame:parity=auto:deint=all");
+
+        if (f.EnableHdrToSdr)
+            chain.Add("zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv");
+
+        if (f.EnableCrop && !string.IsNullOrWhiteSpace(f.CropExpr))
+        {
+            var c = f.CropExpr.Trim();
+            if (c.Contains(':'))
+                chain.Add("crop=" + c);
+            else
+            {
+                // Support AviSynth-style "left,top,-right,-bottom"
+                var parts = c.Split(',', StringSplitOptions.TrimEntries);
+                if (parts.Length == 4 &&
+                    int.TryParse(parts[0], out var l) &&
+                    int.TryParse(parts[1], out var t) &&
+                    int.TryParse(parts[2], out var r) &&
+                    int.TryParse(parts[3], out var b))
+                {
+                    int rw = Math.Abs(r), bh = Math.Abs(b);
+                    chain.Add($"crop=iw-{l + rw}:ih-{t + bh}:{l}:{t}");
+                }
+            }
+        }
+
+        if (f.EnableResize && f.Width > 0 && f.Height > 0)
+        {
+            int w = Math.Max(2, (f.Width / 2) * 2);
+            int h = Math.Max(2, (f.Height / 2) * 2);
+            chain.Add($"scale={w}:{h}:flags=lanczos");
+        }
+
+        if (f.EnablePad && (f.PadLeft > 0 || f.PadTop > 0 || f.PadRight > 0 || f.PadBottom > 0))
+            chain.Add($"pad=iw+{f.PadLeft + f.PadRight}:ih+{f.PadTop + f.PadBottom}:{f.PadLeft}:{f.PadTop}:black");
+
+        if (f.EnableColor)
+        {
+            chain.Add(string.Format(CultureInfo.InvariantCulture,
+                "eq=brightness={0}:contrast={1}:saturation={2}:gamma={3}",
+                Math.Clamp(f.Brightness, -1, 1).ToString(Inv, CultureInfo.InvariantCulture),
+                Math.Clamp(f.Contrast, 0, 2).ToString(Inv, CultureInfo.InvariantCulture),
+                Math.Clamp(f.Saturation, 0, 3).ToString(Inv, CultureInfo.InvariantCulture),
+                Math.Clamp(f.Gamma, 0.1, 3).ToString(Inv, CultureInfo.InvariantCulture)));
+        }
+
+        if (f.EnableDenoise)
+        {
+            var s = Math.Clamp(f.DenoiseStrength, 0.5, 20).ToString(Inv, CultureInfo.InvariantCulture);
+            chain.Add($"hqdn3d={s}:{s}:6:6");
+        }
+
+        if (f.EnableDeband)
+            chain.Add("gradfun=strength=1.5:radius=16");
+
+        if (f.EnableSharpen)
+        {
+            var amt = Math.Clamp(f.SharpenStrength, 0.1, 2.5).ToString(Inv, CultureInfo.InvariantCulture);
+            chain.Add($"unsharp=5:5:{amt}:5:5:0.0");
+        }
+
+        if (!string.IsNullOrWhiteSpace(f.SubtitlePath))
+            chain.Add(Cmd.SubtitlesFilter(f.SubtitlePath));
+
+        if (f.EnableTrim && f.TrimEndFrame > f.TrimStartFrame)
+            chain.Add($"trim=start_frame={Math.Max(0, f.TrimStartFrame)}:end_frame={f.TrimEndFrame},setpts=PTS-STARTPTS");
+
+        return string.Join(",", chain);
+    }
+
+    /// <summary>Builds a complete FFmpeg argument list for Filter Workshop (including optional image watermark overlay).</summary>
+    public static List<string> BuildFfmpegEncodeArgs(
+        FilterSpec f,
+        string output,
+        string? overrideFilter,
+        string encoderKey = "x264",
+        double crf = 22,
+        bool audioOnly = false)
+    {
+        var args = new List<string> { "-y", "-hide_banner", "-nostdin", "-i", f.VideoPath };
+        if (audioOnly)
+        {
+            args.AddRange(new[] { "-vn", "-c:a", "aac", "-b:a", "160k", output });
+            return args;
+        }
+
+        var vf = !string.IsNullOrWhiteSpace(overrideFilter) ? overrideFilter.Trim() : BuildFfmpegFilter(f);
+        bool hasWatermark = !string.IsNullOrWhiteSpace(f.WatermarkPath);
+
+        if (hasWatermark)
+        {
+            args.AddRange(new[] { "-i", f.WatermarkPath });
+            var pos = f.WatermarkPosition switch
+            {
+                "左上" => "16:16",
+                "右上" => "W-w-16:16",
+                "左下" => "16:H-h-16",
+                _ => "W-w-16:H-h-16",
+            };
+            var fc = string.IsNullOrEmpty(vf)
+                ? $"[0:v][1:v]overlay={pos}[vout]"
+                : $"[0:v]{vf}[vpre];[vpre][1:v]overlay={pos}[vout]";
+            args.AddRange(new[] { "-filter_complex", fc, "-map", "[vout]", "-map", "0:a?" });
+        }
+        else if (!string.IsNullOrEmpty(vf))
+        {
+            args.AddRange(new[] { "-vf", vf });
+        }
+
+        var enc = Encoders.Resolve(encoderKey);
+        args.AddRange(new[] { "-c:v", enc.Codec, "-pix_fmt", enc.PixelFormat });
+        var mappedSpeed = Encoders.MapSpeed(enc, "medium");
+        args.AddRange(enc.Codec switch
+        {
+            "libsvtav1" => new[] { "-preset", mappedSpeed, "-crf", ((int)Math.Round(crf)).ToString(CultureInfo.InvariantCulture) },
+            "h264_nvenc" or "hevc_nvenc" or "av1_nvenc" => new[] { "-preset", mappedSpeed, "-rc", "vbr", "-cq", crf.ToString(Inv, CultureInfo.InvariantCulture), "-b:v", "0" },
+            _ => new[] { "-preset", mappedSpeed, "-crf", crf.ToString(Inv, CultureInfo.InvariantCulture) },
+        });
+        args.AddRange(new[] { "-c:a", "aac", "-b:a", "160k" });
+        if (output.EndsWith(".mp4", StringComparison.OrdinalIgnoreCase))
+            args.AddRange(new[] { "-movflags", "+faststart" });
+        args.Add(output);
+        return args;
+    }
+
+    /// <summary>Generates a modern VapourSynth (.vpy) Python script using lsmas.LWLibavSource.</summary>
+    public static string BuildVapourSynthScript(FilterSpec f)
+    {
+        var sb = new StringBuilder();
+        sb.AppendLine("import vapoursynth as vs");
+        sb.AppendLine("core = vs.core");
+        sb.AppendLine();
+        var src = (f.VideoPath ?? "").Replace("\\", "/");
+        sb.AppendLine($"clip = core.lsmas.LWLibavSource(r\"{src}\")");
+
+        if (f.EnableDeinterlace)
+            sb.AppendLine("clip = core.std.SetFieldBased(clip, 2)  # TFF; adjust to 1 for BFF");
+        if (f.EnableCrop && !string.IsNullOrWhiteSpace(f.CropExpr))
+            sb.AppendLine($"# Crop: {f.CropExpr}");
+        if (f.EnableResize && f.Width > 0 && f.Height > 0)
+            sb.AppendLine($"clip = core.resize.Lanczos(clip, width={f.Width}, height={f.Height})");
+        if (f.EnablePad && (f.PadLeft + f.PadTop + f.PadRight + f.PadBottom > 0))
+            sb.AppendLine($"clip = core.std.AddBorders(clip, left={f.PadLeft}, right={f.PadRight}, top={f.PadTop}, bottom={f.PadBottom})");
+        if (f.EnableDeband)
+            sb.AppendLine("clip = core.neo_f3kdb.Deband(clip)");
+        if (!string.IsNullOrWhiteSpace(f.SubtitlePath))
+        {
+            var sub = f.SubtitlePath.Replace("\\", "/");
+            sb.AppendLine($"clip = core.sub.TextFile(clip, file=r\"{sub}\")");
+        }
+        if (f.EnableTrim && f.TrimEndFrame > f.TrimStartFrame)
+            sb.AppendLine($"clip = clip[{Math.Max(0, f.TrimStartFrame)}:{f.TrimEndFrame}]");
+
+        sb.AppendLine("clip.set_output()");
+        return sb.ToString();
+    }
+
+    /// <summary>Generates a modern AviSynth+ (.avs) script using LSMASHVideoSource instead of obsolete DirectShowSource.</summary>
+    public static string BuildAviSynthPlusScript(FilterSpec f)
+    {
+        var sb = new StringBuilder();
+        sb.AppendLine("# AviSynth+ modern template (LSMASHSource)");
+        if (!string.IsNullOrWhiteSpace(f.VideoPath))
+        {
+            var src = f.VideoPath.Replace("\\", "/");
+            sb.AppendLine($"video = LSMASHVideoSource(\"{src}\")");
+            sb.AppendLine("video = ConvertBits(video, 8)");
+        }
+        if (f.EnableDeinterlace)
+            sb.AppendLine("video = QTGMC(video, Preset=\"Fast\")");
+        if (f.EnableColor)
+            sb.AppendLine(string.Format(CultureInfo.InvariantCulture,
+                "video = Tweak(video, hue=0.0, sat={0}, bright={1}, cont={2})",
+                f.Saturation.ToString(Inv, CultureInfo.InvariantCulture),
+                (f.Brightness * 255).ToString("0.#", CultureInfo.InvariantCulture),
+                f.Contrast.ToString(Inv, CultureInfo.InvariantCulture)));
+        if (f.EnableResize && f.Width > 0 && f.Height > 0)
+            sb.AppendLine($"video = LanczosResize(video, {f.Width}, {f.Height})");
+        if (f.EnableSharpen)
+            sb.AppendLine(string.Format(CultureInfo.InvariantCulture,
+                "video = Sharpen(video, {0})", Math.Clamp(f.SharpenStrength, 0, 1).ToString(Inv, CultureInfo.InvariantCulture)));
+        if (f.EnableCrop && !string.IsNullOrWhiteSpace(f.CropExpr))
+            sb.AppendLine($"video = Crop(video, {f.CropExpr})");
+        if (f.EnablePad && (f.PadLeft + f.PadTop + f.PadRight + f.PadBottom > 0))
+            sb.AppendLine($"video = AddBorders(video, {f.PadLeft}, {f.PadTop}, {f.PadRight}, {f.PadBottom})");
+        if (!string.IsNullOrWhiteSpace(f.SubtitlePath))
+        {
+            var sub = f.SubtitlePath.Replace("\\", "/");
+            if (sub.EndsWith(".idx", StringComparison.OrdinalIgnoreCase))
+                sb.AppendLine($"video = VobSub(video, \"{sub}\")");
+            else
+                sb.AppendLine($"video = TextSub(video, \"{sub}\")");
+        }
+        if (f.EnableTrim && f.TrimEndFrame > f.TrimStartFrame)
+            sb.AppendLine($"video = Trim(video, {Math.Max(0, f.TrimStartFrame)}, {f.TrimEndFrame})");
+        sb.AppendLine("return video");
+        return sb.ToString();
+    }
+}

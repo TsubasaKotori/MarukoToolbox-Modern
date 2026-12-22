@@ -1,175 +1,296 @@
 using System;
-using System.Diagnostics;
 using System.IO;
+using System.Threading;
 using MarukoToolbox.Core;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 
 namespace MarukoToolbox.Pages;
 
+/// <summary>
+/// Modern Windows 11 SettingsCard-style Settings page.
+/// Every single control is genuinely wired (zero placeholder/dead switches).
+/// Includes Component Center with one-click FFmpeg download & live hardware re-scan.
+/// </summary>
 public sealed class SettingsPage : UserControl
 {
-    private readonly ComboBox _lang = Ui.Combo(Core.L.Chinese, Core.L.English);
+    private readonly ComboBox _lang = Ui.Combo(L.Chinese, L.English);
     private readonly ComboBox _theme = Ui.Combo("跟随系统", "浅色", "深色");
-    private readonly CheckBox _splash = Ui.Chk("显示启动画面", true);
-    private readonly CheckBox _tray = Ui.Chk("托盘模式");
-    private readonly ComboBox _priority = Ui.Combo("普通", "高", "低", "实时");
-    private readonly NumBox _threads = Ui.Num(16, 0, 128);
-    private readonly TextBox _custom = Ui.Text();
-    private readonly PathRow _player = new("...");
+
     private readonly PathRow _ffmpeg = new("...");
     private readonly PathRow _ffprobe = new("...");
-    private readonly CheckBox _cleanup = Ui.Chk("退出程序时删除所有临时文件", true);
-    private readonly CheckBox _update = Ui.Chk("检查更新", true);
-    private readonly CheckBox _x265 = Ui.Chk("启用x265", true);
-    private readonly CheckBox _shutdown = Ui.Chk("压制完成自动关机");
+    private readonly PathRow _player = new("...");
+    private readonly PathRow _mkvmerge = new("...");
+    private readonly PathRow _hbCli = new("...");
+    private readonly PathRow _mediaInfo = new("...");
+    private readonly TextBlock _ffmpegStatus = Ui.Hint("");
+    private readonly ProgressBar _dlBar = new() { Minimum = 0, Maximum = 1, Height = 5, Visibility = Visibility.Collapsed };
+
+    private readonly ComboBox _engine = Ui.Combo("FFmpeg（默认，全功能）", "HandBrake（可选，软编）");
+    private readonly ComboBox _hwdec = Ui.Combo("auto", "none", "d3d11va", "cuda", "qsv");
+    private readonly NumBox _concurrent = Ui.Num(1, 1, 4, 1, 80);
+    private readonly ComboBox _priority = Ui.Combo("低", "普通", "较高");
+    private readonly NumBox _threads = Ui.Num(0, 0, 256, 1, 88);
+    private readonly TextBox _customArgs = Ui.Text();
+
+    private readonly ComboBox _postAction = Ui.Combo("无动作", "打开输出目录", "播放提示音", "自动关机（30秒倒计时）", "系统休眠");
     private readonly NumBox _retry = Ui.Num(0, 0, 10, 1, 80);
+    private readonly CheckBox _cleanupTemp = Ui.Chk("退出时自动清理临时文件", true);
     private readonly TextBlock _info = Ui.Hint("");
+
+    private bool _downloading;
 
     public SettingsPage()
     {
         var s = App.Settings;
-        _lang.SelectedItem = s.Language == Core.L.English ? Core.L.English : Core.L.Chinese;
+
+        _lang.Width = 148;
+        _theme.Width = 148;
+        _engine.Width = 220;
+        _hwdec.Width = 136;
+        _priority.Width = 136;
+        _postAction.Width = 220;
+        _customArgs.PlaceholderText = "-movflags +faststart  ...";
+
+        LoadFromSettings();
+
         _lang.SelectionChanged += (_, _) =>
         {
             if (_lang.SelectedItem is not string picked) return;
+            if (App.Settings.Language == picked) return;
             App.Settings.Language = picked;
             App.Settings.Save();
-            Core.L.SetLanguage(picked);
+            L.SetLanguage(picked);
             App.Window?.ApplyLanguage();
         };
-        _theme.SelectedItem = _theme.Items.Contains(s.Theme) ? s.Theme : "跟随系统";
+
         _theme.SelectionChanged += (_, _) =>
         {
             if (_theme.SelectedItem is not string picked) return;
+            if (App.Settings.Theme == picked) return;
             App.Settings.Theme = picked;
             App.Settings.Save();
             App.Window?.ApplyTheme();
-            _info.Text = "外观已切换为：" + picked;
-        };
-        _shutdown.IsChecked = s.ShutdownWhenDone;
-            _retry.Value = s.BatchRetryCount;
-        _threads.Value = s.Threads;
-        _player.Text = s.PlayerPath ?? "";
-        _ffmpeg.Text = s.FfmpegPath ?? "";
-        _ffprobe.Text = s.FfprobePath ?? "";
-
-        _ffmpeg.Button.Click += async (_, _) =>
-        {
-            var p = await Pick.FileAsync(new[] { ".exe" });
-            if (p != null) _ffmpeg.Text = p;
-        };
-        _ffprobe.Button.Click += async (_, _) =>
-        {
-            var p = await Pick.FileAsync(new[] { ".exe" });
-            if (p != null) _ffprobe.Text = p;
-        };
-        _player.Button.Click += async (_, _) =>
-        {
-            var p = await Pick.FileAsync(new[] { ".exe" });
-            if (p != null) _player.Text = p;
+            _info.Text = L.F("外观已切换为：{0}（无需重建页面）", "Theme switched to: {0}", L.T(picked));
         };
 
-        var save = Ui.Btn("保存设置", 96);
-        save.Click += (_, _) => Save();
-        var reset = Ui.Btn("还原默认设置", 120);
-        reset.Click += (_, _) =>
+        _ffmpeg.Button.Click += async (_, _) => { var p = await Pick.FileAsync(new[] { ".exe" }); if (p != null) _ffmpeg.Text = p; };
+        _ffprobe.Button.Click += async (_, _) => { var p = await Pick.FileAsync(new[] { ".exe" }); if (p != null) _ffprobe.Text = p; };
+        _player.Button.Click += async (_, _) => { var p = await Pick.FileAsync(new[] { ".exe" }); if (p != null) _player.Text = p; };
+        _mkvmerge.Button.Click += async (_, _) => { var p = await Pick.FileAsync(new[] { ".exe" }); if (p != null) _mkvmerge.Text = p; };
+        _hbCli.Button.Click += async (_, _) => { var p = await Pick.FileAsync(new[] { ".exe" }); if (p != null) _hbCli.Text = p; };
+        _mediaInfo.Button.Click += async (_, _) => { var p = await Pick.FileAsync(new[] { ".dll" }); if (p != null) _mediaInfo.Text = p; };
+
+        var dlBtn = Ui.PrimaryBtn("一键下载 FFmpeg", 148);
+        dlBtn.Click += async (_, _) => await DownloadFfmpegAsync(dlBtn);
+
+        var rescanBtn = Ui.Btn("重新检测硬件", 116);
+        rescanBtn.Click += async (_, _) =>
+        {
+            rescanBtn.IsEnabled = false;
+            _info.Text = L.T("正在后台探测硬件编码器…");
+            await Encoders.ScanAsync(force: true);
+            _info.Text = Encoders.HardwareSummary();
+            rescanBtn.IsEnabled = true;
+        };
+
+        var saveBtn = Ui.PrimaryBtn("保存设置", 104);
+        saveBtn.Click += (_, _) => Save();
+
+        var resetBtn = Ui.Btn("还原默认设置", 116);
+        resetBtn.Click += (_, _) =>
         {
             App.ResetSettings();
             App.Settings.Save();
-            Tools.Refresh();
-            RestoreUi();
-            _theme.SelectedItem = "跟随系统";
-        App.Window?.ApplyTheme();
-        _info.Text = "已还原默认设置";
+            Tools.Refresh(App.Settings);
+            LoadFromSettings();
+            App.Window?.ApplyTheme();
+            App.Window?.RefreshFfmpegBanner();
+            _info.Text = L.T("已还原默认设置");
         };
-        var viewLog = Ui.Btn("查看日志", 96);
-        viewLog.Click += (_, _) => OpenLog();
-        var delLog = Ui.Btn("删除日志", 96);
-        delLog.Click += (_, _) =>
+
+        var openLogsBtn = Ui.Btn("打开目录", 96);
+        openLogsBtn.Click += (_, _) => Runner.OpenWithShell(AppPaths.LogsDir);
+
+        var viewCrashBtn = Ui.Btn("查看日志", 96);
+        viewCrashBtn.Click += (_, _) =>
+        {
+            var p = Path.Combine(AppPaths.DataDir, "crash.log");
+            if (!File.Exists(p)) { _info.Text = L.T("暂无日志"); return; }
+            try { Runner.LaunchExternal("notepad.exe", p); } catch (Exception ex) { Ui.ShowError(ex.Message); }
+        };
+
+        var delLogsBtn = Ui.Btn("删除日志", 96);
+        delLogsBtn.Click += (_, _) =>
         {
             try
             {
-                var path = Path.Combine(AppSettings.Dir, "crash.log");
-                if (File.Exists(path)) File.Delete(path);
-                _info.Text = "日志已删除";
+                var crash = Path.Combine(AppPaths.DataDir, "crash.log");
+                if (File.Exists(crash)) File.Delete(crash);
+                if (Directory.Exists(AppPaths.LogsDir))
+                    foreach (var f in Directory.GetFiles(AppPaths.LogsDir, "job-*.log"))
+                        try { File.Delete(f); } catch { }
+                _info.Text = L.T("日志已删除");
             }
             catch (Exception ex) { Ui.ShowError(ex.Message); }
         };
 
-        var settings = new StackPanel { Spacing = 4 };
-        settings.Children.Add(Ui.Row(6, (Ui.Px(70), Ui.Label("界面语言")), (Ui.Px(150), _lang),
-            (Ui.Auto(), Ui.Hint("切换后立即生效"))));
-        settings.Children.Add(Ui.Row(6, (Ui.Px(70), Ui.Label("外观")), (Ui.Px(150), _theme),
-            (Ui.Auto(), Ui.Hint("跟随系统设置自动切换浅色/深色"))));
-        settings.Children.Add(Ui.HStack(20, _splash, _tray));
+        // ---- Section 1: Appearance & Language ----
+        var appearance = Ui.VStack(2,
+            Ui.SettingsCard("\uE775", "界面语言", "切换后立即生效，保留当前表单与队列", _lang),
+            Ui.SettingsCard("\uE790", "外观", "跟随系统浅色/深色，实时热切换不清空页面状态", _theme));
 
-        var x264 = new StackPanel { Spacing = 4 };
-        x264.Children.Add(Ui.Row(6, (Ui.Px(80), Ui.Label("x264优先级")), (Ui.Px(120), _priority),
-            (Ui.Px(80), Ui.Label("x264线程")), (Ui.Px(120), _threads), (Ui.Auto(), Ui.Label("0 为自动"))));
+        // ---- Section 2: Component Center ----
+        var compPanel = Ui.VStack(5,
+            Ui.Row(8, (Ui.Auto(), dlBtn), (Ui.Auto(), rescanBtn), (Ui.Star(), _ffmpegStatus)),
+            _dlBar,
+            Ui.Row(8, (Ui.Px(124), Ui.Label("ffmpeg.exe")), (Ui.Star(), _ffmpeg)),
+            Ui.Row(8, (Ui.Px(124), Ui.Label("ffprobe.exe")), (Ui.Star(), _ffprobe)),
+            Ui.Row(8, (Ui.Px(124), Ui.Label("预览播放器")), (Ui.Star(), _player)),
+            Ui.Row(8, (Ui.Px(124), Ui.Label("mkvmerge (可选)")), (Ui.Star(), _mkvmerge)),
+            Ui.Row(8, (Ui.Px(124), Ui.Label("HandBrakeCLI (可选)")), (Ui.Star(), _hbCli)),
+            Ui.Row(8, (Ui.Px(124), Ui.Label("MediaInfo.dll (可选)")), (Ui.Star(), _mediaInfo)));
 
-        x264.Children.Add(_custom);
+        // ---- Section 3: Engine & Performance ----
+        var perf = Ui.VStack(4,
+            Ui.SettingsCard("\uE950", "默认视频引擎", "默认全功能 FFmpeg 进程隔离；HandBrake 按需懒加载（日常零内存占用）", _engine),
+            Ui.SettingsCard("\uE7F4", "硬件解码", "硬件编码时可配合 auto / d3d11va / cuda / qsv 加速解码", _hwdec),
+            Ui.SettingsCard("\uE9D9", "任务并发数", "同时执行的 FFmpeg 任务数量（1–4；libhb 始终串行）", _concurrent),
+            Ui.SettingsCard("\uEC4A", "进程优先级", "调低优先级可在后台压制时保持桌面与游戏流畅", _priority),
+            Ui.Row(8, (Ui.Px(124), Ui.Label("全局线程数")), (Ui.Px(92), _threads), (Ui.Star(), Ui.Hint("0 为自动"))),
+            Ui.Row(8, (Ui.Px(124), Ui.Label("全局附加 FFmpeg 参数")), (Ui.Star(), _customArgs)));
 
-        var feature = new StackPanel { Spacing = 4 };
-        feature.Children.Add(Ui.Row(6, (Ui.Px(80), Ui.Label("ffmpeg")), (Ui.Star(), _ffmpeg)));
-        feature.Children.Add(Ui.Row(6, (Ui.Px(80), Ui.Label("ffprobe")), (Ui.Star(), _ffprobe)));
-        feature.Children.Add(Ui.Row(6, (Ui.Px(80), Ui.Label("预览播放器")), (Ui.Star(), _player)));
-        feature.Children.Add(Ui.HStack(20, _cleanup, _update, _x265, _shutdown));
-        feature.Children.Add(Ui.Row(6,
-            (Ui.Px(176), Ui.Label("批量压制失败重试")), (Ui.Px(80), _retry), (Ui.Px(30), Ui.Label("次")),
-            (Ui.Star(), Ui.Hint("0 = 不重试，直接跳过该文件继续下一个") )));
+        // ---- Section 4: Queue & Post-Actions ----
+        var queuePanel = Ui.VStack(4,
+            Ui.SettingsCard("\uE7E8", "队列全部完成后", "批量/单任务全部成功结束后自动执行", _postAction),
+            Ui.Row(8, (Ui.Px(124), Ui.Label("批量失败重试次数")), (Ui.Px(84), _retry), (Ui.Star(), _cleanupTemp)));
 
         Content = Ui.Page(
-            Ui.Group("界面设置", settings),
-            Ui.Group("x264设置", x264, "自定义命令行参数会覆盖内置参数，但界面上设置的参数依然生效。"),
-            Ui.Group("功能设置", feature),
-            new StackPanel
-            {
-                Spacing = 4,
-                Children = { Ui.HStack(10, save, reset, viewLog, delLog), _info }
-            });
+            Ui.Group("外观与语言", appearance),
+            Ui.Group("组件中心", compPanel, "留空路径则自动从工具目录与 PATH 探测；缺少 FFmpeg 可一键自动下载官方版本。"),
+            Ui.Group("引擎与性能", perf),
+            Ui.Group("队列与收尾", queuePanel),
+            Ui.VStack(6, Ui.HStack(8, saveBtn, resetBtn, openLogsBtn, viewCrashBtn, delLogsBtn), _info));
+
+        RefreshComponentStatus();
     }
 
-    private void RestoreUi()
+    private void LoadFromSettings()
     {
         var s = App.Settings;
-        _lang.SelectedItem = s.Language == Core.L.English ? Core.L.English : Core.L.Chinese;
+        _lang.SelectedItem = s.Language == L.English ? L.English : L.Chinese;
         _theme.SelectedItem = _theme.Items.Contains(s.Theme) ? s.Theme : "跟随系统";
-        _shutdown.IsChecked = s.ShutdownWhenDone;
-            _retry.Value = s.BatchRetryCount;
-        _threads.Value = s.Threads;
-        _player.Text = s.PlayerPath ?? "";
+
         _ffmpeg.Text = s.FfmpegPath ?? "";
         _ffprobe.Text = s.FfprobePath ?? "";
-        _info.Text = "当前使用：" + (string.IsNullOrEmpty(Tools.Ffmpeg) ? "未找到 ffmpeg" : Tools.Ffmpeg);
+        _player.Text = s.PlayerPath ?? "";
+        _mkvmerge.Text = s.MkvMergePath ?? "";
+        _hbCli.Text = s.HandBrakePath ?? "";
+        _mediaInfo.Text = s.MediaInfoPath ?? "";
+
+        _engine.SelectedIndex = s.VideoEngine == "handbrake" ? 1 : 0;
+        var hwIdx = Array.IndexOf(new[] { "auto", "none", "d3d11va", "cuda", "qsv" }, s.HardwareDecode);
+        _hwdec.SelectedIndex = hwIdx >= 0 ? hwIdx : 0;
+        _concurrent.Value = s.MaxConcurrentJobs;
+        _priority.SelectedIndex = s.ProcessPriority switch { "low" => 0, "above_normal" => 2, _ => 1 };
+        _threads.Value = s.Threads;
+        _customArgs.Text = s.CustomFfmpegArgs;
+
+        _postAction.SelectedIndex = s.PostJobAction switch
+        {
+            "open_folder" => 1,
+            "sound" => 2,
+            "shutdown" => 3,
+            "sleep" => 4,
+            _ => 0,
+        };
+        _retry.Value = s.BatchRetryCount;
+        _cleanupTemp.IsChecked = s.CleanupTempOnExit;
+        RefreshComponentStatus();
+    }
+
+    private void RefreshComponentStatus()
+    {
+        _ffmpegStatus.Text = Tools.HasFfmpeg
+            ? $"FFmpeg {L.T("已就绪")} · {Tools.Ffmpeg}"
+            : L.T("未找到 ffmpeg，请在设置页一键下载或指定路径。");
+    }
+
+    private async System.Threading.Tasks.Task DownloadFfmpegAsync(Button btn)
+    {
+        if (_downloading) return;
+        _downloading = true;
+        btn.IsEnabled = false;
+        _dlBar.Visibility = Visibility.Visible;
+        try
+        {
+            var exe = await ToolDownloader.DownloadFfmpegAsync(p =>
+            {
+                DispatcherQueue.TryEnqueue(() =>
+                {
+                    _dlBar.IsIndeterminate = p.Fraction <= 0;
+                    _dlBar.Value = p.Fraction;
+                    _ffmpegStatus.Text = p.Stage;
+                });
+            }, CancellationToken.None);
+
+            _ffmpeg.Text = exe;
+            App.Settings.FfmpegPath = exe;
+            App.Settings.FfprobePath = null;
+            App.Settings.Save();
+            Tools.Refresh(App.Settings);
+            _ = Encoders.ScanAsync(force: true);
+            App.Window?.RefreshFfmpegBanner();
+            RefreshComponentStatus();
+            _info.Text = L.T("FFmpeg 安装完成");
+        }
+        catch (Exception ex)
+        {
+            _info.Text = L.T("失败") + ": " + ex.Message;
+        }
+        finally
+        {
+            _downloading = false;
+            btn.IsEnabled = true;
+            _dlBar.Visibility = Visibility.Collapsed;
+        }
     }
 
     private void Save()
     {
         var s = App.Settings;
+        s.FfmpegPath = NullIfBlank(_ffmpeg.Text);
+        s.FfprobePath = NullIfBlank(_ffprobe.Text);
+        s.PlayerPath = NullIfBlank(_player.Text);
+        s.MkvMergePath = NullIfBlank(_mkvmerge.Text);
+        s.HandBrakePath = NullIfBlank(_hbCli.Text);
+        s.MediaInfoPath = NullIfBlank(_mediaInfo.Text);
+
+        s.VideoEngine = _engine.SelectedIndex == 1 ? "handbrake" : "ffmpeg";
+        s.HardwareDecode = _hwdec.SelectedItem as string ?? "auto";
+        s.MaxConcurrentJobs = Math.Clamp(Ui.IVal(_concurrent), 1, 4);
+        s.ProcessPriority = _priority.SelectedIndex switch { 0 => "low", 2 => "above_normal", _ => "normal" };
         s.Threads = Ui.IVal(_threads);
-        s.ShutdownWhenDone = _shutdown.IsChecked == true;
-            s.BatchRetryCount = (int)_retry.Value;
-        s.PlayerPath = string.IsNullOrWhiteSpace(_player.Text) ? null : _player.Text;
-        s.FfmpegPath = string.IsNullOrWhiteSpace(_ffmpeg.Text) ? null : _ffmpeg.Text;
-        s.FfprobePath = string.IsNullOrWhiteSpace(_ffprobe.Text) ? null : _ffprobe.Text;
+        s.CustomFfmpegArgs = _customArgs.Text.Trim();
+
+        s.PostJobAction = _postAction.SelectedIndex switch
+        {
+            1 => "open_folder",
+            2 => "sound",
+            3 => "shutdown",
+            4 => "sleep",
+            _ => "none",
+        };
+        s.BatchRetryCount = Ui.IVal(_retry);
+        s.CleanupTempOnExit = _cleanupTemp.IsChecked == true;
         s.Save();
-        Tools.Refresh();
-        _info.Text = "已保存。ffmpeg：" + (string.IsNullOrEmpty(Tools.Ffmpeg) ? "未找到" : Tools.Ffmpeg);
+
+        Tools.Refresh(s);
+        _ = Encoders.ScanAsync(force: true);
+        App.Window?.RefreshFfmpegBanner();
+        RefreshComponentStatus();
+        _info.Text = L.T("保存设置") + " · " + (Tools.HasFfmpeg ? Tools.Ffmpeg : L.T("未找到"));
     }
 
-    private void OpenLog()
-    {
-        try
-        {
-            var path = Path.Combine(AppSettings.Dir, "crash.log");
-            if (!File.Exists(path))
-            {
-                _info.Text = "暂无日志";
-                return;
-            }
-            Process.Start(new ProcessStartInfo("notepad.exe", path) { UseShellExecute = false });
-        }
-        catch (Exception ex) { Ui.ShowError(ex.Message); }
-    }
+    private static string? NullIfBlank(string? v) => string.IsNullOrWhiteSpace(v) ? null : v.Trim();
 }

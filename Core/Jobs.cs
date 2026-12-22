@@ -1,31 +1,42 @@
 using System;
 using System.Collections.Generic;
+using System.Collections.ObjectModel;
 using System.Diagnostics;
-using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
-using Microsoft.UI;
-using Microsoft.UI.Windowing;
-using Microsoft.UI.Xaml;
-using Microsoft.UI.Xaml.Controls;
-using Microsoft.UI.Xaml.Media;
-using Windows.Graphics;
-using Windows.UI;
 
 namespace MarukoToolbox.Core;
 
-/// <summary>Fine-grained progress: used to show frames / fps / ETA next to the bar.</summary>
+public enum JobStatus
+{
+    Pending,
+    Running,
+    Paused,
+    Completed,
+    Failed,
+    Cancelled,
+}
+
+public readonly record struct JobRunResult(JobStatus Status, string? ErrorMessage = null, string? LogPath = null)
+{
+    public bool Succeeded => Status == JobStatus.Completed;
+    public bool WasCancelled => Status == JobStatus.Cancelled;
+}
+
+/// <summary>Fine-grained progress: fraction, fps, encoding speed multiplier, frames, ETA, and estimated output size.</summary>
 public readonly record struct JobProgress(
     double Fraction,
     double Fps = 0,
     double FramesDone = 0,
     double FramesTotal = 0,
-    TimeSpan Eta = default);
+    TimeSpan Eta = default,
+    double Speed = 0,
+    long EstimatedOutputBytes = 0);
 
-/// <summary>Per-job state handed to the body of <see cref="Job.RunAsync"/>.</summary>
+/// <summary>Per-job execution context handed to every task body.</summary>
 public sealed class JobContext
 {
     private readonly List<string> _recent = new();
@@ -33,17 +44,15 @@ public sealed class JobContext
 
     public Action<string> Log = _ => { };
     public Action<double> Progress = _ => { };
-    /// <summary>Optional richer progress callback (frames / fps / ETA).</summary>
     public Action<JobProgress> Detailed = _ => { };
-    /// <summary>Lets the batch loop update the window title while it walks the queue.</summary>
     public Action<string> Title = _ => { };
     public CancellationToken Token { get; internal set; }
+    internal ProcessController Controller { get; } = new();
 
-    /// <summary>Media duration in seconds; drives the progress bar when &gt; 0.</summary>
     public double ExpectedSeconds { get; set; }
-
-    /// <summary>Frame count of the current source, used for the "frame x / y" readout.</summary>
     public double ExpectedFrames { get; set; }
+    public double StageOffset { get; set; }
+    public double StageScale { get; set; } = 1.0;
 
     public IReadOnlyList<string> RecentLines
     {
@@ -59,87 +68,188 @@ public sealed class JobContext
         }
     }
 
-    /// <summary>Last few non-empty lines, used as the short error summary.</summary>
     public string Tail(int lines = 4)
     {
         var src = RecentLines.Where(l => !string.IsNullOrWhiteSpace(l)).ToList();
-        var tail = src.Skip(Math.Max(0, src.Count - lines))
-                      .Select(l => l.Trim())
-                      .ToArray();
+        var tail = src.Skip(Math.Max(0, src.Count - lines)).Select(l => l.Trim()).ToArray();
         var text = string.Join(" | ", tail);
         return text.Length <= 600 ? text : text[^600..];
     }
 
-    public async Task RunAsync(IReadOnlyList<string> args)
+    /// <summary>
+    /// Runs an FFmpeg command using structured `-progress pipe:1 -nostats` so stdout reports exact metrics
+    /// (real wall-clock ETA, fps, speed, estimated size) while stderr carries clean diagnostic logs.
+    /// </summary>
+    public async Task RunFfmpegAsync(IReadOnlyList<string> args)
     {
-        if (string.IsNullOrEmpty(Tools.Ffmpeg)) throw new InvalidOperationException("未找到 ffmpeg，请在设置页指定路径。");
-        int code = await Runner.RunAsync(Tools.Ffmpeg, args, line =>
-        {
-            Remember(line);
-            Log(line);
-            var t = Runner.ParseTime(line);
-            if (t >= 0 && ExpectedSeconds > 0)
+        if (!Tools.HasFfmpeg)
+            throw new InvalidOperationException(L.T("未找到 ffmpeg，请在设置页一键下载或指定路径。"));
+
+        var withProgress = Cmd.WithProgressPipe(args);
+        Log("$ " + Runner.FormatCommandLine(Tools.Ffmpeg, args));
+
+        var parser = new FfmpegProgressParser();
+        var sw = Stopwatch.StartNew();
+        var prio = Runner.ParsePriority(TaskQueue.SettingsProvider?.Invoke().ProcessPriority);
+
+        int code = await Runner.RunSeparatedAsync(
+            Tools.Ffmpeg,
+            withProgress,
+            onStdout: line =>
             {
-                var frac = Math.Clamp(t / ExpectedSeconds, 0, 1);
-                Detailed(new JobProgress(
-                    frac,
-                    0,
-                    ExpectedFrames > 0 ? frac * ExpectedFrames : 0,
-                    ExpectedFrames,
-                    ExpectedSeconds > 0 ? TimeSpan.FromSeconds(Math.Max(0, ExpectedSeconds - t)) : default));
-            }
-        }, Token).ConfigureAwait(false);
+                if (!parser.Feed(line, out var s)) return;
+                double rawFrac = 0;
+                if (s.IsEnd) rawFrac = 1;
+                else if (ExpectedSeconds > 0 && s.OutTimeSeconds > 0)
+                    rawFrac = Math.Clamp(s.OutTimeSeconds / ExpectedSeconds, 0, 0.999);
+                else if (ExpectedFrames > 0 && s.Frame > 0)
+                    rawFrac = Math.Clamp(s.Frame / ExpectedFrames, 0, 0.999);
+
+                var frac = Math.Clamp(StageOffset + rawFrac * StageScale, 0, 1);
+
+                TimeSpan eta = default;
+                if (rawFrac > 0.005 && rawFrac < 1)
+                {
+                    if (s.Speed > 0.01 && ExpectedSeconds > 0 && s.OutTimeSeconds >= 0)
+                    {
+                        var remMedia = Math.Max(0, ExpectedSeconds - s.OutTimeSeconds);
+                        eta = TimeSpan.FromSeconds(remMedia / s.Speed);
+                    }
+                    else
+                    {
+                        var remWall = sw.Elapsed.TotalSeconds * (1 - rawFrac) / rawFrac;
+                        if (remWall > 0 && remWall < 86400 * 7) eta = TimeSpan.FromSeconds(remWall);
+                    }
+                }
+
+                long estBytes = (rawFrac > 0.02 && s.TotalSizeBytes > 0)
+                    ? (long)(s.TotalSizeBytes / rawFrac)
+                    : s.TotalSizeBytes;
+
+                var doneFrames = s.Frame > 0 ? s.Frame : (ExpectedFrames > 0 ? rawFrac * ExpectedFrames : 0);
+                Detailed(new JobProgress(frac, s.Fps, doneFrames, ExpectedFrames, eta, s.Speed, estBytes));
+            },
+            onStderr: line =>
+            {
+                Remember(line);
+                Log(line);
+            },
+            ct: Token,
+            priority: prio,
+            controller: Controller).ConfigureAwait(false);
+
         if (code != 0)
         {
-            throw new InvalidOperationException(code == -13 || Tail().Contains("Permission denied", StringComparison.OrdinalIgnoreCase)
-                ? "输出文件无法写入（权限不足）。请换一个可写目录，或直接用资源管理器双击运行本程序后再压制。"
-                : "编码器返回错误（退出码 " + code + "）。");
+            throw new InvalidOperationException(
+                code == -13 || Tail().Contains("Permission denied", StringComparison.OrdinalIgnoreCase)
+                    ? L.T("输出文件无法写入（权限不足）。请换一个可写目录，或直接用资源管理器双击运行本程序后再压制。")
+                    : L.F("FFmpeg 返回错误（退出码 {0}）：{1}", "FFmpeg failed (exit code {0}): {1}", code, Tail(2)));
         }
     }
 
-    /// <summary>Runs an encode in-process through the bundled engine, falling back to ffmpeg on failure.</summary>
+    /// <summary>Backward-compatible alias delegating to <see cref="RunFfmpegAsync"/>.</summary>
+    public Task RunAsync(IReadOnlyList<string> args) => RunFfmpegAsync(args);
+
+    /// <summary>Runs a generic external executable (e.g. mkvmerge, HandBrakeCLI).</summary>
+    public async Task RunExternalAsync(string exe, IReadOnlyList<string> args)
+    {
+        Log("$ " + Runner.FormatCommandLine(exe, args));
+        var prio = Runner.ParsePriority(TaskQueue.SettingsProvider?.Invoke().ProcessPriority);
+        int code = await Runner.RunAsync(exe, args, line =>
+        {
+            Remember(line);
+            Log(line);
+        }, Token, priority: prio, controller: Controller).ConfigureAwait(false);
+
+        if (code != 0)
+            throw new InvalidOperationException(L.F("外部程序返回错误（退出码 {0}）：{1}", "External tool failed (exit code {0}): {1}", code, Tail(2)));
+    }
+
+    /// <summary>Runs a multi-stage FFmpeg video job with combined progress across passes.</summary>
+    public async Task RunVideoJobAsync(Cmd.VideoJob job)
+    {
+        var stages = Cmd.VideoStages(job);
+        for (int i = 0; i < stages.Count; i++)
+        {
+            StageOffset = (double)i / stages.Count;
+            StageScale = 1.0 / stages.Count;
+            if (stages.Count > 1)
+                Log(L.F("=== 阶段 {0}/{1} ===", "=== Pass {0}/{1} ===", i + 1, stages.Count));
+            await RunFfmpegAsync(stages[i]).ConfigureAwait(false);
+        }
+        StageOffset = 0;
+        StageScale = 1.0;
+
+        if (!File.Exists(job.Output) || new FileInfo(job.Output).Length == 0)
+            throw new InvalidOperationException(L.T("没有生成输出文件。"));
+    }
+
+    /// <summary>
+    /// Runs an encode via the optional HandBrake engine:
+    /// - Hardware encoders ALWAYS route to FFmpeg (architectural red line: driver failures must never crash UI).
+    /// - Prefers out-of-process HandBrakeCLI.exe when installed; otherwise lazily invokes in-process libhb.
+    /// - Automatically falls back to FFmpeg on non-cancellation engine failure.
+    /// </summary>
     public async Task RunHandBrakeAsync(HbSpec spec)
     {
+        var encInfo = Encoders.Resolve(spec.Encoder);
+        bool forceFfmpeg = encInfo.Hardware || HbCatalog.EncoderByName(spec.Encoder)?.Hardware == true;
         Exception? engineError = null;
 
-        // Hardware encoders (NVENC/AMF/QSV) can take the whole process down inside libhb when the
-        // driver rejects the session, so those always go through ffmpeg where a failure is catchable.
-        bool forceFfmpeg = HbCatalog.EncoderByName(spec.Encoder)?.Hardware == true;
-
-        if (HbCore.Available && !forceFfmpeg)
+        if (!forceFfmpeg)
         {
-            try { if (File.Exists(spec.Output)) File.Delete(spec.Output); } catch { }
-            try
+            if (Tools.HasHandBrakeCli)
             {
-                await HbCore.EncodeAsync(spec, info =>
+                try
                 {
-                    Progress(info.Fraction);
-                    Detailed(info);
-                }, line =>
+                    if (File.Exists(spec.Output)) File.Delete(spec.Output);
+                    Log(L.T("使用独立进程 HandBrakeCLI 编码…"));
+                    await RunExternalAsync(Tools.HandBrakeCli, HbCore.BuildCliArgs(spec)).ConfigureAwait(false);
+                    if (File.Exists(spec.Output) && new FileInfo(spec.Output).Length > 0) return;
+                    throw new InvalidOperationException(L.T("没有生成输出文件。"));
+                }
+                catch (OperationCanceledException) when (Token.IsCancellationRequested) { throw; }
+                catch (Exception ex)
                 {
-                    Remember(line);
-                    Log(line);
-                }, Token).ConfigureAwait(false);
+                    engineError = ex;
+                    Log(L.F("HandBrakeCLI 未能完成（{0}），尝试回退…", "HandBrakeCLI failed ({0}), falling back…", Short(ex.Message)));
+                }
+            }
 
-                if (!File.Exists(spec.Output) || new FileInfo(spec.Output).Length == 0)
-                    throw new InvalidOperationException("没有生成输出文件。");
-                return;
-            }
-            catch (OperationCanceledException) when (Token.IsCancellationRequested)
+            if (HbCore.Available)
             {
-                throw;
-            }
-            catch (Exception ex)
-            {
-                engineError = ex;
-                Remember("engine: " + ex.Message);
-                Log("引擎未能完成本次编码（" + Short(ex.Message) + "），已自动改用 ffmpeg 重试…");
+                try { if (File.Exists(spec.Output)) File.Delete(spec.Output); } catch { }
+                try
+                {
+                    await HbCore.EncodeAsync(spec, info =>
+                    {
+                        Progress(info.Fraction);
+                        Detailed(info);
+                    }, line =>
+                    {
+                        Remember(line);
+                        Log(line);
+                    }, Token).ConfigureAwait(false);
+
+                    if (!File.Exists(spec.Output) || new FileInfo(spec.Output).Length == 0)
+                        throw new InvalidOperationException(L.T("没有生成输出文件。"));
+                    return;
+                }
+                catch (OperationCanceledException) when (Token.IsCancellationRequested) { throw; }
+                catch (Exception ex)
+                {
+                    engineError = ex;
+                    Remember("libhb: " + ex.Message);
+                    Log(L.F("HandBrake 引擎未能完成（{0}），已自动改用 FFmpeg 重试…",
+                        "HandBrake failed ({0}), retrying with FFmpeg…", Short(ex.Message)));
+                }
             }
         }
 
         try
         {
-            await RunFfmpegFallbackAsync(spec).ConfigureAwait(false);
+            var job = ToVideoJob(spec);
+            await RunVideoJobAsync(job).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
@@ -147,533 +257,590 @@ public sealed class JobContext
         }
     }
 
-    /// <summary>Same job expressed as an ffmpeg command line — used for hardware encoders and as fallback.</summary>
-    private async Task RunFfmpegFallbackAsync(HbSpec spec)
+    /// <summary>Converts an <see cref="HbSpec"/> cleanly into a unified <see cref="Cmd.VideoJob"/> without losing rate/FPS/subtitle semantics.</summary>
+    public static Cmd.VideoJob ToVideoJob(HbSpec spec)
     {
-        try { if (File.Exists(spec.Output)) File.Delete(spec.Output); } catch { }
-
-        var enc = HbCatalog.EncoderByName(spec.Encoder)?.Name ?? "x264";
-        var job = new Cmd.VideoJob
+        var enc = Encoders.Resolve(spec.Encoder);
+        return new Cmd.VideoJob
         {
             Input = spec.Input,
             Output = spec.Output,
-            Encoder = FfmpegEncoderFor(enc),
-            Mode = spec.MultiPass ? "2pass" : spec.Bitrate > 0 ? "custom" : "crf",
-            Crf = spec.Quality > 0 ? spec.Quality : 24,
+            Container = spec.Container,
+            Encoder = enc.Id,
+            RateMode = spec.MultiPass ? "twopass" : spec.Bitrate > 0 ? "bitrate" : "quality",
+            Quality = spec.Quality > 0 ? spec.Quality : 23,
             Bitrate = spec.Bitrate > 0 ? spec.Bitrate : 2500,
-            Preset = string.IsNullOrWhiteSpace(spec.Speed) ? "medium" : spec.Speed,
+            Speed = string.IsNullOrWhiteSpace(spec.Speed) ? "medium" : spec.Speed,
+            KeepResolution = spec.KeepResolution,
             Width = spec.Width,
             Height = spec.Height,
-            KeepResolution = spec.KeepResolution,
+            TargetFps = spec.FpsText,
+            AudioMode = spec.AudioMode switch
+            {
+                0 => "copy",
+                2 => "none",
+                3 => "opus",
+                4 => "flac",
+                _ => "aac",
+            },
+            AudioBitrate = spec.AudioBitrate > 0 ? spec.AudioBitrate : 160,
+            AudioTrackIndex = spec.AudioTrackIndex,
+            SubtitleMode = spec.SubtitleMode,
+            SubtitleFile = spec.SubtitleFile,
+            SubtitleTrackIndex = spec.SubtitleTrackIndex,
             StartFrame = spec.StartFrame,
             FrameCount = spec.FrameCount,
-            Fps = ParseFps(spec.FpsText),
-            AudioMode = spec.AudioMode,
-            AudioBitrate = spec.AudioBitrate > 0 ? spec.AudioBitrate : 160,
-            Subtitle = spec.SubtitleMode != "none" && !string.IsNullOrWhiteSpace(spec.SubtitleFile) ? spec.SubtitleFile : null,
-            PassLogFile = Path.Combine(Path.GetTempPath(), "maruko2pass"),
+            Deinterlace = spec.Deinterlace,
+            Threads = TaskQueue.SettingsProvider?.Invoke().Threads ?? 0,
+            CustomFfmpegArgs = TaskQueue.SettingsProvider?.Invoke().CustomFfmpegArgs ?? "",
         };
-
-        foreach (var stage in Cmd.VideoStages(job))
-            await RunAsync(stage).ConfigureAwait(false);
-
-        if (!File.Exists(spec.Output) || new FileInfo(spec.Output).Length == 0)
-            throw new InvalidOperationException("没有生成输出文件。");
     }
-
-    /// <summary>Maps an engine encoder short name to the ffmpeg encoder label used by <see cref="Cmd"/>.</summary>
-    private static string FfmpegEncoderFor(string name) => name.ToLowerInvariant() switch
-    {
-        "nvenc_h264" => "H.264 NVENC (N卡硬件)",
-        "nvenc_h265" or "nvenc_h265_10bit" => "HEVC NVENC (N卡硬件)",
-        "nvenc_av1" => "AV1 NVENC (N卡硬件)",
-        "x264_10bit" => "x264 (H.264) 10bit",
-        "x265" => "x265 (HEVC) 8bit",
-        "x265_10bit" => "x265 (HEVC) 10bit",
-        "x265_12bit" => "x265 (HEVC) 12bit",
-        _ => "x264 (H.264) 8bit",
-    };
-
-    private static double ParseFps(string? text) => text switch
-    {
-        "23.976" => 24000.0 / 1001.0,
-        "29.97" => 30000.0 / 1001.0,
-        "59.94" => 60000.0 / 1001.0,
-        _ => double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out var v) ? v : 0,
-    };
 
     private static string Short(string message)
     {
-        var line = message.Split('\n').FirstOrDefault(l => !string.IsNullOrWhiteSpace(l)) ?? message;
-        line = line.Trim();
-        return line.Length <= 80 ? line : line[..80];
+        var line = message.Split('\n').FirstOrDefault(l => !string.IsNullOrWhiteSpace(l))?.Trim() ?? message;
+        return line.Length <= 100 ? line : line[..100];
     }
 
     private static string DescribeFailure(Exception fallbackError, Exception? engineError)
     {
         var reason = Short(fallbackError.Message);
         if (reason.Contains("Permission denied", StringComparison.OrdinalIgnoreCase) || reason.Contains("权限", StringComparison.Ordinal))
-            return "输出文件无法写入（权限不足）。请换一个可写目录，或直接用资源管理器双击运行本程序后再压制。";
+            return L.T("输出文件无法写入（权限不足）。请换一个可写目录，或直接用资源管理器双击运行本程序后再压制。");
         if (reason.Contains("No such file", StringComparison.Ordinal) || reason.Contains("Invalid data", StringComparison.Ordinal))
-            return "源文件无法读取，请确认文件没有被其它程序占用。";
-        var suffix = engineError is null ? "" : "（内置引擎：" + Short(engineError.Message) + "）";
-        return "编码失败：" + reason + suffix;
+            return L.T("源文件无法读取，请确认文件没有被其它程序占用。");
+        var suffix = engineError is null ? "" : $" (HandBrake: {Short(engineError.Message)})";
+        return reason + suffix;
     }
 }
 
-public static class Job
+/// <summary>One observable item inside the unified <see cref="TaskQueue"/>.</summary>
+public sealed class QueueItem : ObservableObject
 {
-    private static readonly List<Window> Open = new();
+    private const int MaxLogLines = 300;
+    private const int MaxLineChars = 8000;
 
-    /// <summary>Queue counters so the progress window can show "done / total" in its title.</summary>
-    public static int QueueTotal { get; private set; } = 1;
-    public static int QueueDone { get; private set; }
+    private readonly object _logGate = new();
+    private readonly List<string> _logBuffer = new();
+    private JobStatus _status = JobStatus.Pending;
+    private double _progress;
+    private string _statsText = "";
+    private string _statusText = "";
+    private string _errorMessage = "";
+    private string _title = "";
 
-    public static void BeginQueue(int total)
+    public string Id { get; } = Guid.NewGuid().ToString("N")[..8];
+    public string Title { get => _title; set => SetProperty(ref _title, value); }
+    public string FileName { get; init; } = "";
+    public string OutputPath { get; init; } = "";
+    public string EngineTag { get; init; } = "FFmpeg";
+    public string CommandPreview { get; init; } = "";
+    public string LogPath { get; internal set; } = "";
+    public int MaxRetries { get; init; }
+    public DateTime CreatedAt { get; } = DateTime.Now;
+    public DateTime? StartedAt { get; internal set; }
+    public DateTime? FinishedAt { get; internal set; }
+
+    public JobStatus Status
     {
-        QueueTotal = Math.Max(1, total);
-        QueueDone = 0;
-    }
-
-    private static void Track(Window w)
-    {
-        lock (Open) Open.Add(w);
-        w.Closed += (_, _) => { lock (Open) Open.Remove(w); };
-    }
-
-    private static bool Dark()
-    {
-        var setting = App.Settings.Theme;
-        if (setting == "深色") return true;
-        if (setting == "浅色") return false;
-        try
+        get => _status;
+        internal set
         {
-            var bg = new Windows.UI.ViewManagement.UISettings().GetColorValue(Windows.UI.ViewManagement.UIColorType.Background);
-            return bg.R < 128;
+            if (SetProperty(ref _status, value))
+            {
+                OnPropertyChanged(nameof(IsActive));
+                OnPropertyChanged(nameof(IsRunning));
+                OnPropertyChanged(nameof(IsPaused));
+                OnPropertyChanged(nameof(CanCancel));
+                OnPropertyChanged(nameof(CanPauseResume));
+                OnPropertyChanged(nameof(CanRetry));
+                OnPropertyChanged(nameof(CanOpenOutput));
+                OnPropertyChanged(nameof(StatusBadge));
+            }
         }
-        catch { return false; }
     }
 
-    /// <summary>
-    /// Runs <paramref name="body"/> in its own progress window. The window stays open when the job
-    /// finishes (success or failure) so the result and the full log can be inspected.
-    /// </summary>
-    public static async Task<bool> RunAsync(string title, Func<JobContext, Task> body, string? fileName = null, bool autoCloseOnSuccess = false)
+    public double Progress { get => _progress; internal set => SetProperty(ref _progress, value); }
+    public string StatsText { get => _statsText; internal set => SetProperty(ref _statsText, value); }
+    public string StatusText { get => _statusText; internal set => SetProperty(ref _statusText, value); }
+    public string ErrorMessage { get => _errorMessage; internal set => SetProperty(ref _errorMessage, value); }
+
+    public bool IsActive => Status is JobStatus.Pending or JobStatus.Running or JobStatus.Paused;
+    public bool IsRunning => Status == JobStatus.Running;
+    public bool IsPaused => Status == JobStatus.Paused;
+    public bool CanCancel => IsActive;
+    public bool CanPauseResume => Status is JobStatus.Running or JobStatus.Paused;
+    public bool CanRetry => Status is JobStatus.Failed or JobStatus.Cancelled;
+    public bool CanOpenOutput => Status == JobStatus.Completed && !string.IsNullOrEmpty(OutputPath);
+
+    public string StatusBadge => Status switch
     {
-        var owner = App.Window;
-        if (owner is null) return false;
+        JobStatus.Pending => L.T("等待中"),
+        JobStatus.Running => L.T("运行中"),
+        JobStatus.Paused => L.T("已暂停"),
+        JobStatus.Completed => L.T("已完成"),
+        JobStatus.Failed => L.T("已失败"),
+        JobStatus.Cancelled => L.T("已取消"),
+        _ => "",
+    };
 
-        bool dark = Dark();
-        var textPrimary = new SolidColorBrush(dark ? Color.FromArgb(255, 0xE8, 0xE8, 0xE8) : Color.FromArgb(255, 0x20, 0x20, 0x20));
-        var textSecond = new SolidColorBrush(dark ? Color.FromArgb(255, 0xA8, 0xA8, 0xA8) : Color.FromArgb(255, 0x5D, 0x5D, 0x5D));
-        var errBrush = new SolidColorBrush(dark ? Color.FromArgb(255, 0xFF, 0x99, 0xA4) : Color.FromArgb(255, 0xC4, 0x2B, 0x1C));
-        var warnBrush = new SolidColorBrush(dark ? Color.FromArgb(255, 0xF0, 0xC0, 0x6A) : Color.FromArgb(255, 0x9D, 0x5D, 0x00));
-        var okBrush = new SolidColorBrush(dark ? Color.FromArgb(255, 0x6C, 0xCB, 0x5A) : Color.FromArgb(255, 0x0F, 0x7B, 0x0F));
-        var logBg = new SolidColorBrush(dark ? Color.FromArgb(255, 0x24, 0x24, 0x24) : Colors.White);
-        var logBorder = new SolidColorBrush(dark ? Color.FromArgb(255, 0x3D, 0x3D, 0x3D) : Color.FromArgb(255, 0xE4, 0xE4, 0xE4));
-        var pageBg = new SolidColorBrush(dark ? Color.FromArgb(255, 0x1F, 0x1F, 0x1F) : Color.FromArgb(255, 0xF3, 0xF3, 0xF3));
+    internal Func<JobContext, Task> Body { get; init; } = _ => Task.CompletedTask;
+    internal TaskCompletionSource<JobRunResult> Completion { get; set; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    internal CancellationTokenSource? Cts { get; set; }
+    internal ProcessController? Controller { get; set; }
 
-        // --- custom title bar so this window looks like the rest of the app ------------------
-        var titleIcon = new Image { Width = 16, Height = 16, VerticalAlignment = VerticalAlignment.Center };
+    public event Action<string>? LogAppended;
+
+    internal void AppendLogLine(string line)
+    {
+        var safe = line.Length > MaxLineChars ? line[..MaxLineChars] : line;
+        lock (_logGate)
+        {
+            _logBuffer.Add(safe);
+            if (_logBuffer.Count > MaxLogLines) _logBuffer.RemoveAt(0);
+        }
+        LogAppended?.Invoke(safe);
+    }
+
+    public IReadOnlyList<string> SnapshotLogs()
+    {
+        lock (_logGate) return _logBuffer.ToArray();
+    }
+
+    internal void ClearLogs()
+    {
+        lock (_logGate) _logBuffer.Clear();
+    }
+}
+
+/// <summary>
+/// Unified, concurrency-controlled background task queue replacing the old "pop a new window per file" UX.
+/// Streams logs directly to disk, drives Windows Taskbar progress, and triggers post-queue completion actions.
+/// </summary>
+public sealed class TaskQueue : ObservableObject
+{
+    public static TaskQueue Current { get; } = new();
+    public static Func<AppSettings>? SettingsProvider { get; set; }
+    public static Action<Action>? UiDispatcher { get; set; }
+
+    private readonly object _gate = new();
+    private readonly List<QueueItem> _running = new();
+    private QueueItem? _selected;
+
+    public ObservableCollection<QueueItem> Items { get; } = new();
+
+    public QueueItem? SelectedItem
+    {
+        get => _selected;
+        set => SetProperty(ref _selected, value);
+    }
+
+    public event Action? SummaryChanged;
+    public event Action<QueueItem>? QueueOpenedRequested;
+    public event Action<string, string?>? AllJobsCompleted; // (postAction, lastOutputPath)
+
+    public int ActiveCount => Items.Count(i => i.IsActive);
+    public int RunningCount => Items.Count(i => i.Status is JobStatus.Running or JobStatus.Paused);
+    public int PendingCount => Items.Count(i => i.Status == JobStatus.Pending);
+    public int FailedCount => Items.Count(i => i.Status == JobStatus.Failed);
+    public int CompletedCount => Items.Count(i => i.Status == JobStatus.Completed);
+
+    public double OverallProgress
+    {
+        get
+        {
+            var tracked = Items.Where(i => i.Status != JobStatus.Cancelled).ToList();
+            if (tracked.Count == 0) return 0;
+            return tracked.Average(i => i.Status is JobStatus.Completed or JobStatus.Failed ? 1.0 : i.Progress);
+        }
+    }
+
+    public string SummaryText
+    {
+        get
+        {
+            var running = Items.FirstOrDefault(i => i.Status is JobStatus.Running or JobStatus.Paused);
+            if (running != null)
+            {
+                var pct = (int)Math.Round(running.Progress * 100);
+                var extra = PendingCount > 0 ? $" (+{PendingCount})" : "";
+                var stats = string.IsNullOrEmpty(running.StatsText) ? "" : " · " + running.StatsText;
+                return $"{running.Title} · {pct}%{stats}{extra}";
+            }
+            if (FailedCount > 0)
+                return L.F("队列空闲 · 完成 {0} · 失败 {1}", "Idle · {0} done · {1} failed", CompletedCount, FailedCount);
+            if (CompletedCount > 0)
+                return L.F("全部完成（{0} 项）", "All done ({0})", CompletedCount);
+            return L.T("空闲");
+        }
+    }
+
+    private static void OnUi(Action action)
+    {
+        if (UiDispatcher != null) UiDispatcher(action);
+        else action();
+    }
+
+    public QueueItem Enqueue(
+        string title,
+        Func<JobContext, Task> body,
+        string? fileName = null,
+        string? outputPath = null,
+        string engineTag = "FFmpeg",
+        string commandPreview = "",
+        int maxRetries = 0,
+        bool openWindow = true)
+    {
+        var item = new QueueItem
+        {
+            Title = title,
+            FileName = fileName ?? "",
+            OutputPath = outputPath ?? "",
+            EngineTag = engineTag,
+            CommandPreview = commandPreview,
+            MaxRetries = Math.Max(0, maxRetries),
+            Body = body,
+            StatusText = L.T("等待中"),
+        };
+
+        OnUi(() =>
+        {
+            Items.Add(item);
+            SelectedItem ??= item;
+            NotifySummary();
+            if (openWindow) QueueOpenedRequested?.Invoke(item);
+            Pump();
+        });
+
+        return item;
+    }
+
+    public void CancelItem(QueueItem item)
+    {
+        if (!item.IsActive) return;
+        if (item.Status == JobStatus.Pending)
+        {
+            OnUi(() =>
+            {
+                item.Status = JobStatus.Cancelled;
+                item.StatusText = L.T("已取消");
+                item.FinishedAt = DateTime.Now;
+                NotifySummary();
+            });
+            item.Completion.TrySetResult(new JobRunResult(JobStatus.Cancelled, null, item.LogPath));
+            return;
+        }
+        OnUi(() => item.StatusText = L.T("正在取消…"));
+        try { item.Controller?.Resume(); } catch { }
+        try { item.Cts?.Cancel(); } catch { }
+    }
+
+    public void CancelAll()
+    {
+        foreach (var item in Items.Where(i => i.IsActive).ToList())
+            CancelItem(item);
+    }
+
+    public void TogglePause(QueueItem item)
+    {
+        if (item.Status == JobStatus.Running && item.Controller != null)
+        {
+            if (item.Controller.Pause())
+            {
+                OnUi(() =>
+                {
+                    item.Status = JobStatus.Paused;
+                    item.StatusText = L.T("已暂停");
+                    NotifySummary();
+                });
+            }
+        }
+        else if (item.Status == JobStatus.Paused && item.Controller != null)
+        {
+            if (item.Controller.Resume())
+            {
+                OnUi(() =>
+                {
+                    item.Status = JobStatus.Running;
+                    item.StatusText = L.T("运行中");
+                    NotifySummary();
+                });
+            }
+        }
+    }
+
+    public void RetryItem(QueueItem item)
+    {
+        if (!item.CanRetry) return;
+        item.ClearLogs();
+        item.Completion = new TaskCompletionSource<JobRunResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        OnUi(() =>
+        {
+            item.Status = JobStatus.Pending;
+            item.Progress = 0;
+            item.StatsText = "";
+            item.ErrorMessage = "";
+            item.StatusText = L.T("等待中");
+            SelectedItem = item;
+            NotifySummary();
+            Pump();
+        });
+    }
+
+    public void RemoveItem(QueueItem item)
+    {
+        if (item.IsActive) CancelItem(item);
+        OnUi(() =>
+        {
+            Items.Remove(item);
+            if (SelectedItem == item) SelectedItem = Items.FirstOrDefault();
+            NotifySummary();
+        });
+    }
+
+    public void ClearFinished()
+    {
+        OnUi(() =>
+        {
+            foreach (var item in Items.Where(i => !i.IsActive).ToList())
+                Items.Remove(item);
+            if (SelectedItem != null && !Items.Contains(SelectedItem))
+                SelectedItem = Items.FirstOrDefault();
+            NotifySummary();
+        });
+    }
+
+    private void Pump()
+    {
+        int maxConcurrent = Math.Clamp(SettingsProvider?.Invoke().MaxConcurrentJobs ?? 1, 1, 4);
+        List<QueueItem> toStart = new();
+
+        lock (_gate)
+        {
+            if (_running.Count >= maxConcurrent) return;
+            var pending = Items.Where(i => i.Status == JobStatus.Pending).ToList();
+            foreach (var item in pending)
+            {
+                if (_running.Count >= maxConcurrent) break;
+                _running.Add(item);
+                toStart.Add(item);
+            }
+        }
+
+        foreach (var item in toStart)
+            _ = ExecuteItemAsync(item);
+    }
+
+    private async Task ExecuteItemAsync(QueueItem item)
+    {
+        var cts = new CancellationTokenSource();
+        item.Cts = cts;
+        var ctx = new JobContext { Token = cts.Token };
+        item.Controller = ctx.Controller;
+
+        var logPath = Path.Combine(AppPaths.LogsDir, $"job-{DateTime.Now:yyyyMMdd-HHmmss-fff}-{item.Id}.log");
+        item.LogPath = logPath;
+
+        StreamWriter? writer = null;
+        var writeGate = new object();
         try
         {
-            var iconPath = Path.Combine(AppContext.BaseDirectory, "Assets", "app-44.png");
-            if (File.Exists(iconPath)) titleIcon.Source = new Microsoft.UI.Xaml.Media.Imaging.BitmapImage(new Uri(iconPath));
+            Directory.CreateDirectory(AppPaths.LogsDir);
+            writer = new StreamWriter(new FileStream(logPath, FileMode.Create, FileAccess.Write, FileShare.Read),
+                new UTF8Encoding(false)) { AutoFlush = true };
         }
         catch { }
 
-        var titleText = new TextBlock
+        void WriteLog(string line)
         {
-            Text = title,
-            FontFamily = S.UiFont,
-            FontSize = 12,
-            VerticalAlignment = VerticalAlignment.Center,
-            Foreground = textPrimary,
-            TextTrimming = TextTrimming.CharacterEllipsis,
-        };
-        var titleBar = new Grid { Height = 32, Padding = new Thickness(12, 0, 0, 0), Background = new SolidColorBrush(Colors.Transparent) };
-        var titleStack = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center };
-        titleStack.Children.Add(titleIcon);
-        titleStack.Children.Add(titleText);
-        titleBar.Children.Add(titleStack);
-
-        // --- status row: message on the left, counters on the right --------------------------
-        var status = new TextBlock
-        {
-            Text = "正在准备…",
-            FontFamily = S.UiFont,
-            FontSize = S.FontSize,
-            TextWrapping = TextWrapping.Wrap,
-            VerticalAlignment = VerticalAlignment.Center,
-            Foreground = textPrimary,
-        };
-        var stats = new TextBlock
-        {
-            Text = "",
-            FontFamily = S.UiFont,
-            FontSize = 12,
-            VerticalAlignment = VerticalAlignment.Center,
-            HorizontalAlignment = HorizontalAlignment.Right,
-            Foreground = textSecond,
-        };
-        var statusRow = new Grid { ColumnSpacing = 12 };
-        statusRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        statusRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        Grid.SetColumn(status, 0);
-        Grid.SetColumn(stats, 1);
-        statusRow.Children.Add(status);
-        statusRow.Children.Add(stats);
-
-        // Keep the stock WinUI look (rounded track, native animation); only the margin is tuned.
-        var bar = new ProgressBar { Minimum = 0, Maximum = 1, IsIndeterminate = true };
-        bar.Margin = new Thickness(0, 6, 0, 8);
-        bar.Background = dark ? new SolidColorBrush(Color.FromArgb(255, 0x3A, 0x3A, 0x3A))
-                              : new SolidColorBrush(Color.FromArgb(255, 0xE2, 0xE2, 0xE2));
-        bar.Height = 8;
-
-        var lines = new List<TextBlock>();
-        var logList = new ListView
-        {
-            SelectionMode = ListViewSelectionMode.None,
-            IsItemClickEnabled = false,
-            Background = logBg,
-            BorderBrush = logBorder,
-            BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(6),
-        };
-        var itemStyle = new Style(typeof(ListViewItem));
-        itemStyle.Setters.Add(new Setter(Control.PaddingProperty, new Thickness(6, 1, 6, 1)));
-        itemStyle.Setters.Add(new Setter(FrameworkElement.MinHeightProperty, 0.0));
-        itemStyle.Setters.Add(new Setter(Control.HorizontalContentAlignmentProperty, HorizontalAlignment.Left));
-        logList.ItemContainerStyle = itemStyle;
-
-        var logHost = new Grid { MinHeight = 170 };
-        logHost.Children.Add(logList);
-
-        var cancelBtn = Ui.Btn("取消", 90);
-        var openLogBtn = Ui.Btn("打开日志", 96);
-        openLogBtn.IsEnabled = false;
-        var closeBtn = Ui.Btn("关闭", 90);
-        closeBtn.Visibility = Visibility.Collapsed;
-        var buttons = new StackPanel
-        {
-            Orientation = Orientation.Horizontal,
-            Spacing = 8,
-            HorizontalAlignment = HorizontalAlignment.Right,
-            Children = { openLogBtn, cancelBtn, closeBtn },
-        };
-
-        var content = new Grid { Padding = new Thickness(16, 6, 16, 16) };
-        content.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        content.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        content.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
-        content.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        Grid.SetRow(statusRow, 0); content.Children.Add(statusRow);
-        Grid.SetRow(bar, 1); bar.Margin = new Thickness(0, 8, 0, 10); content.Children.Add(bar);
-        Grid.SetRow(logHost, 2); content.Children.Add(logHost);
-        Grid.SetRow(buttons, 3); buttons.Margin = new Thickness(0, 10, 0, 0); content.Children.Add(buttons);
-
-        var root = new Grid
-        {
-            Background = pageBg,
-            // Make the built-in controls (buttons, list, scroll bars) follow our palette,
-            // otherwise a light page can end up with dark-themed (white) text.
-            RequestedTheme = dark ? ElementTheme.Dark : ElementTheme.Light,
-        };
-        root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
-        Grid.SetRow(titleBar, 0); root.Children.Add(titleBar);
-        Grid.SetRow(content, 1); root.Children.Add(content);
-
-        var win = new Window { Title = title, Content = root };
-        Track(win);
-        // 任务窗是独立 Window，任务栏/预览缩略图用的是 AppWindow.Icon，必须单独设置。
-        try
-        {
-            var icoPath = Path.Combine(AppContext.BaseDirectory, "Assets", "app.ico");
-            if (File.Exists(icoPath)) win.AppWindow.SetIcon(icoPath);
-        }
-        catch (Exception ex) { App.Trace("job icon failed: " + ex.Message); }
-        var dq = win.DispatcherQueue;
-
-        try
-        {
-            win.ExtendsContentIntoTitleBar = true;
-            win.SetTitleBar(titleBar);
-            var tb = win.AppWindow.TitleBar;
-            tb.PreferredTheme = dark ? TitleBarTheme.Dark : TitleBarTheme.Light;
-            tb.ButtonBackgroundColor = Colors.Transparent;
-            tb.ButtonInactiveBackgroundColor = Colors.Transparent;
-        }
-        catch (Exception ex) { App.Trace("job titlebar failed: " + ex.Message); }
-
-        var cts = new CancellationTokenSource();
-        var ctx = new JobContext { Token = cts.Token };
-        bool finished = false;
-        bool closeRequested = false;
-        bool closed = false;
-
-        void SetTitle(string name)
-        {
-            // 批量压制时 body 跑在后台线程，直接改 UI 会抛 RPC_E_WRONG_THREAD (0x8001010E)。
-            if (!win.DispatcherQueue.HasThreadAccess)
+            lock (writeGate)
             {
-                win.DispatcherQueue.TryEnqueue(() => SetTitle(name));
-                return;
+                try { writer?.WriteLine(line); } catch { }
             }
-            var suffix = QueueTotal > 1 ? $"（{Math.Min(QueueDone + 1, QueueTotal)}/{QueueTotal}）" : "";
-            var full = name + suffix;
-            if (!closed) titleText.Text = full;
-            try { win.Title = full; } catch { }
+            item.AppendLogLine(line);
         }
 
-        // Closing while the job runs cancels it first; the window only disappears once the
-        // encoder has actually stopped (closing mid-encode used to take the process down).
-        win.AppWindow.Closing += (_, e) =>
-        {
-            if (finished) return;
-            e.Cancel = true;
-            closeRequested = true;
-            status.Text = "正在停止…";
-            cancelBtn.IsEnabled = false;
-            try { cts.Cancel(); } catch { }
-        };
+        ctx.Log = WriteLog;
+        ctx.Title = t => OnUi(() => { item.Title = t; NotifySummary(); });
 
-        string logPath;
-        try
+        var lastUiTick = Environment.TickCount64;
+        void ReportProgress(JobProgress info)
         {
-            var dir = Path.Combine(App.DataDir, "logs");
-            Directory.CreateDirectory(dir);
-            logPath = Path.Combine(dir, $"job-{DateTime.Now:yyyyMMdd-HHmmss}.log");
-        }
-        catch
-        {
-            logPath = Path.Combine(Path.GetTempPath(), "maruko-job.log");
-        }
+            var now = Environment.TickCount64;
+            if (now - lastUiTick < 140 && info.Fraction < 1) return;
+            lastUiTick = now;
 
-        var sb = new StringBuilder();
-        var pending = new List<string>();
-        var pendingGate = new object();
+            var parts = new List<string>();
+            if (info.FramesTotal > 0 && info.FramesDone > 0)
+                parts.Add(L.F("{0:0}/{1:0} 帧", "{0:0}/{1:0} f", info.FramesDone, info.FramesTotal));
+            if (info.Fps > 0.1)
+                parts.Add($"{info.Fps:0.0} fps");
+            if (info.Speed > 0.01)
+                parts.Add($"{info.Speed:0.00}x");
+            if (info.Eta > TimeSpan.Zero && info.Eta < TimeSpan.FromDays(2))
+                parts.Add(L.F("剩余 {0}", "ETA {0}", FormatDuration(info.Eta)));
+            if (info.EstimatedOutputBytes > 0)
+                parts.Add($"≈{info.EstimatedOutputBytes / 1024.0 / 1024.0:0.0} MB");
 
-        void Append(string line)
-        {
-            sb.AppendLine(line);
-            lock (pendingGate) pending.Add(line);
-        }
+            var statsStr = string.Join(" · ", parts);
+            var frac = Math.Clamp(info.Fraction, 0, 1);
 
-        void AddLine(string text, SolidColorBrush brush)
-        {
-            var tb = new TextBlock
+            OnUi(() =>
             {
-                Text = text.Length > 8000 ? text[..8000] : text,
-                FontFamily = S.MonoFont,
-                FontSize = 11,
-                TextWrapping = TextWrapping.Wrap,
-                Foreground = brush,
-            };
-            lines.Add(tb);
-            if (lines.Count > 300)
-            {
-                lines.RemoveAt(0);
-                logList.Items.RemoveAt(0);
-            }
-            logList.Items.Add(tb);
-            logList.ScrollIntoView(tb);
-        }
-
-        void Flush()
-        {
-            if (closed) return;
-            List<string> batch;
-            lock (pendingGate)
-            {
-                if (pending.Count == 0) return;
-                batch = new List<string>(pending);
-                pending.Clear();
-            }
-
-            var grouped = new StringBuilder();
-            SolidColorBrush? groupBrush = null;
-            foreach (var line in batch)
-            {
-                var brush = ClassifyForDisplay(line, textPrimary, errBrush, warnBrush);
-                if (groupBrush is null) { groupBrush = brush; grouped.Clear(); }
-                else if (brush.Color != groupBrush.Color)
+                if (item.Status is JobStatus.Running or JobStatus.Paused)
                 {
-                    AddLine(grouped.ToString(), groupBrush);
-                    grouped.Clear();
-                    groupBrush = brush;
+                    item.Progress = frac;
+                    item.StatsText = statsStr;
+                    item.StatusText = item.Status == JobStatus.Paused
+                        ? L.T("已暂停")
+                        : $"{(int)Math.Round(frac * 100)}%";
+                    NotifySummary();
                 }
-                grouped.AppendLine(line);
-            }
-            if (groupBrush is not null && grouped.Length > 0) AddLine(grouped.ToString(), groupBrush);
-        }
-
-        var flushTimer = dq.CreateTimer();
-        flushTimer.Interval = TimeSpan.FromMilliseconds(120);
-        flushTimer.Tick += (_, _) => Flush();
-        flushTimer.Start();
-
-        ctx.Log = Append;
-        ctx.Title = SetTitle;
-
-        var started = DateTime.Now;
-        var lastShown = -1.0;
-        void ShowProgress(JobProgress info)
-        {
-            if (Math.Abs(info.Fraction - lastShown) < 0.002 && info.Fraction < 1) return;
-            lastShown = info.Fraction;
-            dq.TryEnqueue(() =>
-            {
-                if (closed || finished) return;
-                bar.IsIndeterminate = false;
-                bar.Value = Math.Clamp(info.Fraction, 0, 1);
-                status.Text = "正在渲染 " + (info.Fraction * 100).ToString("0") + "%";
-
-                var total = info.FramesTotal > 0 ? info.FramesTotal : ctx.ExpectedFrames;
-                var doneFrames = info.FramesTotal > 0 ? info.FramesDone : info.Fraction * total;
-                var parts = new List<string>();
-                if (total > 0)
-                    parts.Add($"第 {doneFrames:0} / {total:0} 帧");
-                else if (info.Fraction > 0)
-                    parts.Add((info.Fraction * 100).ToString("0") + "%");
-                if (info.Fps > 0) parts.Add(info.Fps.ToString("0.0") + " fps");
-                if (info.Eta > TimeSpan.Zero && info.Eta < TimeSpan.FromDays(1))
-                    parts.Add("剩余 " + FormatDuration(info.Eta));
-                stats.Text = string.Join(" · ", parts);
             });
         }
 
-        ctx.Detailed = ShowProgress;
-        ctx.Progress = p => ctx.Detailed(new JobProgress(p));
+        ctx.Detailed = ReportProgress;
+        ctx.Progress = p => ReportProgress(new JobProgress(p));
 
-        cancelBtn.Click += (_, _) =>
+        item.StartedAt = DateTime.Now;
+        OnUi(() =>
         {
-            status.Text = "正在取消…";
-            cancelBtn.IsEnabled = false;
-            try { cts.Cancel(); } catch { }
-        };
-        closeBtn.Click += (_, _) => { try { win.Close(); } catch { } };
-        openLogBtn.Click += (_, _) =>
-        {
-            try { Process.Start(new ProcessStartInfo("notepad.exe", "\"" + logPath + "\"") { UseShellExecute = true }); }
-            catch { }
-        };
+            item.Status = JobStatus.Running;
+            item.Progress = 0;
+            item.StatusText = L.T("正在准备…");
+            SelectedItem = item;
+            NotifySummary();
+        });
 
-        win.Activate();
+        JobStatus finalStatus = JobStatus.Completed;
+        string? errMsg = null;
 
         try
         {
-            var scale = root.XamlRoot?.RasterizationScale ?? owner.Content?.XamlRoot?.RasterizationScale ?? 1.25;
-            int w = (int)(760 * scale), h = (int)(500 * scale);
-            win.AppWindow.Resize(new SizeInt32(w, h));
-            var area = DisplayArea.GetFromWindowId(win.AppWindow.Id, DisplayAreaFallback.Primary);
-            win.AppWindow.Move(new PointInt32(
-                area.WorkArea.X + Math.Max(0, (area.WorkArea.Width - w) / 2),
-                area.WorkArea.Y + Math.Max(0, (area.WorkArea.Height - h) / 2)));
-        }
-        catch (Exception ex) { App.Trace("job window sizing failed: " + ex.Message); }
-
-        SetTitle(fileName ?? title);
-
-        var completion = new TaskCompletionSource<(bool Cancelled, Exception? Error)>(TaskCreationOptions.RunContinuationsAsynchronously);
-
-        _ = Task.Run(async () =>
-        {
-            bool cancelledRun = false;
-            Exception? errorRun = null;
-            try { await body(ctx).ConfigureAwait(false); }
-            catch (OperationCanceledException) { cancelledRun = true; }
-            catch (Exception ex) { errorRun = ex; }
-            finally
+            for (int attempt = 0; ; attempt++)
             {
-                try { File.WriteAllText(logPath, sb.ToString(), Encoding.UTF8); } catch { }
-                completion.TrySetResult((cancelledRun, errorRun));
-
-                dq.TryEnqueue(() =>
+                try
                 {
-                    finished = true;
-                    flushTimer.Stop();
-                    if (closed) return;
-
-                    var elapsed = DateTime.Now - started;
-                    cancelBtn.Visibility = Visibility.Collapsed;
-                    closeBtn.Visibility = Visibility.Visible;
-                    closeBtn.IsEnabled = true;
-                    openLogBtn.IsEnabled = true;
-
-                    if (errorRun != null)
-                    {
-                        bar.IsIndeterminate = false;
-                        bar.Value = 0;
-                        bar.Foreground = errBrush;
-                        status.Foreground = errBrush;
-                        var errText = CoreText(errorRun.Message);
-                        if (string.IsNullOrWhiteSpace(errText)) errText = errorRun.GetType().Name + "（没有错误描述）";
-                        Append("异常详情：" + errorRun);
-                        status.Text = "任务失败：" + errText + "\n日志文件：" + logPath;
-                        stats.Text = "";
-                        Append("任务失败：" + CoreText(errorRun.Message));
-                        Flush();
-                        return;
-                    }
-
-                    if (cancelledRun)
-                    {
-                        status.Foreground = textSecond;
-                        status.Text = "已取消（用时 " + FormatDuration(elapsed) + "）。";
-                        bar.Value = 0;
-                        stats.Text = "";
-                        if (closeRequested) { try { win.Close(); } catch { } }
-                        return;
-                    }
-
-                    bar.IsIndeterminate = false;
-                    bar.Value = 1;
-        bar.Foreground = okBrush;
-        status.Foreground = textPrimary;
-                    status.Text = "渲染完成 · 用时 " + FormatDuration(elapsed);
-                    QueueDone++;
-                    // 批量模式下：成功后自动关窗，让下一个文件开新窗口。
-                    if (autoCloseOnSuccess) { var t = dq.CreateTimer(); t.Interval = TimeSpan.FromMilliseconds(900); t.IsRepeating = false; t.Tick += (_, _) => { try { t.Stop(); } catch { } try { if (!closed) win.Close(); } catch { } }; t.Start(); }
-                    Append("渲染完成：" + (fileName ?? title));
-                    Flush();
-                });
+                    await Task.Run(() => item.Body(ctx), cts.Token).ConfigureAwait(false);
+                    finalStatus = JobStatus.Completed;
+                    break;
+                }
+                catch (OperationCanceledException)
+                {
+                    finalStatus = JobStatus.Cancelled;
+                    break;
+                }
+                catch (Exception ex) when (attempt < item.MaxRetries && !cts.IsCancellationRequested)
+                {
+                    WriteLog(L.F("第 {0}/{1} 次重试：{2}", "Retry {0}/{1}: {2}", attempt + 1, item.MaxRetries, ex.Message));
+                }
+                catch (Exception ex)
+                {
+                    finalStatus = JobStatus.Failed;
+                    errMsg = ex.Message;
+                    WriteLog("ERROR: " + ex);
+                    break;
+                }
             }
-        });
+        }
+        finally
+        {
+            item.FinishedAt = DateTime.Now;
+            var elapsed = item.FinishedAt.Value - (item.StartedAt ?? DateTime.Now);
+            lock (writeGate)
+            {
+                try { writer?.Dispose(); } catch { }
+                writer = null;
+            }
+            cts.Dispose();
+            item.Cts = null;
+            item.Controller = null;
 
-        var result = await completion.Task;
-        return result.Error is null && !result.Cancelled;
+            lock (_gate) _running.Remove(item);
+
+            item.Completion.TrySetResult(new JobRunResult(finalStatus, errMsg, logPath));
+
+            OnUi(() =>
+            {
+                item.Status = finalStatus;
+                if (finalStatus == JobStatus.Completed)
+                {
+                    item.Progress = 1;
+                    item.StatusText = L.F("完成 · {0}", "Done · {0}", FormatDuration(elapsed));
+                }
+                else if (finalStatus == JobStatus.Cancelled)
+                {
+                    item.StatusText = L.F("已取消 · {0}", "Cancelled · {0}", FormatDuration(elapsed));
+                }
+                else
+                {
+                    item.ErrorMessage = errMsg ?? L.T("未知错误");
+                    item.StatusText = L.F("失败：{0}", "Failed: {0}", ShortLine(item.ErrorMessage));
+                }
+                NotifySummary();
+                Pump();
+
+                bool allDone;
+                lock (_gate) allDone = _running.Count == 0 && Items.All(i => !i.IsActive);
+                if (allDone && finalStatus == JobStatus.Completed)
+                {
+                    var action = SettingsProvider?.Invoke().PostJobAction ?? "none";
+                    if (action != "none")
+                        AllJobsCompleted?.Invoke(action, item.OutputPath);
+                }
+            });
+        }
     }
 
-    private static string FormatDuration(TimeSpan span)
+    private void NotifySummary()
+    {
+        OnPropertyChanged(nameof(ActiveCount));
+        OnPropertyChanged(nameof(RunningCount));
+        OnPropertyChanged(nameof(PendingCount));
+        OnPropertyChanged(nameof(FailedCount));
+        OnPropertyChanged(nameof(CompletedCount));
+        OnPropertyChanged(nameof(OverallProgress));
+        OnPropertyChanged(nameof(SummaryText));
+        SummaryChanged?.Invoke();
+    }
+
+    public static string FormatDuration(TimeSpan span)
     {
         if (span.TotalHours >= 1) return $"{(int)span.TotalHours}:{span.Minutes:00}:{span.Seconds:00}";
         return $"{span.Minutes:00}:{span.Seconds:00}";
     }
 
-    /// <summary>Only the essential sentence is shown in the red headline; the rest lives in the log.</summary>
-    private static string CoreText(string message)
+    private static string ShortLine(string text)
     {
-        var text = message.Replace("HandBrake 编码失败：", "").Replace("HandBrake 没有生成输出文件。", "没有生成输出文件。");
         var line = text.Split('\n').FirstOrDefault(l => !string.IsNullOrWhiteSpace(l))?.Trim() ?? text;
-        if (line.Length > 160) line = line[..160] + "…";
-        return line;
+        return line.Length <= 120 ? line : line[..120] + "…";
+    }
+}
+
+/// <summary>Facade over <see cref="TaskQueue"/> preserving compatibility with diagnostic hooks (--jobtest/--hbtest/--enc).</summary>
+public static class Job
+{
+    public static async Task<JobRunResult> RunDetailedAsync(
+        string title,
+        Func<JobContext, Task> body,
+        string? fileName = null,
+        string? outputPath = null,
+        string engineTag = "FFmpeg",
+        string commandPreview = "",
+        int maxRetries = 0,
+        bool openWindow = true)
+    {
+        var item = TaskQueue.Current.Enqueue(title, body, fileName, outputPath, engineTag, commandPreview, maxRetries, openWindow);
+        return await item.Completion.Task.ConfigureAwait(false);
     }
 
-    private static readonly System.Text.RegularExpressions.Regex ZeroErrors =
-        new(@"\b(0\s+(decoder\s+|encoder\s+)?errors?|errors?\s*[:=]\s*0)\b",
-            System.Text.RegularExpressions.RegexOptions.Compiled);
-
-    private static SolidColorBrush ClassifyForDisplay(string line, SolidColorBrush normal, SolidColorBrush err, SolidColorBrush warn)
+    public static async Task<bool> RunAsync(
+        string title,
+        Func<JobContext, Task> body,
+        string? fileName = null,
+        bool autoCloseOnSuccess = false)
     {
-        var lower = line.ToLowerInvariant();
-        // "0 decoder errors" / "errors: 0" 是成功汇报，不要刷成红色。
-        if (ZeroErrors.IsMatch(lower)) return normal;
-        if (lower.Contains("error") || lower.Contains("failed") || lower.Contains("失败") || lower.Contains("无法"))
-            return err;
-        if (lower.Contains("warning") || lower.Contains("deprecat") || lower.Contains("警告") || lower.Contains("忽略"))
-            return warn;
-        return normal;
+        var res = await RunDetailedAsync(title, body, fileName, openWindow: true).ConfigureAwait(false);
+        return res.Succeeded;
     }
 }

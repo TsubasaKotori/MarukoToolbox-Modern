@@ -1,82 +1,104 @@
 using System;
-using System.Diagnostics;
 using MarukoToolbox.Core;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 
 namespace MarukoToolbox.Pages;
 
+/// <summary>Structured bilingual Help, live System & Hardware Diagnostics, and original MarukoToolbox credits.</summary>
 public sealed class HelpPage : UserControl
 {
-    public const string HelpText = """
-        小丸工具箱 Modern（MarukoToolboxModern）
-        ==========================
-
-        本版本是独立的 WinUI 3 社区重制版；感谢原版小丸工具箱的作者与贡献者。
-        软件视频编码由进程内的 HandBrake（hb.dll）完成，NVENC、回退与其他媒体功能使用 ffmpeg / ffprobe。
-
-        ●视频压制
-        1. 在“视频”页选择视频，可再选择字幕文件（.ass/.srt/.ssa）。
-        2. 选择编码器与码率控制：质量 RF、目标码率或 2Pass；勾选“保持原分辨率”则不改分辨率。
-        3. 音频模式：复制音频流（无损，要求源音频为 AAC 等容器支持的格式）、压制音频（重新编码为 AAC）、无音频流。
-        4. 起始帧 / 编码帧数：起始帧是开始编码的第一帧；编码帧数为 0 表示编码全部帧。
-        5. 点击“压制”。批量压制支持拖放文件、自动匹配字幕与输出目录设置。
-
-        ●音频压制
-        输入任意视频或音频，可转换为 AAC / MP3 / FLAC / ALAC / WAV。列表支持合并（无损拼接）与批量压制。
-
-        ●常用
-        一图流：图片 + 音频生成视频，建议图片为 16:9 或 4:3。
-        其他：截取（起始时刻/结束时刻）与旋转（Transpose）。
-
-        ●封装
-        合并为 MP4：视频流 + 音频流（可替换音频），可选 FPS 与 PAR。
-        合并为 MKV：支持加入字幕轨。
-        封装转换：批量把 mp4/flv/mkv/ts 等容器无损转换（可将源音频转为 AAC）。
-
-        ●抽取
-        从视频中抽取音频流或视频流，默认输出到原视频目录；MKV 可按轨道号抽取任意流。
-
-        ●AVS
-        勾选滤镜后生成 AviSynth 脚本，可保存 .avs 或用外置播放器预览。压制 .avs 需要系统安装 AviSynth。
-
-        ●MediaInfo
-        把文件拖到页面即可查看容器、码率、分辨率、帧率、音频与字幕信息。
-
-        ---------------------------
-        新版本说明
-        - 不再依赖 x264.exe / mp4box.exe / neroAacEnc；软件视频编码使用内置 libhb，其余功能使用 ffmpeg。
-        - 视频页的软件编码与硬件编码会按实现自动选择引擎；NVENC 与回退需要 ffmpeg。
-        - 界面使用 WinUI 3，高 DPI 下按系统缩放清晰渲染。
-
-        原版帮助中的 x264 压制参数：
-        x264 --crf 24 --preset 8 -r 6 -b 6 -I infinite -i 1 --scenecut 60 -f 1:1 --qcomp 0.5 --psy-rd 0.3:0 --aq-mode 2 --aq-strength 0.8 --vf resize:768,432,,,,lanczos
-
-        反馈与帮助请参考原版小丸工具箱文档。
-        """;
+    private readonly TextBlock _diagText = new()
+    {
+        FontFamily = S.MonoFont,
+        FontSize = 12,
+        TextWrapping = TextWrapping.Wrap,
+        IsTextSelectionEnabled = true,
+    };
 
     public HelpPage()
     {
-        var text = Ui.MultiText(520);
-        text.Text = HelpText;
-        text.IsReadOnly = true;
-        text.TextWrapping = TextWrapping.Wrap;
-        text.FontFamily = new Microsoft.UI.Xaml.Media.FontFamily("Microsoft YaHei UI");
-        text.FontSize = 12;
+        var guideText = L.IsEnglish
+            ? "• Video: Full FFmpeg primary core (x264/x265/SVT-AV1/VP9 + NVENC/QSV/AMF auto-probed) with optional HandBrake engine (HandBrakeCLI or lazy libhb). Supports presets, target file size, multi-track audio/subtitle, HDR→SDR, auto-crop, and unified queue batching.\n" +
+              "• Audio: AAC / Opus / MP3 / FLAC / ALAC / WAV with automatic output extension, EBU R128 loudness normalization, and smart merge.\n" +
+              "• Utilities: Image+Audio (OnePic), Visual Trim with preview frames (lossless or frame-accurate), 0-second Lossless Metadata Rotate, palette-optimized GIF/WebP export, and Quick Shrink to MB.\n" +
+              "• Mux: Unified multi-track MP4/MKV/MOV/WebM muxer (language, title, delay, default track, optional MKVToolNix) + batch container remux.\n" +
+              "• Extract: Drop any media file to inspect every video, audio, subtitle, attachment, and chapter track and extract losslessly.\n" +
+              "• Filters: Zero-dependency FFmpeg Filtergraph workshop with live Before/After frame preview, plus VapourSynth (.vpy) and AviSynth+ (.avs) script generators.\n" +
+              "• MediaInfo: Spec badges, full stream details, optional MediaInfo.dll native report, plain/Markdown export, and one-click send to Video/Extract/Trim."
+            : "• 视频：默认采用全功能 FFmpeg 进程隔离核心（x264 / x265 / SVT-AV1 / VP9 及真机探活的 NVENC / QSV / AMF 硬件编码），同时保留可选 HandBrake 引擎（HandBrakeCLI 或按需懒加载 libhb）。支持方案预设、目标体积自动算码率、多音轨/字幕选择、HDR→SDR 色调映射、黑边自动检测与统一队列批处理。\n" +
+              "• 音频：支持 AAC / Opus / MP3 / FLAC / ALAC / WAV，自动匹配扩展名，内置 EBU R128 响度标准化与智能合并（同编码无损拼接、混格式自动转码拼接）。\n" +
+              "• 常用：经典一图流（支持时长上限与等比适配）、可视化滑块快剪（起止帧预览 + 无损/重编码双模式）、0 秒无损元数据旋转、高画质 GIF/WebP 动图与一键压体积。\n" +
+              "• 封装：统一多轨混流工作台（支持多音轨、多字幕、语言/标题/偏移/默认轨及可选 MKVToolNix）+ 批量无损换封装。\n" +
+              "• 抽取：拖入即自动列出所有视频/音频/字幕/字体附件/章节轨道，勾选一键无损直出。\n" +
+              "• 滤镜/脚本：默认零依赖 FFmpeg 可视化滤镜工坊（内置原图/滤镜后单帧对比预览、一键发送到视频页），并兼容 VapourSynth (.vpy) 与现代 AviSynth+ (.avs)。\n" +
+              "• MediaInfo：顶部规格徽章、完整流详情、可选原生 MediaInfo.dll 报告、纯文本/Markdown 复制与跨页一键发送。";
 
-        var date = Ui.Btn("发布日期", 96);
-        date.Click += (_, _) => _ = Ui.ShowDialog("发布日期", "2016-10-23（原版）；WinUI 3 重制版：当前版本");
-        var update = Ui.Btn("检查更新", 96);
-        update.Click += (_, _) => _ = Ui.ShowDialog("检查更新", "当前为本地构建版本，无自动更新。");
-        var home = Ui.Btn("软件主页", 96);
-        home.Click += (_, _) =>
+        var guideTb = new TextBlock
         {
-            try { Process.Start(new ProcessStartInfo("https://maruko.appinn.me/") { UseShellExecute = true }); }
-            catch (Exception ex) { Ui.ShowError(ex.Message); }
+            Text = guideText,
+            FontFamily = S.UiFont,
+            FontSize = 13,
+            TextWrapping = TextWrapping.Wrap,
+            LineHeight = 22,
+            IsTextSelectionEnabled = true,
         };
-        var about = Ui.Btn("关于", 96);
-        about.Click += (_, _) => _ = Ui.ShowDialog("关于", "小丸工具箱 Modern（MarukoToolboxModern）\nWinUI 3 重制版，视频压制使用 HandBrake 的 libhb 引擎，其余功能使用 ffmpeg。");
 
-        Content = Ui.Page(text, Ui.HStack(10, date, update, home, about));
+        var rescanBtn = Ui.Btn("重新检测硬件", 116);
+        rescanBtn.Click += async (_, _) =>
+        {
+            rescanBtn.IsEnabled = false;
+            await Encoders.ScanAsync(force: true);
+            RefreshDiagnostics();
+            rescanBtn.IsEnabled = true;
+        };
+
+        var creditsText = L.IsEnglish
+            ? "MarukoToolbox Modern is an independent WinUI 3 community remake inspired by the classic 小丸工具箱.\n" +
+              "Special thanks to original author Maruko (小丸) and original developers LuneSeeker (月儿) & free077go (小⑦).\n" +
+              "Licensed under GPLv2 (includes optional HandBrake 1.11.2 libhb; see LICENSE and CREDITS.md for full attributions)."
+            : "小丸工具箱 Modern 是独立的 WinUI 3 社区重制版，保留经典小丸工具箱的多标签轻量工作流模式。\n" +
+              "衷心感谢小丸工具箱原版作者 Maruko（小丸）与原版团队 LuneSeeker（月儿）、free077go（小⑦）以及 FFmpeg / HandBrake / MKVToolNix / MediaInfo 开源社区。\n" +
+              "仓库随附可选 HandBrake 1.11.2 libhb 组件，整体按 GPLv2 分发；完整致谢与第三方许可见根目录 CREDITS.md 与 LICENSE。";
+
+        var creditsTb = new TextBlock
+        {
+            Text = creditsText,
+            FontFamily = S.UiFont,
+            FontSize = 13,
+            TextWrapping = TextWrapping.Wrap,
+            LineHeight = 21,
+            IsTextSelectionEnabled = true,
+        };
+
+        var homeBtn = Ui.Btn("原版官网", 100);
+        homeBtn.Click += (_, _) => { try { Runner.OpenWithShell("https://maruko.appinn.me/"); } catch { } };
+        var openDataBtn = Ui.Btn("打开数据目录", 116);
+        openDataBtn.Click += (_, _) => { try { Runner.OpenWithShell(AppPaths.DataDir); } catch { } };
+
+        Content = Ui.Page(
+            Ui.Group("快速上手", guideTb),
+            Ui.Group("本机组件与硬件能力", Ui.VStack(8, _diagText, rescanBtn)),
+            Ui.Group("致谢与开源许可", Ui.VStack(8, creditsTb, Ui.HStack(8, homeBtn, openDataBtn))));
+
+        RefreshDiagnostics();
+        Encoders.CapabilitiesUpdated += OnCapsUpdated;
+        Unloaded += (_, _) => Encoders.CapabilitiesUpdated -= OnCapsUpdated;
+    }
+
+    private void OnCapsUpdated(object? sender, EventArgs e) => DispatcherQueue.TryEnqueue(RefreshDiagnostics);
+
+    private void RefreshDiagnostics()
+    {
+        string Flag(bool ok, string path) => ok ? $"OK  ({path})" : L.T("未安装");
+        _diagText.Text =
+            $"FFmpeg       : {(Tools.HasFfmpeg ? (string.IsNullOrEmpty(Encoders.FfmpegVersion) ? Tools.Ffmpeg : Encoders.FfmpegVersion) : L.T("未安装"))}\n" +
+            $"FFprobe      : {Flag(Tools.HasFfprobe, Tools.Ffprobe)}\n" +
+            $"Player       : {Flag(!string.IsNullOrEmpty(Tools.Player), Tools.Player)}\n" +
+            $"MKVToolNix   : {Flag(Tools.HasMkvMerge, Tools.MkvMerge)}\n" +
+            $"HandBrakeCLI : {Flag(Tools.HasHandBrakeCli, Tools.HandBrakeCli)}\n" +
+            $"HandBrake DLL: {(HbCore.Available ? (HbCore.IsLoaded ? "Loaded (lazy)" : "Available (not loaded — 0 MB RAM)") : "Absent")}\n" +
+            $"MediaInfo.dll: {Flag(Tools.HasMediaInfoDll, Tools.MediaInfoDll)}\n" +
+            $"GPU Encoders : {Encoders.HardwareSummary()}";
     }
 }

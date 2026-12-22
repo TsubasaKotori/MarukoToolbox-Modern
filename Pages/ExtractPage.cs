@@ -1,123 +1,201 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
+using System.Linq;
+using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
 using MarukoToolbox.Core;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 
 namespace MarukoToolbox.Pages;
 
+/// <summary>
+/// Modern visual Track Extractor: drops obsolete FLV / blind track 0..4 buttons and UI-blocking GetResult().
+/// Asynchronously probes all video, audio, subtitle, attachment, and chapter streams; users simply check & extract losslessly.
+/// </summary>
 public sealed class ExtractPage : UserControl
 {
-    private readonly PathRow _any = new("视频");
-    private readonly PathRow _flv = new("视频");
-    private readonly PathRow _mkv = new("视频");
-    private readonly TextBlock _info = Ui.Hint("抽取的视频或音频在原视频目录下。");
+    private readonly PathRow _fileRow = new("选择视频", 96);
+    private readonly TextBlock _summary = Ui.Hint("拖入任意视频/音频文件，自动列出所有视频、音频、字幕与附件轨道");
+    private readonly ListView _streamList = Ui.List(300);
+    private readonly Button _extractBtn = Ui.PrimaryBtn("抽取选中轨道", 136);
+    private readonly Button _chaptersBtn = Ui.Btn("导出章节文件", 120);
+    private readonly TextBlock _info = Ui.Hint("");
+
+    private readonly List<(StreamInfo Stream, CheckBox Box)> _rows = new();
+    private MediaInfo? _mi;
+    private CancellationTokenSource? _probeCts;
 
     public ExtractPage()
     {
-        _any.Button.Click += async (_, _) =>
+        var st = AppState.Current;
+        _fileRow.Text = st.ExtractInput;
+        _fileRow.Box.PlaceholderText = L.T("选择或拖入媒体文件");
+
+        _fileRow.Button.Click += async (_, _) =>
         {
-            var p = await Pick.FileAsync(Pick.MediaFilters);
-            if (p != null) _any.Text = p;
+            var p = await Pick.FileAsync(Pick.MediaFilters.Concat(Pick.AudioFilters));
+            if (p != null) await LoadAsync(p);
         };
-        _flv.Button.Click += async (_, _) =>
+        Ui.AttachFileDrop(this, files =>
         {
-            var p = await Pick.FileAsync(new[] { ".flv", ".mp4", ".mkv", ".ts" });
-            if (p != null) _flv.Text = p;
-        };
-        _mkv.Button.Click += async (_, _) =>
-        {
-            var p = await Pick.FileAsync(new[] { ".mkv", ".mp4", ".ts", ".mka" });
-            if (p != null) _mkv.Text = p;
-        };
+            if (files.Count > 0) _ = LoadAsync(files[0]);
+        });
 
-        var anyButtons = Ui.VStack(4,
-            Ui.HStack(6,
-                Btn("抽取音频1", () => ExtractAudio(_any.Text, 0)),
-                Btn("抽取音频2", () => ExtractAudio(_any.Text, 1)),
-                Btn("抽取音频3", () => ExtractAudio(_any.Text, 2)),
-                Btn("抽取视频", () => ExtractVideo(_any.Text, 0))),
-            _info);
+        var selAll = Ui.Btn("全选", 72);
+        var selAud = Ui.Btn("仅音频", 84);
+        var selSub = Ui.Btn("仅字幕", 84);
+        var selNone = Ui.Btn("清空选择", 88);
+        selAll.Click += (_, _) => SetChecks(_ => true);
+        selAud.Click += (_, _) => SetChecks(s => s.Type == "audio");
+        selSub.Click += (_, _) => SetChecks(s => s.Type == "subtitle");
+        selNone.Click += (_, _) => SetChecks(_ => false);
 
-        var flvButtons = Ui.HStack(6,
-            Btn("抽取音频", () => ExtractAudio(_flv.Text, 0)),
-            Btn("抽取视频", () => ExtractVideo(_flv.Text, 0)));
+        _extractBtn.Click += OnExtract;
+        _extractBtn.IsEnabled = false;
+        _chaptersBtn.Click += OnExportChapters;
+        _chaptersBtn.Visibility = Visibility.Collapsed;
 
-        var thirdParty = Ui.Btn("使用第三方工具抽取", 190);
-        thirdParty.Click += (_, _) => { _ = Ui.ShowDialog("提示",
-            "第三方 MKV 抽取需要 mkvextract（MKVToolNix）。新版工具箱直接使用 ffmpeg 完成抽取，请用右侧轨道按钮。"); };
+        _streamList.SelectionMode = ListViewSelectionMode.None;
 
-        var mkvButtons = Ui.VStack(4,
-            Ui.HStack(6, thirdParty),
-            Ui.HStack(6,
-                Btn("抽取轨道1", () => ExtractTrack(_mkv.Text, 1)),
-                Btn("抽取轨道2", () => ExtractTrack(_mkv.Text, 2)),
-                Btn("抽取轨道3", () => ExtractTrack(_mkv.Text, 3)),
-                Btn("抽取轨道4", () => ExtractTrack(_mkv.Text, 4)),
-                Btn("抽取轨道0", () => ExtractTrack(_mkv.Text, 0))));
+        var toolbar = Ui.Row(6,
+            (Ui.Auto(), Ui.HStack(6, selAll, selAud, selSub, selNone)),
+            (Ui.Star(), Ui.Label("")),
+            (Ui.Auto(), _chaptersBtn),
+            (Ui.Auto(), _extractBtn));
 
         Content = Ui.Page(
-            Ui.Group("所有格式", new StackPanel { Spacing = 4, Children = { _any, anyButtons } }),
-            Ui.Group("FLV", new StackPanel { Spacing = 4, Children = { _flv, flvButtons } }),
-            Ui.Group("MKV", new StackPanel { Spacing = 4, Children = { _mkv, mkvButtons } }));
+            Ui.Group("文件", Ui.VStack(6, _fileRow, _summary)),
+            Ui.Group("轨道抽取", Ui.VStack(8, _streamList, toolbar, _info),
+                "自动识别每条轨道的编码与语言并匹配正确扩展名（.aac/.flac/.opus/.ass/.srt/.sup/字体附件），无损直出到源目录。"));
+
+        AppState.Current.ExtractInputRequested += OnExternalInput;
+        Unloaded += (_, _) =>
+        {
+            AppState.Current.ExtractInputRequested -= OnExternalInput;
+            _probeCts?.Cancel();
+            _probeCts?.Dispose();
+        };
+
+        if (st.ExtractMediaInfo != null) RenderStreams(st.ExtractMediaInfo);
+        else if (!string.IsNullOrWhiteSpace(st.ExtractInput) && File.Exists(st.ExtractInput))
+            _ = LoadAsync(st.ExtractInput);
     }
 
-    private static Button Btn(string text, Action onClick)
+    private void OnExternalInput(string path) => DispatcherQueue.TryEnqueue(() => _ = LoadAsync(path));
+
+    private async Task LoadAsync(string path)
     {
-        var b = Ui.Btn(text, 110);
-        b.Click += (_, _) => onClick();
-        return b;
+        _probeCts?.Cancel();
+        _probeCts?.Dispose();
+        _probeCts = new CancellationTokenSource();
+        var ct = _probeCts.Token;
+
+        _fileRow.Text = path;
+        AppState.Current.ExtractInput = path;
+        _summary.Text = L.T("正在读取媒体信息…");
+        _streamList.Items.Clear();
+        _rows.Clear();
+        _extractBtn.IsEnabled = false;
+        _chaptersBtn.Visibility = Visibility.Collapsed;
+
+        var mi = await Ff.ProbeAsync(path, ct);
+        if (ct.IsCancellationRequested) return;
+
+        _mi = mi;
+        AppState.Current.ExtractMediaInfo = mi;
+        if (mi == null)
+        {
+            _summary.Text = L.T("无法读取媒体信息（不是媒体文件，或 ffprobe 不可用）。");
+            return;
+        }
+        RenderStreams(mi);
     }
 
-    private static string AudioExt(string codec) => codec switch
+    private void RenderStreams(MediaInfo mi)
     {
-        "aac" => ".aac",
-        "mp3" => ".mp3",
-        "flac" => ".flac",
-        "alac" => ".m4a",
-        "ac3" => ".ac3",
-        "dts" => ".dts",
-        "opus" => ".opus",
-        "vorbis" => ".ogg",
-        _ => ".aac",
-    };
+        _mi = mi;
+        _summary.Text = mi.CompactSummary;
+        _streamList.Items.Clear();
+        _rows.Clear();
 
-    private void ExtractAudio(string file, int index)
-    {
-        if (Ui.WarnIfInvalid(file, "视频")) return;
-        var dir = Path.GetDirectoryName(file) ?? "";
-        var name = Path.GetFileNameWithoutExtension(file);
-        var ext = ".aac";
-        var mi = Ff.ProbeAsync(file).GetAwaiter().GetResult();
-        if (mi != null && mi.Audios.Count > index) ext = AudioExt(mi.Audios[index].Codec);
-        var output = Cmd.UniquePath(Path.Combine(dir, $"{name}_audio_index{index}{ext}"));
-        Run(Cmd.Extract(file, 'a', index, output), output);
+        foreach (var s in mi.Streams)
+        {
+            var typeTag = s.IsAttachedPic ? "COVER" : s.Type.ToUpperInvariant();
+            var chk = Ui.Chk(s.ShortLabel, s.Type is "audio" or "subtitle");
+            var row = Ui.HStack(8, Ui.Badge(typeTag, accent: s.Type == "video"), chk);
+            _rows.Add((s, chk));
+            _streamList.Items.Add(row);
+        }
+
+        _extractBtn.IsEnabled = _rows.Count > 0;
+        _chaptersBtn.Visibility = mi.Chapters.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        _info.Text = L.F("检测到 {0} 条轨道{1}", "Found {0} streams{1}",
+            mi.Streams.Count, mi.Chapters.Count > 0 ? L.F("、{0} 个章节", ", {0} chapters", mi.Chapters.Count) : "");
     }
 
-    private void ExtractVideo(string file, int index)
+    private void SetChecks(Func<StreamInfo, bool> pred)
     {
-        if (Ui.WarnIfInvalid(file, "视频")) return;
-        var dir = Path.GetDirectoryName(file) ?? "";
-        var name = Path.GetFileNameWithoutExtension(file);
-        var ext = Path.GetExtension(file);
-        if (string.IsNullOrEmpty(ext)) ext = ".mp4";
-        var output = Cmd.UniquePath(Path.Combine(dir, $"{name}_video_index{index}{ext}"));
-        Run(Cmd.Extract(file, 'v', index, output), output);
+        foreach (var (s, box) in _rows) box.IsChecked = pred(s);
     }
 
-    private void ExtractTrack(string file, int index)
+    private void OnExtract(object sender, RoutedEventArgs e)
     {
-        if (Ui.WarnIfInvalid(file, "视频")) return;
-        var dir = Path.GetDirectoryName(file) ?? "";
-        var name = Path.GetFileNameWithoutExtension(file);
-        var output = Cmd.UniquePath(Path.Combine(dir, $"{name}_抽取流Index{index}.mkv"));
-        Run(Cmd.Extract(file, 't', index, output), output);
+        if (_mi == null || !File.Exists(_mi.Path)) { Ui.ShowError("请先选择视频"); return; }
+        var selected = _rows.Where(r => r.Box.IsChecked == true).Select(r => r.Stream).ToList();
+        if (selected.Count == 0) { Ui.ShowError("请至少勾选一条要抽取的轨道"); return; }
+
+        var src = _mi.Path;
+        var dir = Path.GetDirectoryName(src) ?? "";
+        var baseName = Path.GetFileNameWithoutExtension(src);
+
+        for (int i = 0; i < selected.Count; i++)
+        {
+            var st = selected[i];
+            var ext = Cmd.ExtractExtensionFor(st);
+            string outName = st.Type == "attachment" && !string.IsNullOrWhiteSpace(st.AttachmentFileName)
+                ? st.AttachmentFileName!
+                : $"{baseName}_{st.Type}_track{st.Index}{ext}";
+            var output = Cmd.UniquePath(Path.Combine(dir, outName));
+            var args = Cmd.ExtractStream(src, st, output);
+
+            TaskQueue.Current.Enqueue(
+                $"{L.T("抽取")} #{st.Index} ({st.Codec}) · {Path.GetFileName(src)}",
+                async ctx =>
+                {
+                    ctx.ExpectedSeconds = _mi.Duration;
+                    await ctx.RunFfmpegAsync(args).ConfigureAwait(false);
+                },
+                outputPath: output,
+                engineTag: "FFmpeg",
+                commandPreview: Runner.FormatCommandLine(Tools.HasFfmpeg ? Tools.Ffmpeg : "ffmpeg", args),
+                openWindow: i == 0);
+        }
+
+        _info.Text = L.F("已提交 {0} 条轨道抽取任务", "Queued {0} track extraction jobs", selected.Count);
     }
 
-    private async void Run(System.Collections.Generic.List<string> args, string output)
+    private void OnExportChapters(object sender, RoutedEventArgs e)
     {
-        _info.Text = "正在抽取…";
-        var ok = await Job.RunAsync("抽取", async ctx => await ctx.RunAsync(args));
-        _info.Text = ok ? "抽取完成：" + output : "抽取失败";
+        if (_mi == null || _mi.Chapters.Count == 0) return;
+        var dir = Path.GetDirectoryName(_mi.Path) ?? "";
+        var outPath = Cmd.UniquePath(Path.Combine(dir, Path.GetFileNameWithoutExtension(_mi.Path) + "_chapters.txt"));
+        var sb = new StringBuilder();
+        for (int i = 0; i < _mi.Chapters.Count; i++)
+        {
+            var ch = _mi.Chapters[i];
+            var ts = TimeSpan.FromSeconds(Math.Max(0, ch.StartSeconds));
+            var idx = (i + 1).ToString("00");
+            sb.AppendLine($"CHAPTER{idx}={(int)ts.TotalHours:00}:{ts.Minutes:00}:{ts.Seconds:00}.{ts.Milliseconds:000}");
+            sb.AppendLine($"CHAPTER{idx}NAME={ch.Title}");
+        }
+        try
+        {
+            File.WriteAllText(outPath, sb.ToString(), new UTF8Encoding(false));
+            _info.Text = L.F("已导出章节文件：{0}", "Chapters exported: {0}", outPath);
+        }
+        catch (Exception ex) { Ui.ShowError(ex.Message); }
     }
 }
