@@ -83,9 +83,11 @@ public sealed class VideoPage : UserControl
     private ToggleButton? _batchModeBtn;
     private UIElement? _singleFilePanel;
     private UIElement? _batchFilePanel;
+    private Button? _singleClearBtn;
     private Button? _encodeBtn;
 
     private HbTitle? _title;
+    private int _scanVersion;
 
     public VideoPage()
     {
@@ -294,6 +296,16 @@ public sealed class VideoPage : UserControl
             Child = modeGrid,
         };
 
+        _singleClearBtn = Ui.Btn("清空", double.NaN);
+        _singleClearBtn.MinWidth = 0;
+        _singleClearBtn.Height = 32;
+        _singleClearBtn.MinHeight = 32;
+        _singleClearBtn.Padding = new Thickness(12, 0, 12, 0);
+        _singleClearBtn.CornerRadius = new CornerRadius(6);
+        _singleClearBtn.VerticalAlignment = VerticalAlignment.Center;
+        ToolTipService.SetToolTip(_singleClearBtn, Core.L.T("清空已填入的视频、输出与字幕路径", "Clear the video, output, and subtitle paths"));
+        _singleClearBtn.Click += (_, _) => ClearSingleFiles();
+
         var fileRows = new StackPanel { Spacing = 5 };
         fileRows.Children.Add(Ui.Row(8, (Ui.Px(Lbl), Ui.Label("视频")), (Ui.Star(), _in)));
         fileRows.Children.Add(Ui.Row(8, (Ui.Px(Lbl), Ui.Label("输出")), (Ui.Star(), _out)));
@@ -484,7 +496,7 @@ public sealed class VideoPage : UserControl
         fileHost.Children.Add(_singleFilePanel);
         fileHost.Children.Add(_batchFilePanel);
 
-        var fileGroup = Ui.Group("文件", fileHost, "选择要压制的视频；可切换「单文件」或「批量处理」模式。", modeSwitch);
+        var fileGroup = Ui.Group("文件", fileHost, "选择要压制的视频；可切换「单文件」或「批量处理」模式。", Ui.HStack(8, _singleClearBtn, modeSwitch));
         var videoGroup = Ui.Group("视频编码", videoRows,
             "速度：越慢压缩率越高、体积越小；NVENC 显卡可走硬件编码，快很多。\n" +
             "码率控制三选一：\n" +
@@ -516,6 +528,7 @@ public sealed class VideoPage : UserControl
         if (_batchModeBtn != null) _batchModeBtn.IsChecked = batch;
         if (_singleFilePanel != null) _singleFilePanel.Visibility = batch ? Visibility.Collapsed : Visibility.Visible;
         if (_batchFilePanel != null) _batchFilePanel.Visibility = batch ? Visibility.Visible : Visibility.Collapsed;
+        if (_singleClearBtn != null) _singleClearBtn.Visibility = batch ? Visibility.Collapsed : Visibility.Visible;
         UpdateBatchUi();
         if (save)
         {
@@ -957,12 +970,27 @@ public sealed class VideoPage : UserControl
         g.Children.Add(_height);
         return g;
     }
+    private void ClearSingleFiles()
+    {
+        _scanVersion++;
+        _in.Text = "";
+        _out.Text = "";
+        _sub.Text = "";
+        _title = null;
+        _srcRatio = 0;
+        _info.Text = "";
+        if (_lockRatio.IsChecked == true) _lockedRatio = EffectiveRatio();
+        UpdateLockLabel();
+    }
+
     private async Task LoadInfoAsync(string path)
     {
+        var version = ++_scanVersion;
         _info.Text = "读取媒体信息…";
         try
         {
             var titles = await HbCore.ScanAsync(path, null, System.Threading.CancellationToken.None);
+            if (version != _scanVersion) return;
 
             _title = titles.OrderByDescending(t => t.Seconds).FirstOrDefault();
             if (_title is null) { _info.Text = "无法读取媒体信息（libhb 没有返回标题）"; return; }
@@ -981,6 +1009,7 @@ public sealed class VideoPage : UserControl
         }
         catch (Exception ex)
         {
+            if (version != _scanVersion) return;
             _info.Text = "读取媒体信息失败：" + ex.Message;
         }
     }
