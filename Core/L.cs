@@ -151,6 +151,7 @@ public static class L
         ["目标体积（MB）"] = "Target size (MB)",
         ["目标体积"] = "Target size",
         ["音频处理"] = "Audio",
+        ["音频模式"] = "Audio mode",
         ["音轨"] = "Audio track",
         ["保留全部音轨"] = "All audio tracks",
         ["复制音频流"] = "Copy audio",

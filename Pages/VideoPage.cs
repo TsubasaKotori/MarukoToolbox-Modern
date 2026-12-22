@@ -47,7 +47,6 @@ public sealed class VideoPage : UserControl
         TextTrimming = TextTrimming.CharacterEllipsis,
         VerticalAlignment = VerticalAlignment.Center,
     };
-    private readonly TextBlock _presetSpecText = Ui.SpecText("");
     private readonly TextBlock _presetDescText = Ui.Hint("");
     private readonly Button _delPresetBtn = Ui.Btn("删除预设", double.NaN);
     private readonly Flyout _presetFlyout = new()
@@ -83,9 +82,9 @@ public sealed class VideoPage : UserControl
 
     private readonly ComboBox _rateMode = Ui.Combo("CRF / 质量", "平均码率（kbps）", "2Pass 双遍", "目标体积（MB）");
     private readonly TextBlock _rateLabel = Ui.Label("CRF");
-    private readonly NumBox _quality = Ui.Num(23, 0, 63, 0.5, 116);
-    private readonly NumBox _bitrate = Ui.Num(2500, 100, 200_000, 100, 116);
-    private readonly NumBox _targetMb = Ui.Num(25, 1, 100_000, 1, 116);
+    private readonly NumBox _quality = Ui.Num(23, 0, 63, 0.5, 140);
+    private readonly NumBox _bitrate = Ui.Num(2500, 100, 200_000, 100, 140);
+    private readonly NumBox _targetMb = Ui.Num(25, 1, 100_000, 1, 140);
     private readonly TextBlock _targetHint = Ui.Hint("");
     private readonly Grid _rateValueHost = new();
 
@@ -294,7 +293,7 @@ public sealed class VideoPage : UserControl
         _rateValueHost.Children.Add(_quality);
         _rateValueHost.Children.Add(_bitrate);
         _rateValueHost.Children.Add(_targetMb);
-        _rateValueHost.Width = 120;
+        _rateValueHost.Width = 140;
         _rateValueHost.HorizontalAlignment = HorizontalAlignment.Left;
 
         _suppressEvents = false;
@@ -416,19 +415,13 @@ public sealed class VideoPage : UserControl
             (Ui.Auto(), savePresetBtn),
             (Ui.Auto(), _delPresetBtn));
 
-        var presetMetaRow = new Grid { ColumnSpacing = 12, Margin = new Thickness(lbl + 8, 6, 0, 0) };
-        presetMetaRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        presetMetaRow.ColumnDefinitions.Add(new ColumnDefinition { Width = Ui.Star() });
-        Grid.SetColumn(_presetSpecText, 0);
-        Grid.SetColumn(_presetDescText, 1);
-        presetMetaRow.Children.Add(_presetSpecText);
-        presetMetaRow.Children.Add(_presetDescText);
+        _presetDescText.Margin = new Thickness(lbl + 8, 6, 0, 0);
 
         var presetCard = new Border
         {
             Style = S.AppStyle("CardBorderStyle"),
             Padding = new Thickness(16, 12, 16, 12),
-            Child = Ui.VStack(0, presetTopRow, presetMetaRow),
+            Child = Ui.VStack(0, presetTopRow, _presetDescText),
         };
 
         // ---- File card (Single / Batch segmented switch + Clear button, from PR #3) ----
@@ -638,7 +631,7 @@ public sealed class VideoPage : UserControl
         // ---- Audio card ----
         var audioRows = new StackPanel { Spacing = 8 };
         audioRows.Children.Add(Ui.Row(8,
-            (Ui.Px(lbl), Ui.Label("音频处理")), (Ui.Px(ctl), _audioMode),
+            (Ui.Px(lbl), Ui.Label("音频模式")), (Ui.Px(ctl), _audioMode),
             (Ui.Px(colGap), new Border()),
             (Ui.Px(subLbl), Ui.Label("音频码率")), (Ui.Px(88), _audioBitrate),
             (Ui.Auto(), Ui.Label("kbps")),
@@ -1093,17 +1086,17 @@ public sealed class VideoPage : UserControl
             _presetGlyph.Glyph = string.IsNullOrWhiteSpace(p.IconGlyph) ? "\uE734" : p.IconGlyph;
             _presetTitleText.Text = p.DisplayName;
             _delPresetBtn.Visibility = p.BuiltIn ? Visibility.Collapsed : Visibility.Visible;
-            _presetSpecText.Text = p.SpecSummary();
-            _presetDescText.Text = string.IsNullOrWhiteSpace(p.DisplayDescription) ? "" : p.DisplayDescription;
+            var desc = p.DisplayDescription;
+            _presetDescText.Text = desc;
+            _presetDescText.Visibility = string.IsNullOrWhiteSpace(desc) ? Visibility.Collapsed : Visibility.Visible;
         }
         else
         {
             _presetGlyph.Glyph = "\uE70F"; // Edit
             _presetTitleText.Text = L.T("自定义");
             _delPresetBtn.Visibility = Visibility.Collapsed;
-            var live = SnapshotToPreviewPreset(CapturePresetSnapshot());
-            _presetSpecText.Text = live.SpecSummary();
-            _presetDescText.Text = L.T("当前为手动参数");
+            _presetDescText.Text = "";
+            _presetDescText.Visibility = Visibility.Collapsed;
         }
     }
 
