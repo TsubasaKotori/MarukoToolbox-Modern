@@ -1,0 +1,58 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <AssemblyTitle>小丸工具箱 Modern</AssemblyTitle>
+    <Product>小丸工具箱 Modern (MarukoToolboxModern)</Product>
+    <Description>小丸工具箱 Modern - WinUI 3 视频压制工具箱</Description>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows10.0.19041.0</TargetFramework>
+    <TargetPlatformMinVersion>10.0.17763.0</TargetPlatformMinVersion>
+    <RootNamespace>MarukoToolbox</RootNamespace>
+    <AssemblyName>MarukoToolbox</AssemblyName>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationIcon>Assets\app.ico</ApplicationIcon>
+    <Platforms>x64</Platforms>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <UseWinUI>true</UseWinUI>
+    <EnableMsixTooling>false</EnableMsixTooling>
+    <WindowsPackageType>None</WindowsPackageType>
+    <WindowsAppSDKSelfContained>true</WindowsAppSDKSelfContained>
+    <Nullable>enable</Nullable>
+    <LangVersion>latest</LangVersion>
+    <AppxGeneratePriEnabled>false</AppxGeneratePriEnabled>
+    <IncludeProjectPriFile>false</IncludeProjectPriFile>
+    <EnableDefaultPriItems>false</EnableDefaultPriItems>
+    <SatelliteResourceLanguages>zh-Hans;en-US</SatelliteResourceLanguages>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- HandBrake.Interop is a project reference; keep its sources out of this project's glob. -->
+    <Compile Remove="HandBrake.Interop\**\*.cs" />
+    <None Remove="HandBrake.Interop\**\*" />
+    <Page Remove="HandBrake.Interop\**\*.xaml" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Content Include="Assets\app.ico" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="Assets\app-44.png" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <None Include="tools\handbrake\hb.dll" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" Link="hb.dll" />
+    <None Include="README.md" CopyToPublishDirectory="PreserveNewest" Link="README.md" />
+    <None Include="使用说明.md" CopyToPublishDirectory="PreserveNewest" Link="使用说明.md" />
+    <None Include="CREDITS.md" CopyToPublishDirectory="PreserveNewest" Link="CREDITS.md" />
+    <None Include="LICENSE" CopyToPublishDirectory="PreserveNewest" Link="LICENSE" />
+    <!-- Keep HandBrake's notices beside the redistributed libhb binary. -->
+    <None Include="tools\handbrake\doc\**\*" CopyToPublishDirectory="PreserveNewest" Link="licenses\HandBrake\%(RecursiveDir)%(Filename)%(Extension)" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="HandBrake.Interop\HandBrake.Interop.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.WindowsAppSDK" Version="2.6.5" />
+    <PackageReference Include="Microsoft.Windows.SDK.BuildTools" Version="10.0.28000.2957" />
+  </ItemGroup>
+  <!-- 发布目录保持干净：去掉调试符号、只留简体中文资源、删掉多余语言目录。 -->
+  <Target Name="TrimPublish" AfterTargets="Publish">
+    <Exec Command="powershell -NoProfile -ExecutionPolicy Bypass -File &quot;$(MSBuildProjectDirectory)\scripts\trim-publish.ps1&quot; -Dir &quot;$(PublishDir).&quot;"
+          ContinueOnError="true" />
+  </Target></Project>

@@ -1,0 +1,51 @@
+<Project>
+  <!--
+    No Visual Studio on this machine: the AppxPackage MSBuild tasks
+    (Microsoft.Build.AppxPackage.dll / Microsoft.Build.Packaging.Pri.Tasks.dll) are missing,
+    and MrtCore.PriGen.targets hooks them into PrepareForRun. Strip those hooks here.
+    This file is evaluated after the NuGet buildTransitive targets, so the override wins.
+    resources.pri is produced by the MakeAppPri target below instead.
+  -->
+  <PropertyGroup>
+    <PrepareForRunDependsOn>CopyFilesToOutputDirectory</PrepareForRunDependsOn>
+    <AppxGeneratePriEnabled>false</AppxGeneratePriEnabled>
+    <IncludeProjectPriFile>false</IncludeProjectPriFile>
+    <EnableDefaultPriItems>false</EnableDefaultPriItems>
+    <IncludeCopyLocalFilesOutputGroup>false</IncludeCopyLocalFilesOutputGroup>
+    <IncludeGetCopyToOutputDirectoryItemsOutputGroup>false</IncludeGetCopyToOutputDirectoryItemsOutputGroup>
+    <IncludeBuiltProjectOutputGroup>false</IncludeBuiltProjectOutputGroup>
+    <IncludeDebugSymbolsProjectOutputGroup>false</IncludeDebugSymbolsProjectOutputGroup>
+    <IncludeDocumentationProjectOutputGroup>false</IncludeDocumentationProjectOutputGroup>
+    <IncludeSatelliteDllsProjectOutputGroup>false</IncludeSatelliteDllsProjectOutputGroup>
+    <IncludeSourceFilesProjectOutputGroup>false</IncludeSourceFilesProjectOutputGroup>
+    <IncludeSGenFilesOutputGroup>false</IncludeSGenFilesOutputGroup>
+    <IncludeComFilesOutputGroup>false</IncludeComFilesOutputGroup>
+    <IncludeCopyWinmdArtifactsOutputGroup>false</IncludeCopyWinmdArtifactsOutputGroup>
+    <IncludeSDKRedistOutputGroup>false</IncludeSDKRedistOutputGroup>
+    <IncludePriFilesOutputGroup>false</IncludePriFilesOutputGroup>
+    <IncludeContentFilesProjectOutputGroup>false</IncludeContentFilesProjectOutputGroup>
+  </PropertyGroup>
+
+  <Target Name="GetMrtPackagingOutputs" Returns="@(PackagingOutputs)" />
+  <Target Name="_GetSdkToolPaths" />
+  <Target Name="_GenerateProjectPriFile" />
+  <Target Name="_ValidateConfiguration" />
+
+  <!-- Build resources.pri by merging this app's .xbf files with the WinUI framework PRI files. -->
+  <Target Name="MakeAppPri" AfterTargets="Build" Condition="Exists('$(OutDir)App.xbf')">
+    <PropertyGroup>
+      <NuGetRoot>$([MSBuild]::EnsureTrailingSlash('$(NuGetPackageRoot)'))</NuGetRoot>
+      <MakePriTool>$(NuGetRoot)microsoft.windows.sdk.buildtools\10.0.28000.2957\bin\10.0.28000.0\x64\makepri.exe</MakePriTool>
+    </PropertyGroup>
+    <Exec Command="powershell -NoProfile -ExecutionPolicy Bypass -File &quot;$(MSBuildProjectDirectory)\scripts\make-pri.ps1&quot; -AppDir &quot;$(OutDir).&quot; -MakePri &quot;$(MakePriTool)&quot;"
+          StandardOutputImportance="low" />
+  </Target>
+
+  <!-- publish does not carry the XAML/pri artifacts we generate ourselves, so copy them along. -->
+  <Target Name="CopyXamlArtifactsToPublish" AfterTargets="Publish">
+    <ItemGroup>
+      <_PubXaml Include="$(TargetDir)*.xbf;$(TargetDir)resources.pri;$(TargetDir)resources.language-*.pri" />
+    </ItemGroup>
+    <Copy SourceFiles="@(_PubXaml)" DestinationFolder="$(PublishDir)" SkipUnchangedFiles="true" />
+  </Target>
+</Project>

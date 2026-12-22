@@ -1,0 +1,17 @@
+* text=auto eol=lf
+
+# Windows-only helpers keep CRLF when checked out on Windows.
+*.ps1 text eol=crlf
+*.bat text eol=crlf
+*.cmd text eol=crlf
+
+# Binaries are stored and checked out byte-for-byte.
+*.ico binary
+*.png binary
+*.dll binary
+*.exe binary
+*.zip binary
+
+# Upstream HandBrake files are intentionally not reformatted (existing trailing spaces stay as shipped).
+HandBrake.Interop/** whitespace=-trailing-space,-blank-at-eof
+tools/handbrake/doc/** whitespace=-trailing-space,-blank-at-eof

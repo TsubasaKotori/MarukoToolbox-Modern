@@ -1,0 +1,54 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows-x64:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up .NET 10
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Restore
+        run: dotnet restore .\MarukoToolbox.csproj -p:Platform=x64
+
+      - name: Build
+        run: dotnet build .\MarukoToolbox.csproj -c Release --no-restore -p:Platform=x64
+
+      - name: Publish
+        run: dotnet publish .\MarukoToolbox.csproj -c Release --no-build -p:Platform=x64 -o dist
+
+      - name: Check publish output
+        shell: pwsh
+        run: |
+          $required = @(
+            'dist\MarukoToolbox.exe',
+            'dist\hb.dll',
+            'dist\HandBrake.Interop.dll',
+            'dist\resources.pri',
+            'dist\LICENSE',
+            'dist\CREDITS.md',
+            'dist\licenses\HandBrake\COPYING'
+          )
+          foreach ($file in $required) {
+            if (-not (Test-Path -LiteralPath $file -PathType Leaf)) {
+              throw "Publish output is missing: $file"
+            }
+          }
+          Get-ChildItem -Path dist -Recurse -File |
+            Where-Object { $_.Length -ge 1MB } |
+            Select-Object FullName, Length |
+            Format-Table -AutoSize
