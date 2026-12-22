@@ -27,7 +27,7 @@
 ├─ HandBrake.Interop/              HandBrake 上游 C# interop 源码
 ├─ tools/handbrake/                进程内编码所需的 hb.dll 与上游许可证文档
 ├─ scripts/                        PRI 生成、发布裁剪与开发截图辅助脚本
-├─ docs/                           架构与内存规范、历史体检记录、已知问题
+├─ docs/                           架构与内存规范、历史体检记录、已知问题、版本与发布策略
 ├─ .github/                        Pull Request 模板与 Windows 构建 CI
 ├─ AGENTS.md                       给编码代理的仓库约定与架构红线
 ├─ CONTRIBUTING.md                 参与开发、提交 Issue / PR 的流程
@@ -56,6 +56,10 @@ dotnet publish .\MarukoToolbox.csproj -c Release -p:Platform=x64 -o dist
 `Directory.Build.targets` 会通过 `Microsoft.Windows.SDK.BuildTools` 中的 `makepri.exe` 和 `scripts/make-pri.ps1` 重新生成 `resources.pri`；修改 XAML 或增删页面后重新构建即可。发布输出在 `dist/`，至少应保留可执行文件同目录下的 `hb.dll`、`HandBrake.Interop.dll`、`resources.pri` 及 Windows App Runtime 文件；`LICENSE`、`CREDITS.md` 和 `licenses/HandBrake/` 下的上游许可说明也会一并发布。`bin/`、`obj/`、`dist/` 不进入版本库。
 
 运行 `dist\MarukoToolbox.exe` 时请使用普通桌面会话（直接双击或普通终端）；受限沙箱可能阻止程序写入输出文件。
+
+## 版本与发布策略
+
+当前发布处于 **0.x 早期公开预览** 阶段：版本号使用 `0.x.y`（标签 `v0.x.y`），所有 GitHub Release 都标记为 **pre-release**，不设为 Latest。只有核心功能完整、已知的 P1 问题解决并通过全量回归与干净环境构建验证后，才由维护者发布稳定版并设为 Latest。完整约定见 [版本与发布策略](docs/版本与发布.md)。
 
 ## 自检
 
