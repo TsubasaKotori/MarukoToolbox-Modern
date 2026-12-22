@@ -45,7 +45,7 @@
 ## 构建、测试与仓库卫生
 
 - 构建命令见 [README.md](README.md)。首次还原需访问 NuGet；不要为了“修构建”把个人机器上的绝对路径、旧包缓存或环境变量命令提交到项目。
-- 修改工作流时保持最小权限：默认 `GITHUB_TOKEN` 只读，checkout 不保留凭据，Action 使用完整 commit SHA，不改回浮动标签。Actions 策略仅允许 GitHub 创建的 Action（或其他经管理员显式允许的可信来源）；新增 Action 或升级 SHA 必须走 PR、审核与 CI。不要绕过主分支的 `windows-x64` 必需检查。
+- 修改工作流时保持最小权限：默认 `GITHUB_TOKEN` 只读，checkout 不保留凭据，Action 使用完整 commit SHA，不改回浮动标签。Actions 策略仅允许 GitHub 创建的 Action（或其他经仓库所有者显式允许的可信来源）；新增 Action 或升级 SHA 必须走 PR、审核与 CI。不要绕过主分支的 `windows-x64` 必需检查；规则集 bypass 仅用于人类共同维护者的应急操作，不改变代理的 PR 与 CI 纪律。
 - `MarukoToolbox.csproj` 与 `Directory.Build.targets` 当前绑定了 **Windows SDK BuildTools 10.0.28000.2957** 的 `makepri.exe` 路径。升级该包时两处要一起改并在无 Visual Studio 随附 SDK 的机器上验证 PRI 生成与发布输出。
 - `hb.dll` 是唯一有意提交的大二进制（约 76MB，低于 GitHub 单文件 100MB 限制），来源于 HandBrake 上游；不要把它移到 Git LFS 或删除。`tools/handbrake/HandBrakeCLI.exe`、`HandBrakeCLI-*.zip` 及 `doc/` 之外的额外发行文件是本地调试遗留，已加入 `.gitignore`，**不要追踪**。
 - 不提交 `bin/`、`obj/`、`dist/`、`publish/`、`.dotnet/`、`.nuget-packages/`、`.vs/`、`*.log`、`*.user` 或任何临时截图/输出。不要把用户媒体、NVIDIA/显卡录屏目录等私人路径放进源码或文档。

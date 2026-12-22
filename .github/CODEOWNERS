@@ -1,14 +1,14 @@
-# 安全与发布相关路径：自动请求仓库维护者评审。
-# 这不会绕过主分支规则；规则集当前仍要求至少一名有写权限的评审者批准每个 PR。
-/.github/ @TsubasaKotori
-/scripts/ @TsubasaKotori
-/tools/ @TsubasaKotori
-/Core/HbCore.cs @TsubasaKotori
-/Core/Jobs.cs @TsubasaKotori
-/Core/Runner.cs @TsubasaKotori
-/Directory.Build.targets @TsubasaKotori
-/MarukoToolbox.csproj @TsubasaKotori
-/LICENSE @TsubasaKotori
-/CREDITS.md @TsubasaKotori
-/SECURITY.md @TsubasaKotori
-/docs/协作与安全.md @TsubasaKotori
+# 安全与发布相关路径：自动请求两位维护者评审。
+# CODEOWNERS 只负责请求评审，不替代主分支规则；当前两位维护者均在规则集 bypass 名单内，平台不会强制互审，仍应按约定共同评审。
+/.github/ @TsubasaKotori @bisshadow
+/scripts/ @TsubasaKotori @bisshadow
+/tools/ @TsubasaKotori @bisshadow
+/Core/HbCore.cs @TsubasaKotori @bisshadow
+/Core/Jobs.cs @TsubasaKotori @bisshadow
+/Core/Runner.cs @TsubasaKotori @bisshadow
+/Directory.Build.targets @TsubasaKotori @bisshadow
+/MarukoToolbox.csproj @TsubasaKotori @bisshadow
+/LICENSE @TsubasaKotori @bisshadow
+/CREDITS.md @TsubasaKotori @bisshadow
+/SECURITY.md @TsubasaKotori @bisshadow
+/docs/协作与安全.md @TsubasaKotori @bisshadow
