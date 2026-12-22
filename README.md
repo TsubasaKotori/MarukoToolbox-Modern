@@ -26,7 +26,7 @@
 ├─ Core/                           参数构建、任务与进度、日志、工具探测、设置、libhb 封装
 ├─ HandBrake.Interop/              HandBrake 上游 C# interop 源码
 ├─ tools/handbrake/                进程内编码所需的 hb.dll 与上游许可证文档
-├─ scripts/                        PRI 生成、发布裁剪与开发截图辅助脚本
+├─ scripts/                        PRI 生成与发布裁剪脚本
 ├─ docs/                           架构与内存规范、历史体检记录、已知问题、版本与发布策略、协作与安全
 ├─ .github/                        PR 模板、CODEOWNERS、Dependabot 与 Windows 构建 CI
 ├─ AGENTS.md                       给编码代理的仓库约定与架构红线
