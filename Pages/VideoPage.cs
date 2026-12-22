@@ -7,6 +7,7 @@ using System.Threading.Tasks;
 using MarukoToolbox.Core;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Media;
 using Windows.UI;
 
@@ -19,9 +20,9 @@ public sealed class VideoPage : UserControl
     private readonly PathRow _out = new("输出");
     private readonly PathRow _sub = new("字幕");
 
-    private readonly ComboBox _encoder = Ui.Combo(HbCatalog.EncoderLabels);
+    private readonly ComboBox _encoder = MakeCompatCombo(HbCatalog.EncoderLabels);
     private readonly ComboBox _speed = Ui.Combo(HbCatalog.Speeds);
-    private readonly ComboBox _container = Ui.Combo(HbCatalog.Containers);
+    private readonly ComboBox _container = MakeCompatCombo(HbCatalog.Containers);
     private readonly ComboBox _fpsMode = Ui.Combo("常用帧率", "整数帧率", "分数帧率");
     private readonly ComboBox _fps = Ui.Combo(HbCatalog.FpsModes);
     private readonly Core.NumBox _fpsNum = Ui.Num(30, 1, 480, 1, 154);
@@ -50,7 +51,13 @@ public sealed class VideoPage : UserControl
     private double _srcRatio;
     private double _lockedRatio;
     private bool _syncResolution;
+    private bool _syncCompat;
+    private ComboBoxItem? _lastValidEncoder;
+    private ComboBoxItem? _lastValidContainer;
     private readonly TextBlock _info = Ui.Hint("");
+
+    private string SelectedEncoderLabel => (_encoder.SelectedItem as ComboBoxItem)?.Tag as string ?? HbCatalog.EncoderLabels[0];
+    private string SelectedContainer => (_container.SelectedItem as ComboBoxItem)?.Tag as string ?? "mp4";
 
     private readonly ObservableCollection<string> _batch = new();
     private readonly ScrollViewer _batchScroll = new()
@@ -70,10 +77,17 @@ public sealed class VideoPage : UserControl
     private readonly CheckBox _batchSub = Ui.Chk("内嵌字幕", true);
     private readonly PathRow _batchOut = new("输出目录");
     private TextBlock? _batchHint;
-    private readonly ComboBox _batchFormat = Ui.Combo("mp4", "mkv");
     private string _batchOutDir = "";
+    private bool _isBatchMode;
+    private ToggleButton? _singleModeBtn;
+    private ToggleButton? _batchModeBtn;
+    private UIElement? _singleFilePanel;
+    private UIElement? _batchFilePanel;
+    private Button? _singleClearBtn;
+    private Button? _encodeBtn;
 
     private HbTitle? _title;
+    private int _scanVersion;
 
     public VideoPage()
     {
@@ -102,9 +116,14 @@ public sealed class VideoPage : UserControl
         _start.Value = s.StartFrame;
         _frames.Value = s.FrameCount;
 
-        SelectItem(_encoder, HbCatalog.EncoderLabels, s.HbEncoder);
+        SelectCompatItem(_encoder, s.HbEncoder);
         SelectItem(_speed, HbCatalog.Speeds, s.HbSpeed);
-        SelectItem(_container, HbCatalog.Containers, s.HbContainer);
+        SelectCompatItem(_container, s.HbContainer);
+        if (HbCatalog.GetCompatibility(SelectedEncoderLabel, SelectedContainer) == HbCompatibility.Unsupported)
+        {
+            SelectCompatItem(_container, HbCatalog.PreferredContainerFor(SelectedEncoderLabel));
+        }
+        RefreshCompatibility();
         SelectItem(_fpsMode, new[] { "常用帧率", "整数帧率", "分数帧率" }, s.HbFpsMode);
         if (double.TryParse(s.HbFps, out var savedFps))
         {
@@ -127,8 +146,8 @@ public sealed class VideoPage : UserControl
         _rateValueHost.HorizontalAlignment = HorizontalAlignment.Left;
 
         _rateMode.SelectionChanged += (_, _) => UpdateRateMode();
-        _encoder.SelectionChanged += (_, _) => UpdateSummary();
-        _container.SelectionChanged += (_, _) => UpdateSummary();
+        _encoder.SelectionChanged += OnEncoderSelectionChanged;
+        _container.SelectionChanged += OnContainerSelectionChanged;
         _quality.ValueChanged += (_, _) => UpdateSummary();
         _bitrate.ValueChanged += (_, _) => UpdateSummary();
         _audioMode.SelectionChanged += (_, _) => UpdateSummary();
@@ -146,7 +165,10 @@ public sealed class VideoPage : UserControl
         _in.Button.Click += OnPickVideo;
         _out.Button.Click += OnPickOut;
         _sub.Button.Click += OnPickSub;
+        _sub.Box.PlaceholderText = Core.L.T("可选：外挂字幕 .ass / .srt / .ssa");
         _sub.Box.DoubleTapped += (_, _) => _sub.Text = "";
+        _batchSub.IsChecked = s.EmbedSubBatch;
+        _batchOut.Text = s.OutputDir ?? "";
         _batchOut.Box.PlaceholderText = Core.L.T("留空则输出到源文件同目录");
         _batchOut.Button.Click += async (_, _) =>
         {
@@ -157,7 +179,7 @@ public sealed class VideoPage : UserControl
         _batchScroll.Content = _batchRows;
         _batchRows.ItemsSource = _batch;
         _batchRows.ItemTemplate = new BatchRowFactory(this);
-        _batch.CollectionChanged += (_, _) => UpdateBatchHint();
+        _batch.CollectionChanged += (_, _) => UpdateBatchUi();
         var listFrame = new Border
         {
             Background = S.ListBg,
@@ -170,8 +192,22 @@ public sealed class VideoPage : UserControl
         Ui.AttachFileDrop(this, files =>
         {
             if (files.Count == 0) return;
-            SetInput(files[0]);
-            foreach (var f in files.Skip(1)) _batch.Add(f);
+            if (_isBatchMode)
+            {
+                AddBatchFiles(files);
+                return;
+            }
+            if (files.Count > 1)
+            {
+                SetMode(true, save: true);
+                AddBatchFiles(files);
+                return;
+            }
+            var ext = Path.GetExtension(files[0]);
+            if (Pick.SubFilters.Any(sf => string.Equals(sf, ext, StringComparison.OrdinalIgnoreCase)))
+                _sub.Text = files[0];
+            else
+                SetInput(files[0]);
         });
 
         // 所有行共用同一套列模板（88 + 232 + 20 + 56 + 剩余），因此每个标签/控件都落在同一条基线上。
@@ -218,14 +254,63 @@ public sealed class VideoPage : UserControl
             return g;
         }
 
-        var encode = Ui.Btn("开始压制", 110);
-        encode.Click += OnEncode;
+        var encode = Ui.Btn("开始压制", double.NaN);
+        encode.MinWidth = 132;
+        encode.Padding = new Thickness(16, 4, 16, 4);
+        encode.HorizontalAlignment = HorizontalAlignment.Right;
+        encode.Click += OnStartAction;
+        _encodeBtn = encode;
 
-        // ── 文件 ──────────────────────────────────────────────
+        // ── 文件（单文件 / 批量处理模式切换） ─────────────────
+        ToggleButton MakeModeBtn(string text) => new()
+        {
+            Content = Core.L.T(text),
+            FontSize = S.FontSize,
+            FontFamily = S.UiFont,
+            Height = 26,
+            MinHeight = 26,
+            Padding = new Thickness(12, 0, 12, 0),
+            BorderThickness = new Thickness(0),
+            CornerRadius = new CornerRadius(4),
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+
+        _singleModeBtn = MakeModeBtn("单文件");
+        _batchModeBtn = MakeModeBtn("批量处理");
+        _singleModeBtn.Click += (_, _) => SetMode(false, save: true);
+        _batchModeBtn.Click += (_, _) => SetMode(true, save: true);
+
+        var modeGrid = new Grid { ColumnSpacing = 2 };
+        modeGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = Ui.Auto() });
+        modeGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = Ui.Auto() });
+        AddCell(modeGrid, 0, _singleModeBtn);
+        AddCell(modeGrid, 1, _batchModeBtn);
+
+        var modeSwitch = new Border
+        {
+            Background = S.PageBg,
+            BorderBrush = S.GroupBorder,
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(6),
+            Padding = new Thickness(2),
+            Child = modeGrid,
+        };
+
+        _singleClearBtn = Ui.Btn("清空", double.NaN);
+        _singleClearBtn.MinWidth = 0;
+        _singleClearBtn.Height = 32;
+        _singleClearBtn.MinHeight = 32;
+        _singleClearBtn.Padding = new Thickness(12, 0, 12, 0);
+        _singleClearBtn.CornerRadius = new CornerRadius(6);
+        _singleClearBtn.VerticalAlignment = VerticalAlignment.Center;
+        ToolTipService.SetToolTip(_singleClearBtn, Core.L.T("清空已填入的视频、输出与字幕路径", "Clear the video, output, and subtitle paths"));
+        _singleClearBtn.Click += (_, _) => ClearSingleFiles();
+
         var fileRows = new StackPanel { Spacing = 5 };
         fileRows.Children.Add(Ui.Row(8, (Ui.Px(Lbl), Ui.Label("视频")), (Ui.Star(), _in)));
         fileRows.Children.Add(Ui.Row(8, (Ui.Px(Lbl), Ui.Label("输出")), (Ui.Star(), _out)));
         fileRows.Children.Add(Ui.Row(8, (Ui.Px(Lbl), Ui.Label("字幕")), (Ui.Star(), _sub)));
+        _singleFilePanel = fileRows;
 
         // ── 视频编码 ──────────────────────────────────────────
         var videoRows = new StackPanel { Spacing = 6 };
@@ -281,38 +366,36 @@ public sealed class VideoPage : UserControl
             Ui.HStack(8, _frames, Ui.Info("起始帧 0 表示从片头开始；编码帧数 0 表示一直编到结尾。")), null));
         rangeRows.Children.Add(Ui.Row(8,
             (Ui.Px(Lbl), Ui.Label("字幕")), (Ui.Px(232), _subMode),
-            (Ui.Px(24), Ui.Info("外挂字幕在「文件 → 字幕」里选择；软字幕需要 mkv 容器。")),
+            (Ui.Px(24), Ui.Info("单文件模式下外挂字幕在「文件 → 字幕」选择；批量模式下勾选「内嵌字幕」会自动使用同名外挂字幕；软字幕需要 mkv 容器。")),
             (Ui.Star(), Ui.Label(""))));
 
         _summary.VerticalAlignment = VerticalAlignment.Center;
         _summary.TextTrimming = TextTrimming.CharacterEllipsis;
+        _summary.HorizontalAlignment = HorizontalAlignment.Left;
         _info.VerticalAlignment = VerticalAlignment.Center;
 
-        // 当前参数摘要：单行、垂直居中、左对齐（和右侧按钮同高）。
-        // 与卡片内左侧标题（如“起始帧 / 字幕”）对齐，不要贴着卡片外沿。
-        var actionText = new Grid
-        {
-            VerticalAlignment = VerticalAlignment.Center,
-            HorizontalAlignment = HorizontalAlignment.Left,
-            Margin = new Thickness(9, 0, 0, 0),
-        };
-        actionText.Children.Add(_summary);
         if (!HbCore.Available) _summary.Text = Core.L.T("缺少编码引擎文件 hb.dll，请把它放到程序目录后重新打开本程序。");
 
-        var actionRow = new Grid { Margin = new Thickness(0, 6, 0, 0), ColumnSpacing = 12 };
+        var actionRow = new Grid { ColumnSpacing = 12 };
         actionRow.ColumnDefinitions.Add(new ColumnDefinition { Width = Ui.Star() });
-        actionRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        encode.HorizontalAlignment = HorizontalAlignment.Right;
-        encode.MinWidth = 132;
-        Grid.SetColumn(actionText, 0);
+        actionRow.ColumnDefinitions.Add(new ColumnDefinition { Width = Ui.Auto() });
+        Grid.SetColumn(_summary, 0);
         Grid.SetColumn(encode, 1);
-        actionRow.Children.Add(actionText);
+        actionRow.Children.Add(_summary);
         actionRow.Children.Add(encode);
-        UpdateSummary();
 
-        // ── 批量压制 ──────────────────────────────────────────
-        // 右侧一列：清空 / 格式 / 内嵌字幕；底部整行：输出目录 + 批量压制。
-        var batchCol = new StackPanel { Spacing = 6, Width = 160, VerticalAlignment = VerticalAlignment.Top };
+        var footerBar = new Border
+        {
+            Background = S.GroupBg,
+            BorderBrush = S.GroupBorder,
+            BorderThickness = new Thickness(0, 1, 0, 0),
+            Padding = new Thickness(22, 10, 22, 10),
+            Child = actionRow,
+        };
+
+        // ── 批量文件列表（合并进顶部「文件」卡片） ────────────
+        double batchColW = Core.L.IsEnglish ? 152 : 132;
+        var batchCol = new StackPanel { Spacing = 6, Width = batchColW, VerticalAlignment = VerticalAlignment.Top };
 
         Button Pill(string text, double height = Ui.CtlH)
         {
@@ -324,6 +407,13 @@ public sealed class VideoPage : UserControl
             b.HorizontalAlignment = HorizontalAlignment.Stretch;
             return b;
         }
+
+        var addBtn = Pill("添加");
+        addBtn.Click += async (_, _) =>
+        {
+            var files = await Pick.FilesAsync(Pick.MediaFilters);
+            AddBatchFiles(files);
+        };
 
         var clearBtn = Pill("清空");
         clearBtn.Click += (_, _) => { _batch.Clear(); RebuildBatchItems(); };
@@ -337,23 +427,17 @@ public sealed class VideoPage : UserControl
             });
         }
 
+        batchCol.Children.Add(addBtn);
         batchCol.Children.Add(clearBtn);
-        _batchFormat.Width = double.NaN;
-        _batchFormat.MinWidth = 0;
-        _batchFormat.Height = Ui.CtlH;
-        _batchFormat.HorizontalAlignment = HorizontalAlignment.Stretch;
-        batchCol.Children.Add(_batchFormat);
 
         _batchSub.Height = Ui.CtlH;
         _batchSub.VerticalAlignment = VerticalAlignment.Center;
+        ToolTipService.SetToolTip(_batchSub, Core.L.T("批量压制时自动匹配与视频同名的 .ass / .srt / .ssa 字幕（嵌入方式跟随下方「范围与字幕 → 字幕」设置）。"));
         batchCol.Children.Add(_batchSub);
-
-        var batchGo = Pill("批量压制");
-        batchGo.Click += OnBatchEncode;
 
         // 列表为空时在框里显示一句提示，省得第一次用看不出这里能放东西。
         var listHost = new Grid();
-        var listHint = Ui.Hint("把视频拖到这里即可加入列表");
+        var listHint = Ui.Hint("把视频拖到这里即可加入列表，或点击右侧「添加」");
         listHint.Margin = new Thickness(14, 12, 14, 0);
         listHint.VerticalAlignment = VerticalAlignment.Top;
         listHint.IsHitTestVisible = false;
@@ -364,7 +448,7 @@ public sealed class VideoPage : UserControl
         // A slim grip under the list: drag it to make the list taller/shorter (min 126).
         var gripBar = new Border { Height = 4, Width = 36, CornerRadius = new CornerRadius(2), Background = S.GroupBorder, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
         var grip = new Border { Height = 14, Background = new SolidColorBrush(Color.FromArgb(0, 0, 0, 0)), Child = gripBar };
-        ToolTipService.SetToolTip(grip, "上下拖动调整列表高度");
+        ToolTipService.SetToolTip(grip, Core.L.T("上下拖动调整列表高度"));
         double dragStartY = 0, dragStartH = 0;
         bool dragging = false;
         grip.PointerPressed += (_, e) =>
@@ -390,55 +474,106 @@ public sealed class VideoPage : UserControl
         grip.HorizontalAlignment = HorizontalAlignment.Stretch;
         grip.Margin = new Thickness(0, 0, 0, 2);
         listHost.Children.Add(grip);
+
         var batchGrid = new Grid { ColumnSpacing = 10 };
         batchGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = Ui.Star() });
-        batchGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        batchGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = Ui.Px(batchColW) });
         Grid.SetColumn(listHost, 0);
         Grid.SetColumn(batchCol, 1);
         batchGrid.Children.Add(listHost);
         batchGrid.Children.Add(batchCol);
 
-        // 底部一条：左边是“输出目录”路径条（和上面 视频/输出/字幕 一样的样式），右边是批量压制。
-        var bottomRow = new Grid { ColumnSpacing = 10, Margin = new Thickness(0, 8, 0, 0) };
-        bottomRow.ColumnDefinitions.Add(new ColumnDefinition { Width = Ui.Star() });
-        bottomRow.ColumnDefinitions.Add(new ColumnDefinition { Width = Ui.Px(160) });
-        batchGo.Width = double.NaN;
-        batchGo.HorizontalAlignment = HorizontalAlignment.Stretch;
-        Grid.SetColumn(_batchOut, 0);
-        Grid.SetColumn(batchGo, 1);
-        bottomRow.Children.Add(_batchOut);
-        bottomRow.Children.Add(batchGo);
+        _batchOut.ColumnSpacing = 10;
+        _batchOut.Margin = new Thickness(0, 8, 0, 0);
+        _batchOut.Button.Width = batchColW;
 
         var batchPanel = new StackPanel { Spacing = 0 };
         batchPanel.Children.Add(batchGrid);
-        batchPanel.Children.Add(bottomRow);
+        batchPanel.Children.Add(_batchOut);
+        _batchFilePanel = batchPanel;
 
-        Content = Ui.Page(
-            Ui.Group("文件", fileRows, "选择要压制的视频；输出默认放在源文件目录，字幕可留空。"),
-            Ui.Group("视频编码", videoRows,
-                "速度：越慢压缩率越高、体积越小；NVENC 显卡可走硬件编码，快很多。\n" +
-                "码率控制三选一：\n" +
-                "· CRF（恒定质量）：数值越小越清晰，x264/x265 常用 18–28，AV1 常用 20–35。\n" +
-                "· 平均码率：按目标 kbps 编码，适合压到指定体积。\n" +
-                "· 2Pass 双遍：先分析再编码两遍，码率更准，耗时约翻倍。"),
-            Ui.Group("音频", audioRows),
-            Ui.Group("范围与字幕", rangeRows),
-            actionRow,
-            Ui.Group("批量压制", batchPanel, "把文件拖进列表即可（也支持整页拖放）；字幕与视频同名时自动使用。"));
-        RebuildBatchItems();
-        listHint.Visibility = _batch.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        var fileHost = new Grid();
+        fileHost.Children.Add(_singleFilePanel);
+        fileHost.Children.Add(_batchFilePanel);
+
+        var fileGroup = Ui.Group("文件", fileHost, "选择要压制的视频；可切换「单文件」或「批量处理」模式。", Ui.HStack(8, _singleClearBtn, modeSwitch));
+        var videoGroup = Ui.Group("视频编码", videoRows,
+            "速度：越慢压缩率越高、体积越小；NVENC 显卡可走硬件编码，快很多。\n" +
+            "码率控制三选一：\n" +
+            "· CRF（恒定质量）：数值越小越清晰，x264/x265 常用 18–28，AV1 常用 20–35。\n" +
+            "· 平均码率：按目标 kbps 编码，适合压到指定体积。\n" +
+            "· 2Pass 双遍：先分析再编码两遍，码率更准，耗时约翻倍。");
+        var audioGroup = Ui.Group("音频", audioRows);
+        var rangeGroup = Ui.Group("范围与字幕", rangeRows);
+
+        var scroll = Ui.Page(fileGroup, videoGroup, audioGroup, rangeGroup);
+        var root = new Grid { Background = S.PageBg };
+        root.RowDefinitions.Add(new RowDefinition { Height = Ui.Star() });
+        root.RowDefinitions.Add(new RowDefinition { Height = Ui.Auto() });
+        Grid.SetRow(scroll, 0);
+        Grid.SetRow(footerBar, 1);
+        root.Children.Add(scroll);
+        root.Children.Add(footerBar);
+
+        Content = root;
+        SetMode(s.VideoBatchMode, save: false);
+        UpdateBatchUi();
         App.Trace("VideoPage: content set");
     }
 
+    private void SetMode(bool batch, bool save = false)
+    {
+        _isBatchMode = batch;
+        if (_singleModeBtn != null) _singleModeBtn.IsChecked = !batch;
+        if (_batchModeBtn != null) _batchModeBtn.IsChecked = batch;
+        if (_singleFilePanel != null) _singleFilePanel.Visibility = batch ? Visibility.Collapsed : Visibility.Visible;
+        if (_batchFilePanel != null) _batchFilePanel.Visibility = batch ? Visibility.Visible : Visibility.Collapsed;
+        if (_singleClearBtn != null) _singleClearBtn.Visibility = batch ? Visibility.Collapsed : Visibility.Visible;
+        UpdateBatchUi();
+        if (save)
+        {
+            App.Settings.VideoBatchMode = batch;
+            App.Settings.Save();
+        }
+    }
+
+    private void UpdateBatchUi()
+    {
+        if (_batchHint != null) _batchHint.Visibility = _batch.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        UpdateBatchModeLabel();
+        UpdateActionButtonLabel();
+        UpdateSummary();
+    }
+
+    private void UpdateBatchModeLabel()
+    {
+        if (_batchModeBtn is null) return;
+        _batchModeBtn.Content = _batch.Count > 0
+            ? (Core.L.IsEnglish ? $"Batch ({_batch.Count})" : $"批量处理 ({_batch.Count})")
+            : Core.L.T("批量处理");
+    }
+
+    private void UpdateActionButtonLabel()
+    {
+        if (_encodeBtn is null) return;
+        if (!_isBatchMode)
+        {
+            _encodeBtn.Content = Core.L.T("开始压制");
+            return;
+        }
+        _encodeBtn.Content = _batch.Count > 0
+            ? (Core.L.IsEnglish ? $"Batch encode ({_batch.Count})" : $"批量压制 ({_batch.Count})")
+            : Core.L.T("批量压制");
+    }
+
     /// <summary>Batch rows carry their own ✕ button, so the list needs no selection work.</summary>
-    /// <summary>Adds files to the batch list, skipping blanks, repeats and the file already opened above.</summary>
+    /// <summary>Adds files to the batch list, skipping blanks and duplicates.</summary>
     private void AddBatchFiles(IEnumerable<string> files)
     {
         var changed = false;
         foreach (var f in files)
         {
             if (string.IsNullOrWhiteSpace(f)) continue;
-            if (string.Equals(f, _in.Text, StringComparison.OrdinalIgnoreCase)) continue;
             if (_batch.Any(b => string.Equals(b, f, StringComparison.OrdinalIgnoreCase))) continue;
             _batch.Add(f);
             changed = true;
@@ -458,13 +593,8 @@ public sealed class VideoPage : UserControl
         }
     }
 
-    /// <summary>ItemsRepeater materializes rows itself, so this only refreshes the empty-state hint.</summary>
-    private void RebuildBatchItems() => UpdateBatchHint();
-
-    private void UpdateBatchHint()
-    {
-        if (_batchHint != null) _batchHint.Visibility = _batch.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
-    }
+    /// <summary>ItemsRepeater materializes rows itself, so this only refreshes batch UI state.</summary>
+    private void RebuildBatchItems() => UpdateBatchUi();
 
     private void RemoveBatchItem(string path) => _batch.Remove(path);
 
@@ -509,6 +639,147 @@ public sealed class VideoPage : UserControl
         grid.Children.Add(element);
     }
 
+    private static ComboBox MakeCompatCombo(IReadOnlyList<string> values)
+    {
+        var cb = new ComboBox
+        {
+            FontSize = S.FontSize,
+            FontFamily = S.UiFont,
+            MinWidth = 0,
+            Height = Ui.CtlH,
+            MinHeight = Ui.CtlH,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        foreach (var v in values)
+        {
+            cb.Items.Add(new ComboBoxItem
+            {
+                Tag = v,
+                Content = Core.L.T(v),
+                FontSize = S.FontSize,
+                FontFamily = S.UiFont,
+            });
+        }
+        if (cb.Items.Count > 0) cb.SelectedIndex = 0;
+        return cb;
+    }
+
+    private static void SelectCompatItem(ComboBox box, string? value)
+    {
+        var idx = 0;
+        for (int i = 0; i < box.Items.Count; i++)
+        {
+            if (box.Items[i] is ComboBoxItem item &&
+                string.Equals(item.Tag as string, value, StringComparison.OrdinalIgnoreCase))
+            {
+                idx = i;
+                break;
+            }
+        }
+        box.SelectedIndex = Math.Min(idx, Math.Max(0, box.Items.Count - 1));
+    }
+
+    private void OnEncoderSelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_syncCompat) return;
+        if (_encoder.SelectedItem is ComboBoxItem item &&
+            item.Tag is string encLabel &&
+            HbCatalog.GetCompatibility(encLabel, SelectedContainer) == HbCompatibility.Unsupported)
+        {
+            _syncCompat = true;
+            try { _encoder.SelectedItem = _lastValidEncoder; }
+            finally { _syncCompat = false; }
+            return;
+        }
+        _lastValidEncoder = _encoder.SelectedItem as ComboBoxItem;
+        RefreshCompatibility();
+        UpdateSummary();
+    }
+
+    private void OnContainerSelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_syncCompat) return;
+        if (_container.SelectedItem is ComboBoxItem item &&
+            item.Tag is string container &&
+            HbCatalog.GetCompatibility(SelectedEncoderLabel, container) == HbCompatibility.Unsupported)
+        {
+            _syncCompat = true;
+            try { _container.SelectedItem = _lastValidContainer; }
+            finally { _syncCompat = false; }
+            return;
+        }
+        _lastValidContainer = _container.SelectedItem as ComboBoxItem;
+        RefreshCompatibility();
+        UpdateSummary();
+    }
+
+    private void RefreshCompatibility()
+    {
+        _syncCompat = true;
+        try
+        {
+            var curEnc = SelectedEncoderLabel;
+            var curContainer = SelectedContainer;
+
+            foreach (var obj in _encoder.Items)
+            {
+                if (obj is not ComboBoxItem item || item.Tag is not string encLabel) continue;
+                var level = HbCatalog.GetCompatibility(encLabel, curContainer);
+                var tip = HbCatalog.CompatibilityTip(encLabel, curContainer, forContainerOption: false);
+                ApplyCompatItemState(_encoder, item, encLabel, level, tip);
+            }
+
+            foreach (var obj in _container.Items)
+            {
+                if (obj is not ComboBoxItem item || item.Tag is not string container) continue;
+                var level = HbCatalog.GetCompatibility(curEnc, container);
+                var tip = HbCatalog.CompatibilityTip(curEnc, container, forContainerOption: true);
+                ApplyCompatItemState(_container, item, container, level, tip);
+            }
+
+            if (HbCatalog.GetCompatibility(curEnc, curContainer) == HbCompatibility.Warning)
+            {
+                var activeTip = HbCatalog.CompatibilityTip(curEnc, curContainer, forContainerOption: false);
+                ToolTipService.SetToolTip(_encoder, activeTip);
+                ToolTipService.SetToolTip(_container, activeTip);
+            }
+            else
+            {
+                ToolTipService.SetToolTip(_encoder, null);
+                ToolTipService.SetToolTip(_container, null);
+            }
+
+            _lastValidEncoder = _encoder.SelectedItem as ComboBoxItem;
+            _lastValidContainer = _container.SelectedItem as ComboBoxItem;
+        }
+        finally
+        {
+            _syncCompat = false;
+        }
+    }
+
+    private static void ApplyCompatItemState(ComboBox owner, ComboBoxItem item, string rawLabel, HbCompatibility level, string? tooltip)
+    {
+        // Keep IsEnabled = true so WinUI 3 continues raising hover ToolTips; selection is blocked in SelectionChanged.
+        item.IsEnabled = true;
+        item.Opacity = level == HbCompatibility.Unsupported ? 0.45 : 1.0;
+
+        var displayText = level == HbCompatibility.Warning ? $"{Core.L.T(rawLabel)} ⚠" : Core.L.T(rawLabel);
+        if (!Equals(item.Content, displayText))
+        {
+            item.Content = displayText;
+            if (ReferenceEquals(owner.SelectedItem, item))
+            {
+                var idx = owner.SelectedIndex;
+                owner.SelectedIndex = -1;
+                owner.SelectedIndex = idx;
+            }
+        }
+
+        ToolTipService.SetToolTip(item, tooltip);
+    }
+
     private static void SelectItem(ComboBox box, IReadOnlyList<string> items, string? value)
     {
         var idx = 0;
@@ -544,15 +815,20 @@ public sealed class VideoPage : UserControl
     private void UpdateSummary()
     {
         if (!HbCore.Available) return;
-        var enc = _encoder.SelectedItem as string ?? "x264";
+        var enc = SelectedEncoderLabel;
         var rate = ModeName switch
         {
             "quality" => $"CRF {Ui.Val(_quality):0.##}",
             _ => $"目标码率 {Ui.IVal(_bitrate)} kbps",
         };
-        var container = _container.SelectedItem as string ?? "mp4";
+        var container = SelectedContainer;
         var audio = _audioMode.SelectedItem as string ?? "复制音频流";
-        _summary.Text = $"{Core.L.T(enc)}　·　{Core.L.T(rate)}　·　{container}　·　{Core.L.T(audio)}";
+        var prefix = _isBatchMode
+            ? (_batch.Count > 0
+                ? (Core.L.IsEnglish ? $"Batch: {_batch.Count} files · " : $"批量 {_batch.Count} 个文件　·　")
+                : (Core.L.IsEnglish ? "Batch mode · " : "批量模式　·　"))
+            : "";
+        _summary.Text = $"{prefix}{Core.L.T(enc)}　·　{Core.L.T(rate)}　·　{container}　·　{Core.L.T(audio)}";
     }
 
     private void UpdateRateMode()
@@ -650,7 +926,7 @@ public sealed class VideoPage : UserControl
     private async void OnPickOut(object sender, RoutedEventArgs e)
     {
         if (string.IsNullOrWhiteSpace(_in.Text)) { Ui.ShowError("请先选择视频"); return; }
-        var ext = "." + ((_container.SelectedItem as string) ?? "mp4");
+        var ext = "." + SelectedContainer;
         var name = Path.GetFileNameWithoutExtension(_in.Text) + "_hb";
         var p = await Pick.SaveAsync(name, ext);
         if (p != null) _out.Text = p;
@@ -667,7 +943,7 @@ public sealed class VideoPage : UserControl
         _in.Text = path;
         var dir = Path.GetDirectoryName(path) ?? "";
         var name = Path.GetFileNameWithoutExtension(path);
-        var ext = "." + ((_container.SelectedItem as string) ?? "mp4");
+        var ext = "." + SelectedContainer;
         _out.Text = Cmd.UniquePath(Path.Combine(dir, name + "_hb" + ext));
         _ = LoadInfoAsync(path);
     }
@@ -694,12 +970,27 @@ public sealed class VideoPage : UserControl
         g.Children.Add(_height);
         return g;
     }
+    private void ClearSingleFiles()
+    {
+        _scanVersion++;
+        _in.Text = "";
+        _out.Text = "";
+        _sub.Text = "";
+        _title = null;
+        _srcRatio = 0;
+        _info.Text = "";
+        if (_lockRatio.IsChecked == true) _lockedRatio = EffectiveRatio();
+        UpdateLockLabel();
+    }
+
     private async Task LoadInfoAsync(string path)
     {
+        var version = ++_scanVersion;
         _info.Text = "读取媒体信息…";
         try
         {
             var titles = await HbCore.ScanAsync(path, null, System.Threading.CancellationToken.None);
+            if (version != _scanVersion) return;
 
             _title = titles.OrderByDescending(t => t.Seconds).FirstOrDefault();
             if (_title is null) { _info.Text = "无法读取媒体信息（libhb 没有返回标题）"; return; }
@@ -718,6 +1009,7 @@ public sealed class VideoPage : UserControl
         }
         catch (Exception ex)
         {
+            if (version != _scanVersion) return;
             _info.Text = "读取媒体信息失败：" + ex.Message;
         }
     }
@@ -729,13 +1021,13 @@ public sealed class VideoPage : UserControl
             Input = input,
             Output = output,
             TitleIndex = title?.Index ?? 1,
-            Encoder = HbCatalog.EncoderByName(_encoder.SelectedItem as string)?.Name ?? "x264",
+            Encoder = HbCatalog.EncoderByName(SelectedEncoderLabel)?.Name ?? "x264",
             Speed = _speed.SelectedItem as string ?? "medium",
             Quality = Ui.Val(_quality) > 0 ? Math.Round(Ui.Val(_quality)) : 24,
             Bitrate = ModeName == "quality" ? 0 : Math.Max(1, Ui.IVal(_bitrate)),
             MultiPass = ModeName == "twopass",
             Turbo = false,
-            Container = _container.SelectedItem as string ?? "mp4",
+            Container = SelectedContainer,
             Width = Ui.IVal(_width),
             Height = Ui.IVal(_height),
             KeepResolution = _keep.IsChecked == true,
@@ -764,13 +1056,29 @@ public sealed class VideoPage : UserControl
         return spec;
     }
 
-    private async void OnEncode(object sender, RoutedEventArgs e)
+    private async void OnStartAction(object sender, RoutedEventArgs e)
     {
-        if (sender is Button btn)
+        var btn = sender as Button ?? _encodeBtn;
+        if (btn != null)
         {
             if (!btn.IsEnabled) return;
             btn.IsEnabled = false;
         }
+        try
+        {
+            if (_isBatchMode)
+                await RunBatchAsync();
+            else
+                await RunSingleEncodeAsync();
+        }
+        finally
+        {
+            if (btn != null) btn.IsEnabled = true;
+        }
+    }
+
+    private async Task RunSingleEncodeAsync()
+    {
         try
         {
             if (!HbCore.Available) { Ui.ShowError(HbCore.UnavailableReason); return; }
@@ -807,36 +1115,24 @@ public sealed class VideoPage : UserControl
             App.Trace("encode: exception " + ex.GetType().Name);
             await Ui.ShowDialog("压制失败", ex.Message);
         }
-        finally
-        {
-            if (sender is Button clicked) clicked.IsEnabled = true;
-        }
     }
 
     /// <summary>Soft subtitles and some codecs need Matroska; switch the container instead of failing.</summary>
     private async Task SanitizeForContainerAsync()
     {
-        var container = _container.SelectedItem as string ?? "mp4";
+        var container = SelectedContainer;
         var needsMkv = _subMode.SelectedIndex == 1 || _subMode.SelectedIndex == 2;
         if (needsMkv && container != "mkv")
         {
-            _container.SelectedItem = "mkv";
+            SelectCompatItem(_container, "mkv");
             await Ui.ShowDialog("已自动改为 mkv", "内嵌字幕（软字幕/烧录）需要 mkv 容器，已把容器切换为 mkv。");
-        }
-    }
-
-    private async void OnBatchEncode(object sender, RoutedEventArgs e)
-    {
-        if (sender is Button b)
-        {
-            if (!b.IsEnabled) return;
-            b.IsEnabled = false;
-            try { await RunBatchAsync(); }
-            finally { b.IsEnabled = true; }
             return;
         }
-
-        await RunBatchAsync();
+        if (HbCatalog.GetCompatibility(SelectedEncoderLabel, container) == HbCompatibility.Unsupported)
+        {
+            SelectCompatItem(_container, "mkv");
+            await Ui.ShowDialog("已自动改为 mkv", $"当前编码器 {SelectedEncoderLabel} 与容器 {container} 不兼容，已把容器切换为 mkv。");
+        }
     }
 
     /// <summary>
@@ -849,13 +1145,15 @@ public sealed class VideoPage : UserControl
             if (!HbCore.Available) { Ui.ShowError(HbCore.UnavailableReason); return; }
             if (_batch.Count == 0) { Ui.ShowError("批量列表是空的：先把视频拖进列表，或点「添加」。"); return; }
 
+            await SanitizeForContainerAsync();
+
             _batchOutDir = _batchOut.Text.Trim();
             Persist();
 
             var files = _batch.Where(File.Exists).ToArray();
             if (files.Length == 0) { Ui.ShowError("列表里的文件都不存在或已被移动。"); return; }
 
-            var format = _batchFormat.SelectedItem as string ?? "mp4";
+            var format = SelectedContainer;
             // Snapshot every UI value before the body runs on a worker thread.
             var embedSub = _batchSub.IsChecked == true;
             // 每个文件都是独立窗口，标题里的（i/总数）由我们自己拼，避免失败时后缀错位。
@@ -942,12 +1240,12 @@ public sealed class VideoPage : UserControl
     private void Persist()
     {
         var s = App.Settings;
-        s.HbEncoder = _encoder.SelectedItem as string ?? HbCatalog.EncoderLabels[0];
+        s.HbEncoder = SelectedEncoderLabel;
         s.HbSpeed = _speed.SelectedItem as string ?? "medium";
         s.HbMode = ModeName;
         s.HbQuality = Math.Round(Ui.Val(_quality));
         s.HbBitrate = Ui.IVal(_bitrate);
-        s.HbContainer = _container.SelectedItem as string ?? "mp4";
+        s.HbContainer = SelectedContainer;
         s.HbFpsMode = _fpsMode.SelectedItem as string ?? "常用帧率";
         s.HbFps = _keepFps.IsChecked == true
             ? "保持原帧率"
@@ -962,6 +1260,10 @@ public sealed class VideoPage : UserControl
         s.KeepResolution = _keep.IsChecked == true;
         s.StartFrame = Ui.IVal(_start);
         s.FrameCount = Ui.IVal(_frames);
+        s.VideoBatchMode = _isBatchMode;
+        s.OutputDir = _batchOut.Text.Trim();
+        s.EmbedSubBatch = _batchSub.IsChecked == true;
+        s.BatchFormat = SelectedContainer;
         s.Save();
     }
 }
