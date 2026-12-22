@@ -27,10 +27,11 @@
 ├─ HandBrake.Interop/              HandBrake 上游 C# interop 源码
 ├─ tools/handbrake/                进程内编码所需的 hb.dll 与上游许可证文档
 ├─ scripts/                        PRI 生成、发布裁剪与开发截图辅助脚本
-├─ docs/                           架构与内存规范、历史体检记录、已知问题、版本与发布策略
-├─ .github/                        Pull Request 模板与 Windows 构建 CI
+├─ docs/                           架构与内存规范、历史体检记录、已知问题、版本与发布策略、协作与安全
+├─ .github/                        PR 模板、CODEOWNERS、Dependabot 与 Windows 构建 CI
 ├─ AGENTS.md                       给编码代理的仓库约定与架构红线
 ├─ CONTRIBUTING.md                 参与开发、提交 Issue / PR 的流程
+├─ SECURITY.md                     私密漏洞报告与凭据泄露处理说明
 ├─ CREDITS.md                      原版致谢、第三方组件与许可证说明
 ├─ 使用说明.md                     面向使用者的功能说明
 ├─ Directory.Build.targets         无 Visual Studio 工作负载时的 PRI 构建流程
@@ -74,7 +75,7 @@ dotnet publish .\MarukoToolbox.csproj -c Release -p:Platform=x64 -o dist
 
 ## 贡献与协作
 
-欢迎提交 Issue 和 Pull Request。开始之前请阅读 [CONTRIBUTING.md](CONTRIBUTING.md)、[AGENTS.md](AGENTS.md) 和 [架构与内存规范](docs/架构与内存规范.md)。不要在 Issue、日志或提交中附带个人录屏、绝对路径、令牌等敏感信息。
+欢迎提交 Issue 和 Pull Request。开始之前请阅读 [CONTRIBUTING.md](CONTRIBUTING.md)、[AGENTS.md](AGENTS.md) 和 [架构与内存规范](docs/架构与内存规范.md)。日常协作者使用 `Write` 权限，通过分支和 PR 合入；`main` 要求至少 1 个批准、通过的 `windows-x64` 检查、解决评审对话和线性历史，并禁止删除或强推。GitHub Actions 只允许 GitHub 创建的 Action（或其他经管理员显式允许的来源），并固定到完整提交 SHA；详细边界见 [协作与安全规范](docs/协作与安全.md)。不要在 Issue、日志或提交中附带个人录屏、绝对路径、令牌等敏感信息；漏洞请按 [SECURITY.md](SECURITY.md) 私下报告。
 
 ## 许可与致谢
 

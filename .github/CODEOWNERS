@@ -1,0 +1,14 @@
+# 安全与发布相关路径：自动请求仓库维护者评审。
+# 这不会绕过主分支规则；规则集当前仍要求至少一名有写权限的评审者批准每个 PR。
+/.github/ @TsubasaKotori
+/scripts/ @TsubasaKotori
+/tools/ @TsubasaKotori
+/Core/HbCore.cs @TsubasaKotori
+/Core/Jobs.cs @TsubasaKotori
+/Core/Runner.cs @TsubasaKotori
+/Directory.Build.targets @TsubasaKotori
+/MarukoToolbox.csproj @TsubasaKotori
+/LICENSE @TsubasaKotori
+/CREDITS.md @TsubasaKotori
+/SECURITY.md @TsubasaKotori
+/docs/协作与安全.md @TsubasaKotori

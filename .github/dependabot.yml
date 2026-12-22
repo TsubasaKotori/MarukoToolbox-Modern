@@ -1,0 +1,13 @@
+version: 2
+
+updates:
+  # 工作流把 Action 固定到完整 SHA；由其维护更新 PR，仍须通过 CI 和人工审核。
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    groups:
+      github-actions:
+        patterns:
+          - "*"
+    open-pull-requests-limit: 3
