@@ -100,11 +100,11 @@ public sealed class AudioPage : UserControl
         paramsPanel.Children.Add(_info);
 
         var batchButtons = new StackPanel { Spacing = 6, VerticalAlignment = VerticalAlignment.Top };
-        var addBtn = Ui.Btn("添加", 112);
-        var delBtn = Ui.Btn("删除", 112);
-        var clearBtn = Ui.Btn("清空", 112);
-        var mergeBtn = Ui.Btn("合并音频", 112);
-        var batchGo = Ui.PrimaryBtn("批量压制", 112);
+        var addBtn = Ui.Btn("添加", 104);
+        var delBtn = Ui.Btn("删除", 104);
+        var clearBtn = Ui.Btn("清空", 104);
+        var mergeBtn = Ui.Btn("合并音频", 104);
+        var batchGo = Ui.AccentBtn("批量压制", 112);
 
         addBtn.Click += async (_, _) =>
         {
@@ -122,15 +122,17 @@ public sealed class AudioPage : UserControl
         batchButtons.Children.Add(addBtn);
         batchButtons.Children.Add(delBtn);
         batchButtons.Children.Add(clearBtn);
-        batchButtons.Children.Add(mergeBtn);
-        batchButtons.Children.Add(batchGo);
 
         var batchGrid = Ui.Row(8, (Ui.Star(), _batchList), (Ui.Auto(), batchButtons));
+        var batchFooter = Ui.Row(8,
+            (Ui.Star(), Ui.Hint("新文件生成在源文件目录；编码一致时无损合并，不一致时自动转码拼接。")),
+            (Ui.Auto(), mergeBtn),
+            (Ui.Auto(), batchGo));
 
         Content = Ui.Page(
-            Ui.Group("文件", Ui.VStack(4, _in, _out)),
-            Ui.Group("音频压制", paramsPanel, "支持 AAC / Opus / MP3 / FLAC / ALAC / WAV；自动匹配输出扩展名；可选 EBU R128 响度标准化。"),
-            Ui.Group("批量压制", Ui.VStack(4, Ui.Hint("新文件生成在源文件目录；合并音频在编码一致时无损拼接，不一致时自动转码拼接。"), batchGrid)));
+            Ui.Group("文件", Ui.VStack(6, _in, _out)),
+            Ui.Group("音频压制", paramsPanel, "支持 AAC / Opus / MP3 / FLAC / ALAC / WAV，自动匹配输出扩展名；可选 EBU R128 响度标准化。"),
+            Ui.Group("批量压制", Ui.VStack(8, batchGrid, batchFooter)));
     }
 
     private int Bitrate => int.TryParse(_bitrate.SelectedItem as string, out var v) ? v : 160;

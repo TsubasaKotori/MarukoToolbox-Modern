@@ -47,24 +47,7 @@ public sealed class VideoPage : UserControl
         TextTrimming = TextTrimming.CharacterEllipsis,
         VerticalAlignment = VerticalAlignment.Center,
     };
-    private readonly Border _presetKindBadge = new()
-    {
-        Style = S.AppStyle("BadgeBorderStyle"),
-        VerticalAlignment = VerticalAlignment.Center,
-    };
-    private readonly TextBlock _presetKindText = new()
-    {
-        FontFamily = S.UiFont,
-        FontSize = 11,
-        FontWeight = FontWeights.SemiBold,
-        VerticalAlignment = VerticalAlignment.Center,
-    };
-    private readonly StackPanel _presetSpecRow = new()
-    {
-        Orientation = Orientation.Horizontal,
-        Spacing = 5,
-        VerticalAlignment = VerticalAlignment.Center,
-    };
+    private readonly TextBlock _presetSpecText = Ui.SpecText("");
     private readonly TextBlock _presetDescText = Ui.Hint("");
     private readonly Button _delPresetBtn = Ui.Btn("删除预设", double.NaN);
     private readonly Flyout _presetFlyout = new()
@@ -73,13 +56,13 @@ public sealed class VideoPage : UserControl
     };
     private readonly ScrollViewer _presetFlyoutScroll = new()
     {
-        MaxHeight = 450,
+        MaxHeight = 460,
         VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
         HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
     };
-    private readonly StackPanel _presetFlyoutList = new() { Spacing = 2, Width = 440 };
+    private readonly StackPanel _presetFlyoutList = new() { Spacing = 2, Width = 468 };
 
-    private readonly ComboBox _engine = Ui.Combo("FFmpeg（默认，全功能）", "HandBrake（可选，软编）");
+    private readonly ComboBox _engine = Ui.Combo("FFmpeg（默认）", "HandBrake（可选）");
 
     private readonly PathRow _in = new("视频");
     private readonly PathRow _out = new("输出");
@@ -287,6 +270,8 @@ public sealed class VideoPage : UserControl
         _endTime.Text = st.VideoEndTime;
         _startTime.Width = 106;
         _endTime.Width = 106;
+        Ui.Tabular(_startTime);
+        Ui.Tabular(_endTime);
 
         _hdrToSdr.IsChecked = s.HdrToSdr;
         _deinterlace.IsChecked = s.Deinterlace;
@@ -399,13 +384,16 @@ public sealed class VideoPage : UserControl
         _batchSub.Checked += (_, _) => UpdateSummary();
         _batchSub.Unchecked += (_, _) => UpdateSummary();
 
-        // ---- Fluent Preset Bar (single clean card, no duplicate header, categorized flyout) ----
+        // ---- Preset Bar (clean single card, borderless tabular specs, categorized flyout) ----
         double lbl = L.IsEnglish ? 104 : 78;
-        const double ctl = 260;
+        const double ctl = 264;
+        const double colGap = 20;
+        double subLbl = L.IsEnglish ? 92 : 72;
 
+        _presetGlyph.Opacity = 0.82;
         _presetBtn.Content = Ui.HStack(8, _presetGlyph, _presetTitleText);
-        _presetKindBadge.Child = _presetKindText;
         _presetDescText.TextTrimming = TextTrimming.CharacterEllipsis;
+        _presetDescText.Opacity = 0.85;
 
         _presetFlyoutScroll.Content = _presetFlyoutList;
         _presetFlyout.Content = _presetFlyoutScroll;
@@ -425,22 +413,21 @@ public sealed class VideoPage : UserControl
         var presetTopRow = Ui.Row(8,
             (Ui.Px(lbl), Ui.Label("压制方案", 0, true)),
             (Ui.Star(), _presetBtn),
-            (Ui.Auto(), _presetKindBadge),
             (Ui.Auto(), savePresetBtn),
             (Ui.Auto(), _delPresetBtn));
 
-        var presetMetaRow = new Grid { ColumnSpacing = 8, Margin = new Thickness(lbl + 8, 5, 0, 0) };
+        var presetMetaRow = new Grid { ColumnSpacing = 12, Margin = new Thickness(lbl + 8, 6, 0, 0) };
         presetMetaRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         presetMetaRow.ColumnDefinitions.Add(new ColumnDefinition { Width = Ui.Star() });
-        Grid.SetColumn(_presetSpecRow, 0);
+        Grid.SetColumn(_presetSpecText, 0);
         Grid.SetColumn(_presetDescText, 1);
-        presetMetaRow.Children.Add(_presetSpecRow);
+        presetMetaRow.Children.Add(_presetSpecText);
         presetMetaRow.Children.Add(_presetDescText);
 
         var presetCard = new Border
         {
             Style = S.AppStyle("CardBorderStyle"),
-            Padding = new Thickness(12, 10, 12, 10),
+            Padding = new Thickness(16, 12, 16, 12),
             Child = Ui.VStack(0, presetTopRow, presetMetaRow),
         };
 
@@ -619,42 +606,43 @@ public sealed class VideoPage : UserControl
         _keepFps.Checked += (_, _) => { UpdateFpsControls(); OnEncodingParamChanged(); };
         _keepFps.Unchecked += (_, _) => { UpdateFpsControls(); OnEncodingParamChanged(); };
 
-        var videoRows = new StackPanel { Spacing = 6 };
+        var videoRows = new StackPanel { Spacing = 8 };
         videoRows.Children.Add(Ui.Row(8,
             (Ui.Px(lbl), Ui.Label("压制引擎")), (Ui.Px(ctl), _engine),
-            (Ui.Px(14), Ui.Label("")),
-            (Ui.Px(56), Ui.Label("容器")), (Ui.Px(120), _container),
-            (Ui.Star(), Ui.Label(""))));
+            (Ui.Px(colGap), new Border()),
+            (Ui.Px(subLbl), Ui.Label("容器")), (Ui.Px(140), _container),
+            (Ui.Star(), new Border())));
 
         videoRows.Children.Add(Ui.Row(8,
             (Ui.Px(lbl), Ui.Label("编码器")), (Ui.Px(ctl), _encoder),
-            (Ui.Px(14), Ui.Label("")),
-            (Ui.Px(56), Ui.Label("速度")), (Ui.Px(150), _speed),
-            (Ui.Star(), Ui.Label(""))));
+            (Ui.Px(colGap), new Border()),
+            (Ui.Px(subLbl), Ui.Label("速度")), (Ui.Px(140), _speed),
+            (Ui.Star(), new Border())));
 
         videoRows.Children.Add(Ui.Row(8,
             (Ui.Px(lbl), Ui.Label("码率控制")), (Ui.Px(ctl), _rateMode),
-            (Ui.Px(14), Ui.Label("")),
-            (Ui.Px(76), _rateLabel), (Ui.Px(124), _rateValueHost),
+            (Ui.Px(colGap), new Border()),
+            (Ui.Px(subLbl), _rateLabel), (Ui.Px(140), _rateValueHost),
             (Ui.Star(), _targetHint)));
 
         videoRows.Children.Add(Ui.Row(8,
             (Ui.Px(lbl), Ui.Label("帧率")), (Ui.Px(ctl), Ui.HStack(6, _fpsMode, fpsHost)),
-            (Ui.Px(14), Ui.Label("")),
+            (Ui.Px(colGap), new Border()),
             (Ui.Star(), _keepFps)));
 
         videoRows.Children.Add(Ui.Row(8,
             (Ui.Px(lbl), Ui.Label("分辨率")), (Ui.Px(ctl), MakeResolutionHost()),
-            (Ui.Px(14), Ui.Label("")),
+            (Ui.Px(colGap), new Border()),
             (Ui.Star(), Ui.HStack(12, _lockRatio, _keep))));
 
         // ---- Audio card ----
-        var audioRows = new StackPanel { Spacing = 6 };
+        var audioRows = new StackPanel { Spacing = 8 };
         audioRows.Children.Add(Ui.Row(8,
-            (Ui.Px(lbl), Ui.Label("音频处理")), (Ui.Px(176), _audioMode),
-            (Ui.Px(68), Ui.Label("音频码率")), (Ui.Px(88), _audioBitrate),
+            (Ui.Px(lbl), Ui.Label("音频处理")), (Ui.Px(ctl), _audioMode),
+            (Ui.Px(colGap), new Border()),
+            (Ui.Px(subLbl), Ui.Label("音频码率")), (Ui.Px(88), _audioBitrate),
             (Ui.Auto(), Ui.Label("kbps")),
-            (Ui.Px(12), Ui.Label("")),
+            (Ui.Px(16), new Border()),
             (Ui.Auto(), Ui.Label("音轨")), (Ui.Star(), _audioTrack)));
 
         // ---- Range, Subtitles & Enhancements card ----
@@ -676,7 +664,7 @@ public sealed class VideoPage : UserControl
         var detectCropBtn = Ui.Btn("自动检测黑边", 112);
         detectCropBtn.Click += OnDetectCrop;
 
-        var rangeRows = new StackPanel { Spacing = 6 };
+        var rangeRows = new StackPanel { Spacing = 8 };
         rangeRows.Children.Add(Ui.Row(8,
             (Ui.Px(lbl), Ui.Label("范围与字幕")), (Ui.Px(120), _rangeMode), (Ui.Star(), rangeHost)));
         rangeRows.Children.Add(Ui.Row(8,
@@ -994,7 +982,7 @@ public sealed class VideoPage : UserControl
         item.IsEnabled = true;
         item.Opacity = level == EncoderCompatibility.Unsupported ? 0.45 : 1.0;
 
-        var displayText = level == EncoderCompatibility.Warning ? $"{L.T(rawLabel)} ⚠" : L.T(rawLabel);
+        var displayText = level == EncoderCompatibility.Warning ? $"{L.T(rawLabel)} ({L.T("不推荐")})" : L.T(rawLabel);
         if (!Equals(item.Content, displayText))
         {
             item.Content = displayText;
@@ -1100,37 +1088,22 @@ public sealed class VideoPage : UserControl
 
     private void UpdatePresetBarVisuals()
     {
-        _presetSpecRow.Children.Clear();
-
         if (_activePreset is { } p)
         {
             _presetGlyph.Glyph = string.IsNullOrWhiteSpace(p.IconGlyph) ? "\uE734" : p.IconGlyph;
             _presetTitleText.Text = p.DisplayName;
-            _presetKindText.Text = p.BuiltIn ? L.T("内置") : L.T("我的预设");
-            _presetKindText.Style = S.AppStyle("AccentTextStyle");
             _delPresetBtn.Visibility = p.BuiltIn ? Visibility.Collapsed : Visibility.Visible;
-
-            foreach (var tag in p.SpecTags())
-                _presetSpecRow.Children.Add(Ui.Badge(tag));
-
-            _presetDescText.Text = string.IsNullOrWhiteSpace(p.DisplayDescription)
-                ? ""
-                : p.DisplayDescription;
+            _presetSpecText.Text = p.SpecSummary();
+            _presetDescText.Text = string.IsNullOrWhiteSpace(p.DisplayDescription) ? "" : p.DisplayDescription;
         }
         else
         {
             _presetGlyph.Glyph = "\uE70F"; // Edit
             _presetTitleText.Text = L.T("自定义");
-            _presetKindText.Text = L.T("自定义");
-            _presetKindText.Style = S.AppStyle("HintTextStyle");
             _delPresetBtn.Visibility = Visibility.Collapsed;
-
-            // Show live compact spec pills for the current manual settings
             var live = SnapshotToPreviewPreset(CapturePresetSnapshot());
-            foreach (var tag in live.SpecTags())
-                _presetSpecRow.Children.Add(Ui.Badge(tag));
-
-            _presetDescText.Text = L.T("已手动修改参数 — 点击右侧「保存预设」可存为专属方案");
+            _presetSpecText.Text = live.SpecSummary();
+            _presetDescText.Text = L.T("当前为手动参数");
         }
     }
 
@@ -1166,8 +1139,8 @@ public sealed class VideoPage : UserControl
         _presetFlyoutList.Children.Add(BuildFlyoutPresetItem(
             glyph: "\uE70F",
             title: L.T("自定义"),
-            description: L.T("手动自由调整下方编码参数"),
-            tags: Array.Empty<string>(),
+            description: L.T("自由调整下方编码参数"),
+            specText: "",
             isSelected: isCustom,
             onClick: () =>
             {
@@ -1190,7 +1163,7 @@ public sealed class VideoPage : UserControl
                 FontSize = 11.5,
                 FontWeight = FontWeights.SemiBold,
                 Style = S.AppStyle("HintTextStyle"),
-                Margin = new Thickness(10, 6, 8, 2),
+                Margin = new Thickness(12, 8, 8, 3),
             };
             _presetFlyoutList.Children.Add(catHeader);
 
@@ -1201,8 +1174,8 @@ public sealed class VideoPage : UserControl
                 var rowBtn = BuildFlyoutPresetItem(
                     glyph: string.IsNullOrWhiteSpace(p.IconGlyph) ? "\uE734" : p.IconGlyph,
                     title: p.DisplayName,
-                    description: string.IsNullOrWhiteSpace(p.DisplayDescription) ? p.SpecSummary() : p.DisplayDescription,
-                    tags: p.SpecTags().Take(3).ToArray(),
+                    description: p.DisplayDescription,
+                    specText: p.FlyoutSpecText(),
                     isSelected: selected,
                     onClick: () =>
                     {
@@ -1212,22 +1185,7 @@ public sealed class VideoPage : UserControl
 
                 if (!p.BuiltIn)
                 {
-                    var delBtn = new Button
-                    {
-                        Content = new FontIcon
-                        {
-                            Glyph = "\uE74D",
-                            FontFamily = new FontFamily("Segoe Fluent Icons"),
-                            FontSize = 12,
-                        },
-                        Width = 30,
-                        Height = 30,
-                        Padding = new Thickness(0),
-                        Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent),
-                        BorderThickness = new Thickness(0),
-                        VerticalAlignment = VerticalAlignment.Center,
-                    };
-                    Ui.SetTip(delBtn, "删除预设");
+                    var delBtn = Ui.IconBtn("\uE74D", "删除预设", 28, 12);
                     delBtn.Click += (_, _) =>
                     {
                         if (Presets.DeleteCustom(p.Name))
@@ -1257,7 +1215,7 @@ public sealed class VideoPage : UserControl
         string glyph,
         string title,
         string description,
-        IReadOnlyList<string> tags,
+        string specText,
         bool isSelected,
         Action onClick)
     {
@@ -1267,20 +1225,15 @@ public sealed class VideoPage : UserControl
             Opacity = isSelected ? 1 : 0,
             Margin = new Thickness(0, 0, 2, 0),
         };
-        var icon = new FontIcon
-        {
-            Glyph = glyph,
-            FontFamily = new FontFamily("Segoe Fluent Icons"),
-            FontSize = 14,
-            VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(2, 0, 4, 0),
-        };
+        var icon = Ui.Icon(glyph, 13, isSelected ? 0.95 : 0.72);
+        icon.Margin = new Thickness(2, 0, 4, 0);
+
         var titleTb = new TextBlock
         {
             Text = title,
             FontFamily = S.UiFont,
             FontSize = 13,
-            FontWeight = FontWeights.SemiBold,
+            FontWeight = isSelected ? FontWeights.SemiBold : FontWeights.Normal,
             TextTrimming = TextTrimming.CharacterEllipsis,
             VerticalAlignment = VerticalAlignment.Center,
         };
@@ -1294,27 +1247,18 @@ public sealed class VideoPage : UserControl
             MaxLines = 1,
         };
 
-        var tagRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4, VerticalAlignment = VerticalAlignment.Center };
-        foreach (var t in tags) tagRow.Children.Add(Ui.Badge(t));
-        if (isSelected)
-        {
-            tagRow.Children.Add(new FontIcon
-            {
-                Glyph = "\uE73E", // CheckMark
-                FontFamily = new FontFamily("Segoe Fluent Icons"),
-                FontSize = 12,
-                VerticalAlignment = VerticalAlignment.Center,
-                Margin = new Thickness(4, 0, 0, 0),
-            });
-        }
-
-        var topLine = new Grid { ColumnSpacing = 8 };
+        var topLine = new Grid { ColumnSpacing = 12 };
         topLine.ColumnDefinitions.Add(new ColumnDefinition { Width = Ui.Star() });
         topLine.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         Grid.SetColumn(titleTb, 0);
-        Grid.SetColumn(tagRow, 1);
         topLine.Children.Add(titleTb);
-        topLine.Children.Add(tagRow);
+        if (!string.IsNullOrWhiteSpace(specText))
+        {
+            var specTb = Ui.SpecText(specText);
+            specTb.HorizontalAlignment = HorizontalAlignment.Right;
+            Grid.SetColumn(specTb, 1);
+            topLine.Children.Add(specTb);
+        }
 
         var textCol = new StackPanel { Spacing = 2 };
         textCol.Children.Add(topLine);
@@ -1440,9 +1384,9 @@ public sealed class VideoPage : UserControl
         var previewSpec = SnapshotToPreviewPreset(snap).SpecSummary();
 
         var nameBox = Ui.Text(_activePreset is { BuiltIn: false } cur ? cur.Name : "");
-        nameBox.PlaceholderText = L.T("例如：我的 B站 4K 高画质");
+        nameBox.PlaceholderText = L.T("例如：4K 收藏预设");
         var descBox = Ui.Text(_activePreset is { BuiltIn: false } cur2 ? cur2.Description : "");
-        descBox.PlaceholderText = L.T("可选：记录用途或参数特点");
+        descBox.PlaceholderText = L.T("可选：用途备注");
 
         var content = new StackPanel
         {
@@ -1476,7 +1420,7 @@ public sealed class VideoPage : UserControl
         var saved = new EncodingPreset
         {
             Name = name,
-            Category = "我的预设",
+            Category = "自定义预设",
             Description = descBox.Text.Trim(),
             IconGlyph = "\uE728",
             BuiltIn = false,
@@ -1837,7 +1781,7 @@ public sealed class VideoPage : UserControl
         _infoBadgeRow.Children.Clear();
         if (mi.Video is { } v)
         {
-            _infoBadgeRow.Children.Add(Ui.Badge(v.Codec.ToUpperInvariant(), accent: true));
+            _infoBadgeRow.Children.Add(Ui.Badge(v.Codec.ToUpperInvariant()));
             if (v.EffectiveBitDepth > 8) _infoBadgeRow.Children.Add(Ui.Badge($"{v.EffectiveBitDepth}bit"));
             if (v.IsHdr) _infoBadgeRow.Children.Add(Ui.Badge(v.HdrLabel, accent: true));
 
@@ -2244,8 +2188,7 @@ public sealed class VideoPage : UserControl
         name.TextTrimming = TextTrimming.CharacterEllipsis;
         ToolTipService.SetToolTip(name, path);
 
-        var del = Ui.Btn("✕", 26);
-        del.MinWidth = 26; del.Height = 26; del.MinHeight = 26; del.Padding = new Thickness(0);
+        var del = Ui.IconBtn("\uE711", "移除", 26, 10);
         del.Click += (_, _) => _batch.Remove(path);
 
         Grid.SetColumn(name, 0);

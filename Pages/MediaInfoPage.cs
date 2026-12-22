@@ -74,7 +74,7 @@ public sealed class MediaInfoPage : UserControl
         _copyMdBtn.Click += (_, _) => Ui.CopyToClipboard(_markdown);
         _playBtn.Click += (_, _) => Play();
 
-        var root = new Grid { Padding = new Thickness(14, 8, 14, 10), RowSpacing = 8 };
+        var root = new Grid { Padding = new Thickness(20, 14, 20, 20), RowSpacing = 12 };
         root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         root.RowDefinitions.Add(new RowDefinition { Height = Ui.Star() });
 
@@ -193,7 +193,7 @@ public sealed class MediaInfoPage : UserControl
 
         if (mi.Video is { } v0)
         {
-            _badgeRow.Children.Add(Ui.Badge(v0.Codec.ToUpperInvariant(), accent: true));
+            _badgeRow.Children.Add(Ui.Badge(v0.Codec.ToUpperInvariant()));
             if (v0.Width > 0 && v0.Height > 0) _badgeRow.Children.Add(Ui.Badge($"{v0.Width}×{v0.Height}"));
             if (v0.Fps > 0) _badgeRow.Children.Add(Ui.Badge($"{v0.Fps:0.###} fps"));
             if (v0.EffectiveBitDepth > 0) _badgeRow.Children.Add(Ui.Badge($"{v0.EffectiveBitDepth}bit"));
@@ -202,7 +202,7 @@ public sealed class MediaInfoPage : UserControl
         if (mi.Audios.Count > 0)
             _badgeRow.Children.Add(Ui.Badge($"{mi.Audios[0].Codec.ToUpperInvariant()} {mi.Audios[0].Channels}ch"));
         if (mi.Subs.Count > 0)
-            _badgeRow.Children.Add(Ui.Badge($"SUB ×{mi.Subs.Count}"));
+            _badgeRow.Children.Add(Ui.Badge(L.IsEnglish ? $"Sub ×{mi.Subs.Count}" : $"字幕 ×{mi.Subs.Count}"));
 
         var plain = new StringBuilder();
         var md = new StringBuilder();
@@ -335,14 +335,14 @@ public sealed class MediaInfoPage : UserControl
         g.ColumnDefinitions.Add(new ColumnDefinition { Width = Ui.Star() });
         var k = Ui.Hint(key);
         k.TextWrapping = TextWrapping.NoWrap;
-        var v = new TextBlock
+        var v = Ui.Tabular(new TextBlock
         {
             Text = string.IsNullOrEmpty(value) ? "-" : value,
             FontFamily = S.UiFont,
             FontSize = S.FontSize,
             TextWrapping = TextWrapping.Wrap,
             IsTextSelectionEnabled = true,
-        };
+        });
         Grid.SetColumn(k, 0);
         Grid.SetColumn(v, 1);
         g.Children.Add(k);

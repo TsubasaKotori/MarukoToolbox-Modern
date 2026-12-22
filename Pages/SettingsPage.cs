@@ -26,7 +26,7 @@ public sealed class SettingsPage : UserControl
     private readonly TextBlock _ffmpegStatus = Ui.Hint("");
     private readonly ProgressBar _dlBar = new() { Minimum = 0, Maximum = 1, Height = 5, Visibility = Visibility.Collapsed };
 
-    private readonly ComboBox _engine = Ui.Combo("FFmpeg（默认，全功能）", "HandBrake（可选，软编）");
+    private readonly ComboBox _engine = Ui.Combo("FFmpeg（默认）", "HandBrake（可选）");
     private readonly ComboBox _hwdec = Ui.Combo("auto", "none", "d3d11va", "cuda", "qsv");
     private readonly NumBox _concurrent = Ui.Num(1, 1, 4, 1, 80);
     private readonly ComboBox _priority = Ui.Combo("低", "普通", "较高");
@@ -35,7 +35,7 @@ public sealed class SettingsPage : UserControl
 
     private readonly ComboBox _postAction = Ui.Combo("无动作", "打开输出目录", "播放提示音", "自动关机（30秒倒计时）", "系统休眠");
     private readonly NumBox _retry = Ui.Num(0, 0, 10, 1, 80);
-    private readonly CheckBox _cleanupTemp = Ui.Chk("退出时自动清理临时文件", true);
+    private readonly ToggleSwitch _cleanupTemp = new() { OnContent = "", OffContent = "", MinWidth = 0, IsOn = true };
     private readonly TextBlock _info = Ui.Hint("");
 
     private bool _downloading;
@@ -71,7 +71,7 @@ public sealed class SettingsPage : UserControl
             App.Settings.Theme = picked;
             App.Settings.Save();
             App.Window?.ApplyTheme();
-            _info.Text = L.F("外观已切换为：{0}（无需重建页面）", "Theme switched to: {0}", L.T(picked));
+            _info.Text = L.F("外观已切换：{0}", "Theme: {0}", L.T(picked));
         };
 
         _ffmpeg.Button.Click += async (_, _) => { var p = await Pick.FileAsync(new[] { ".exe" }); if (p != null) _ffmpeg.Text = p; };
@@ -81,7 +81,7 @@ public sealed class SettingsPage : UserControl
         _hbCli.Button.Click += async (_, _) => { var p = await Pick.FileAsync(new[] { ".exe" }); if (p != null) _hbCli.Text = p; };
         _mediaInfo.Button.Click += async (_, _) => { var p = await Pick.FileAsync(new[] { ".dll" }); if (p != null) _mediaInfo.Text = p; };
 
-        var dlBtn = Ui.PrimaryBtn("一键下载 FFmpeg", 148);
+        var dlBtn = Tools.HasFfmpeg ? Ui.Btn("下载 FFmpeg", 128) : Ui.AccentBtn("下载 FFmpeg", 128);
         dlBtn.Click += async (_, _) => await DownloadFfmpegAsync(dlBtn);
 
         var rescanBtn = Ui.Btn("重新检测硬件", 116);
@@ -94,7 +94,7 @@ public sealed class SettingsPage : UserControl
             rescanBtn.IsEnabled = true;
         };
 
-        var saveBtn = Ui.PrimaryBtn("保存设置", 104);
+        var saveBtn = Ui.AccentBtn("保存设置", 104);
         saveBtn.Click += (_, _) => Save();
 
         var resetBtn = Ui.Btn("还原默认设置", 116);
@@ -135,42 +135,53 @@ public sealed class SettingsPage : UserControl
             catch (Exception ex) { Ui.ShowError(ex.Message); }
         };
 
-        // ---- Section 1: Appearance & Language ----
-        var appearance = Ui.VStack(2,
-            Ui.SettingsCard("\uE775", "界面语言", "切换后立即生效，保留当前表单与队列", _lang),
-            Ui.SettingsCard("\uE790", "外观", "跟随系统浅色/深色，实时热切换不清空页面状态", _theme));
+        // ---- Section 1: Appearance & Language (flat SettingsCards, zero nested cards) ----
+        var appearanceSection = Ui.VStack(6,
+            Ui.SectionTitle("外观与语言"),
+            Ui.SettingsCard("\uE775", "界面语言", "切换后立即生效", _lang),
+            Ui.SettingsCard("\uE790", "外观", "浅色、深色或跟随系统", _theme));
 
         // ---- Section 2: Component Center ----
-        var compPanel = Ui.VStack(5,
+        var compPanel = Ui.VStack(8,
             Ui.Row(8, (Ui.Auto(), dlBtn), (Ui.Auto(), rescanBtn), (Ui.Star(), _ffmpegStatus)),
             _dlBar,
-            Ui.Row(8, (Ui.Px(124), Ui.Label("ffmpeg.exe")), (Ui.Star(), _ffmpeg)),
-            Ui.Row(8, (Ui.Px(124), Ui.Label("ffprobe.exe")), (Ui.Star(), _ffprobe)),
-            Ui.Row(8, (Ui.Px(124), Ui.Label("预览播放器")), (Ui.Star(), _player)),
-            Ui.Row(8, (Ui.Px(124), Ui.Label("mkvmerge (可选)")), (Ui.Star(), _mkvmerge)),
-            Ui.Row(8, (Ui.Px(124), Ui.Label("HandBrakeCLI (可选)")), (Ui.Star(), _hbCli)),
-            Ui.Row(8, (Ui.Px(124), Ui.Label("MediaInfo.dll (可选)")), (Ui.Star(), _mediaInfo)));
+            Ui.Row(8, (Ui.Px(132), Ui.Label("ffmpeg.exe")), (Ui.Star(), _ffmpeg)),
+            Ui.Row(8, (Ui.Px(132), Ui.Label("ffprobe.exe")), (Ui.Star(), _ffprobe)),
+            Ui.Row(8, (Ui.Px(132), Ui.Label("预览播放器")), (Ui.Star(), _player)),
+            Ui.Row(8, (Ui.Px(132), Ui.Label("mkvmerge (可选)")), (Ui.Star(), _mkvmerge)),
+            Ui.Row(8, (Ui.Px(132), Ui.Label("HandBrakeCLI (可选)")), (Ui.Star(), _hbCli)),
+            Ui.Row(8, (Ui.Px(132), Ui.Label("MediaInfo.dll (可选)")), (Ui.Star(), _mediaInfo)));
 
-        // ---- Section 3: Engine & Performance ----
-        var perf = Ui.VStack(4,
-            Ui.SettingsCard("\uE950", "默认视频引擎", "默认全功能 FFmpeg 进程隔离；HandBrake 按需懒加载（日常零内存占用）", _engine),
-            Ui.SettingsCard("\uE7F4", "硬件解码", "硬件编码时可配合 auto / d3d11va / cuda / qsv 加速解码", _hwdec),
-            Ui.SettingsCard("\uE9D9", "任务并发数", "同时执行的 FFmpeg 任务数量（1–4；libhb 始终串行）", _concurrent),
-            Ui.SettingsCard("\uEC4A", "进程优先级", "调低优先级可在后台压制时保持桌面与游戏流畅", _priority),
-            Ui.Row(8, (Ui.Px(124), Ui.Label("全局线程数")), (Ui.Px(92), _threads), (Ui.Star(), Ui.Hint("0 为自动"))),
-            Ui.Row(8, (Ui.Px(124), Ui.Label("全局附加 FFmpeg 参数")), (Ui.Star(), _customArgs)));
+        // ---- Section 3: Engine & Performance (flat SettingsCards) ----
+        _customArgs.Width = 240;
+        var perfSection = Ui.VStack(6,
+            Ui.SectionTitle("引擎与性能"),
+            Ui.SettingsCard("\uE950", "默认视频引擎", "默认使用 FFmpeg 独立进程；HandBrake 按需加载", _engine),
+            Ui.SettingsCard("\uE7F4", "硬件解码", "配合硬件编码使用的解码后端", _hwdec),
+            Ui.SettingsCard("\uE9D9", "任务并发数", "同时运行的 FFmpeg 任务数（1–4）", _concurrent),
+            Ui.SettingsCard("\uEC4A", "进程优先级", "控制编码进程的系统调度优先级", _priority),
+            Ui.SettingsCard("\uE95F", "全局线程数", "0 为自动", _threads),
+            Ui.SettingsCard("\uE756", "全局附加 FFmpeg 参数", "", _customArgs));
 
-        // ---- Section 4: Queue & Post-Actions ----
-        var queuePanel = Ui.VStack(4,
-            Ui.SettingsCard("\uE7E8", "队列全部完成后", "批量/单任务全部成功结束后自动执行", _postAction),
-            Ui.Row(8, (Ui.Px(124), Ui.Label("批量失败重试次数")), (Ui.Px(84), _retry), (Ui.Star(), _cleanupTemp)));
+        // ---- Section 4: Queue & Post-Actions (flat SettingsCards) ----
+        var queueSection = Ui.VStack(6,
+            Ui.SectionTitle("队列与收尾"),
+            Ui.SettingsCard("\uE7E8", "队列全部完成后", "任务全部结束后的收尾操作", _postAction),
+            Ui.SettingsCard("\uE72C", "批量失败重试次数", "", _retry),
+            Ui.SettingsCard("\uE74D", "退出时自动清理临时文件", "", _cleanupTemp));
+
+        // ---- Footer: left utility buttons, right primary actions ----
+        var footerRow = Ui.Row(8,
+            (Ui.Auto(), Ui.HStack(6, openLogsBtn, viewCrashBtn, delLogsBtn)),
+            (Ui.Star(), new Border()),
+            (Ui.Auto(), Ui.HStack(8, resetBtn, saveBtn)));
 
         Content = Ui.Page(
-            Ui.Group("外观与语言", appearance),
-            Ui.Group("组件中心", compPanel, "留空路径则自动从工具目录与 PATH 探测；缺少 FFmpeg 可一键自动下载官方版本。"),
-            Ui.Group("引擎与性能", perf),
-            Ui.Group("队列与收尾", queuePanel),
-            Ui.VStack(6, Ui.HStack(8, saveBtn, resetBtn, openLogsBtn, viewCrashBtn, delLogsBtn), _info));
+            appearanceSection,
+            Ui.Group("组件中心", compPanel, "留空路径则自动从工具目录与 PATH 探测；缺少 FFmpeg 可自动下载官方版本。"),
+            perfSection,
+            queueSection,
+            Ui.VStack(6, footerRow, _info));
 
         RefreshComponentStatus();
     }
@@ -205,7 +216,7 @@ public sealed class SettingsPage : UserControl
             _ => 0,
         };
         _retry.Value = s.BatchRetryCount;
-        _cleanupTemp.IsChecked = s.CleanupTempOnExit;
+        _cleanupTemp.IsOn = s.CleanupTempOnExit;
         RefreshComponentStatus();
     }
 
@@ -282,7 +293,7 @@ public sealed class SettingsPage : UserControl
             _ => "none",
         };
         s.BatchRetryCount = Ui.IVal(_retry);
-        s.CleanupTempOnExit = _cleanupTemp.IsChecked == true;
+        s.CleanupTempOnExit = _cleanupTemp.IsOn;
         s.Save();
 
         Tools.Refresh(s);

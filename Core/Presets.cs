@@ -31,7 +31,7 @@ public sealed class EncodingPreset
 {
     public string Name { get; set; } = "";
     public string NameEn { get; set; } = "";
-    public string Category { get; set; } = "我的预设";
+    public string Category { get; set; } = "自定义预设";
     public string Description { get; set; } = "";
     public string DescriptionEn { get; set; } = "";
     public string IconGlyph { get; set; } = "\uE734"; // Star
@@ -113,6 +113,9 @@ public sealed class EncodingPreset
 
     public string SpecSummary() => string.Join(" · ", SpecTags());
 
+    /// <summary>Compact 3-token specification readout for the flyout right column (no redundancy with title).</summary>
+    public string FlyoutSpecText() => string.Join(" · ", SpecTags().Take(3));
+
     /// <summary>True only when every encoding parameter in <paramref name="snap"/> matches this preset exactly.</summary>
     public bool Matches(PresetSnapshot snap)
     {
@@ -192,7 +195,7 @@ public sealed class EncodingPreset
 /// <summary>Built-in categorized MarukoToolbox presets + user custom preset persistence.</summary>
 public static class Presets
 {
-    public static readonly string[] CategoryOrder = { "通用与投稿", "硬件极速", "动漫与专项", "我的预设" };
+    public static readonly string[] CategoryOrder = { "常用", "硬件加速", "专项", "自定义预设" };
 
     private static readonly JsonSerializerOptions JsonOpts = new() { WriteIndented = true, PropertyNameCaseInsensitive = true };
 
@@ -200,14 +203,14 @@ public static class Presets
 
     public static IReadOnlyList<EncodingPreset> BuiltIns { get; } = new List<EncodingPreset>
     {
-        // ---- 通用与投稿 ----
+        // ---- 常用 ----
         new()
         {
-            Name = "通用兼容 · H.264",
-            NameEn = "Universal Balanced · H.264",
-            Category = "通用与投稿",
-            Description = "全平台/浏览器/播放器零兼容问题，画质与体积均衡",
-            DescriptionEn = "Plays everywhere with balanced visual quality and file size",
+            Name = "日常通用",
+            NameEn = "General Balanced",
+            Category = "常用",
+            Description = "兼顾画质、体积与播放器兼容性",
+            DescriptionEn = "Balanced quality, size, and playback compatibility",
             IconGlyph = "\uE714", // Video
             BuiltIn = true,
             EncoderId = "x264",
@@ -220,11 +223,11 @@ public static class Presets
         },
         new()
         {
-            Name = "B站 / YouTube 高画质 · HEVC 10bit",
-            NameEn = "High-Quality Upload · HEVC 10bit",
-            Category = "通用与投稿",
-            Description = "10bit 抑制暗部色带，适合高码率投稿与画质收藏",
-            DescriptionEn = "10-bit reduces banding; ideal for Bilibili/YouTube upload & archiving",
+            Name = "高画质投稿",
+            NameEn = "High-Quality Upload",
+            Category = "常用",
+            Description = "高码率投稿，减少暗部色带",
+            DescriptionEn = "High-bitrate upload with reduced dark banding",
             IconGlyph = "\uE734", // FavoriteStar
             BuiltIn = true,
             EncoderId = "x265_10bit",
@@ -237,11 +240,11 @@ public static class Presets
         },
         new()
         {
-            Name = "极致省体积归档 · SVT-AV1 10bit",
-            NameEn = "Ultra-Compact Archive · SVT-AV1 10bit",
-            Category = "通用与投稿",
-            Description = "新一代高压缩率，适合本地收藏与网盘长期存储",
-            DescriptionEn = "Next-gen compression ratio for long-term local or cloud storage",
+            Name = "省体积归档",
+            NameEn = "Compact Archive",
+            Category = "常用",
+            Description = "高压缩比，适合本地长期存档",
+            DescriptionEn = "High compression ratio for long-term storage",
             IconGlyph = "\uE7B8", // Package
             BuiltIn = true,
             EncoderId = "svt_av1_10bit",
@@ -254,11 +257,11 @@ public static class Presets
         },
         new()
         {
-            Name = "1080p 统一规格 · H.264",
-            NameEn = "Standard 1080p · H.264",
-            Category = "通用与投稿",
-            Description = "将 2K/4K 录屏统一缩放到 1920×1080，兼顾清晰度与上传速度",
-            DescriptionEn = "Downscales 2K/4K captures cleanly to 1920×1080 for fast sharing",
+            Name = "统一缩放输出",
+            NameEn = "Standard Downscale",
+            Category = "常用",
+            Description = "高分片源统一缩放至全高清",
+            DescriptionEn = "Downscales high-res footage to Full HD",
             IconGlyph = "\uE7F4", // TVMonitor
             BuiltIn = true,
             EncoderId = "x264",
@@ -273,14 +276,14 @@ public static class Presets
             AudioBitrate = 192,
         },
 
-        // ---- 硬件极速 ----
+        // ---- 硬件加速 ----
         new()
         {
-            Name = "GPU 极速压制 · H.264",
-            NameEn = "GPU Fast Encode · H.264",
-            Category = "硬件极速",
-            Description = "自动调用本机 NVENC / QSV / AMF 显卡加速，秒级出片",
-            DescriptionEn = "Auto-selects verified NVENC / QSV / AMF for rapid turnaround",
+            Name = "显卡快速压制",
+            NameEn = "Hardware Fast",
+            Category = "硬件加速",
+            Description = "自动选用本机可用硬件编码器",
+            DescriptionEn = "Uses available local GPU encoder",
             IconGlyph = "\uE945", // LightningBolt
             BuiltIn = true,
             EncoderId = "auto_hw_h264",
@@ -293,11 +296,11 @@ public static class Presets
         },
         new()
         {
-            Name = "GPU 高画质 · HEVC 10bit",
-            NameEn = "GPU Quality · HEVC 10bit",
-            Category = "硬件极速",
-            Description = "优先调用显卡 HEVC 10bit 硬编，兼顾 2K/4K 游戏录像画质与速度",
-            DescriptionEn = "Uses GPU HEVC 10-bit when available for fast high-res gameplay exports",
+            Name = "显卡高画质",
+            NameEn = "Hardware Quality",
+            Category = "硬件加速",
+            Description = "高分辨率游戏录像与快速导出",
+            DescriptionEn = "High-res capture and fast export",
             IconGlyph = "\uE950", // Component / Chip
             BuiltIn = true,
             EncoderId = "auto_hw_hevc10",
@@ -309,15 +312,15 @@ public static class Presets
             AudioBitrate = 192,
         },
 
-        // ---- 动漫与专项 ----
+        // ---- 专项 ----
         new()
         {
-            Name = "经典小丸动漫 · x264 7mod",
-            NameEn = "Classic Maruko Anime · x264 7mod",
-            Category = "动漫与专项",
-            Description = "致敬原版小丸动漫压制调校参数，保线条锐度与暗场细节",
-            DescriptionEn = "Tribute to classic MarukoToolbox anime tuning for crisp linework",
-            IconGlyph = "\uE790", // Color / Palette
+            Name = "经典动漫参数",
+            NameEn = "Classic Anime",
+            Category = "专项",
+            Description = "沿用原版小丸线条与暗场调校",
+            DescriptionEn = "Classic linework and dark-scene tuning",
+            IconGlyph = "\uE790", // Palette
             BuiltIn = true,
             EncoderId = "x264",
             Speed = "slow",
@@ -330,11 +333,11 @@ public static class Presets
         },
         new()
         {
-            Name = "聊天发送限额 · ≤ 25 MB",
-            NameEn = "Chat Share · ≤ 25 MB",
-            Category = "动漫与专项",
-            Description = "按视频时长自动反推码率压至 25 MB 内，适配微信 / QQ / Discord",
-            DescriptionEn = "Calculates target bitrate automatically to fit under 25 MB chat limits",
+            Name = "体积上限控制",
+            NameEn = "File Size Limit",
+            Category = "专项",
+            Description = "按片长自动算码率，便于聊天发送",
+            DescriptionEn = "Auto bitrate from duration for chat sharing",
             IconGlyph = "\uE72D", // Share
             BuiltIn = true,
             EncoderId = "x264",
@@ -347,11 +350,11 @@ public static class Presets
         },
         new()
         {
-            Name = "手机 HDR 转 SDR 通用",
-            NameEn = "HDR to SDR Tone-Map",
-            Category = "动漫与专项",
-            Description = "iPhone / 安卓 HDR 视频自动 BT.709 色调映射，彻底解决发灰过曝",
-            DescriptionEn = "Tone-maps mobile HDR footage to BT.709 SDR to prevent washed-out colors",
+            Name = "色调映射",
+            NameEn = "Tone-Map",
+            Category = "专项",
+            Description = "手机 HDR 转 BT.709，修正发灰过曝",
+            DescriptionEn = "BT.709 tone-mapping for mobile HDR footage",
             IconGlyph = "\uE706", // Brightness
             BuiltIn = true,
             EncoderId = "x264",
@@ -396,7 +399,7 @@ public static class Presets
                     foreach (var p in items)
                     {
                         p.BuiltIn = false;
-                        p.Category = "我的预设";
+                        p.Category = "自定义预设";
                         if (string.IsNullOrWhiteSpace(p.IconGlyph)) p.IconGlyph = "\uE728"; // Bookmark
                     }
                     return items;
@@ -411,7 +414,7 @@ public static class Presets
     {
         var custom = LoadCustom();
         preset.BuiltIn = false;
-        preset.Category = "我的预设";
+        preset.Category = "自定义预设";
         if (string.IsNullOrWhiteSpace(preset.IconGlyph)) preset.IconGlyph = "\uE728";
         var idx = custom.FindIndex(p => string.Equals(p.Name, preset.Name, StringComparison.OrdinalIgnoreCase));
         if (idx >= 0) custom[idx] = preset;

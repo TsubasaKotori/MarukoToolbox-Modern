@@ -8,31 +8,31 @@ namespace MarukoToolbox.Pages;
 /// <summary>Structured bilingual Help, live System & Hardware Diagnostics, and original MarukoToolbox credits.</summary>
 public sealed class HelpPage : UserControl
 {
-    private readonly TextBlock _diagText = new()
+    private readonly TextBlock _diagText = Ui.Tabular(new TextBlock
     {
         FontFamily = S.MonoFont,
         FontSize = 12,
         TextWrapping = TextWrapping.Wrap,
         IsTextSelectionEnabled = true,
-    };
+    });
 
     public HelpPage()
     {
         var guideText = L.IsEnglish
-            ? "• Video: Full FFmpeg primary core (x264/x265/SVT-AV1/VP9 + NVENC/QSV/AMF auto-probed) with optional HandBrake engine (HandBrakeCLI or lazy libhb). Supports presets, target file size, multi-track audio/subtitle, HDR→SDR, auto-crop, and unified queue batching.\n" +
-              "• Audio: AAC / Opus / MP3 / FLAC / ALAC / WAV with automatic output extension, EBU R128 loudness normalization, and smart merge.\n" +
-              "• Utilities: Image+Audio (OnePic), Visual Trim with preview frames (lossless or frame-accurate), 0-second Lossless Metadata Rotate, palette-optimized GIF/WebP export, and Quick Shrink to MB.\n" +
-              "• Mux: Unified multi-track MP4/MKV/MOV/WebM muxer (language, title, delay, default track, optional MKVToolNix) + batch container remux.\n" +
-              "• Extract: Drop any media file to inspect every video, audio, subtitle, attachment, and chapter track and extract losslessly.\n" +
-              "• Filters: Zero-dependency FFmpeg Filtergraph workshop with live Before/After frame preview, plus VapourSynth (.vpy) and AviSynth+ (.avs) script generators.\n" +
-              "• MediaInfo: Spec badges, full stream details, optional MediaInfo.dll native report, plain/Markdown export, and one-click send to Video/Extract/Trim."
-            : "• 视频：默认采用全功能 FFmpeg 进程隔离核心（x264 / x265 / SVT-AV1 / VP9 及真机探活的 NVENC / QSV / AMF 硬件编码），同时保留可选 HandBrake 引擎（HandBrakeCLI 或按需懒加载 libhb）。支持方案预设、目标体积自动算码率、多音轨/字幕选择、HDR→SDR 色调映射、黑边自动检测与统一队列批处理。\n" +
-              "• 音频：支持 AAC / Opus / MP3 / FLAC / ALAC / WAV，自动匹配扩展名，内置 EBU R128 响度标准化与智能合并（同编码无损拼接、混格式自动转码拼接）。\n" +
-              "• 常用：经典一图流（支持时长上限与等比适配）、可视化滑块快剪（起止帧预览 + 无损/重编码双模式）、0 秒无损元数据旋转、高画质 GIF/WebP 动图与一键压体积。\n" +
-              "• 封装：统一多轨混流工作台（支持多音轨、多字幕、语言/标题/偏移/默认轨及可选 MKVToolNix）+ 批量无损换封装。\n" +
-              "• 抽取：拖入即自动列出所有视频/音频/字幕/字体附件/章节轨道，勾选一键无损直出。\n" +
-              "• 滤镜/脚本：默认零依赖 FFmpeg 可视化滤镜工坊（内置原图/滤镜后单帧对比预览、一键发送到视频页），并兼容 VapourSynth (.vpy) 与现代 AviSynth+ (.avs)。\n" +
-              "• MediaInfo：顶部规格徽章、完整流详情、可选原生 MediaInfo.dll 报告、纯文本/Markdown 复制与跨页一键发送。";
+            ? "• Video: FFmpeg isolated core (x264/x265/SVT-AV1/VP9 + auto-probed NVENC/QSV/AMF) with optional HandBrake engine. Supports presets, target file size, multi-track audio/subtitle, HDR→SDR, auto-crop, and batch mode.\n" +
+              "• Audio: AAC / Opus / MP3 / FLAC / ALAC / WAV with automatic output extension, EBU R128 loudness normalization, and merge.\n" +
+              "• Utilities: Image + Audio, Visual Trim with frame previews, Lossless Metadata Rotate, palette-optimized GIF/WebP export, and Shrink to Target Size.\n" +
+              "• Mux: Multi-track MP4/MKV/MOV/WebM muxer (language, title, delay, default track, optional MKVToolNix) and batch remux.\n" +
+              "• Extract: Drop any media file to inspect and losslessly extract video, audio, subtitle, attachment, and chapter streams.\n" +
+              "• Filters: FFmpeg filtergraph editor with Before/After frame preview, plus VapourSynth (.vpy) and AviSynth+ (.avs) script output.\n" +
+              "• MediaInfo: Stream summary, detailed track tables, optional MediaInfo.dll report, plain/Markdown export, and cross-page handoff."
+            : "• 视频：默认采用 FFmpeg 独立进程核心（x264 / x265 / SVT-AV1 / VP9 及本机可用 NVENC / QSV / AMF 硬件编码），保留可选 HandBrake 引擎。支持预设方案、目标体积算码率、多音轨/字幕、HDR→SDR、黑边检测与单文件/批量模式切换。\n" +
+              "• 音频：支持 AAC / Opus / MP3 / FLAC / ALAC / WAV，自动匹配扩展名，提供 EBU R128 响度标准化与音频合并。\n" +
+              "• 常用：一图流、带起止帧预览的快速截取、无损元数据旋转、调色板优化 GIF/WebP 导出与压缩至目标体积。\n" +
+              "• 封装：多轨混流（支持语言、标题、延迟、默认轨及可选 MKVToolNix）与批量无损换封装。\n" +
+              "• 抽取：拖入媒体文件后列出全部视频、音频、字幕、附件与章节轨道，勾选即可无损抽取。\n" +
+              "• 滤镜/脚本：默认生成 FFmpeg 滤镜链，支持原图/滤镜后单帧对比预览与发送至视频页，同时支持 VapourSynth (.vpy) 与 AviSynth+ (.avs)。\n" +
+              "• MediaInfo：顶部规格摘要、分流参数表、可选原生 MediaInfo.dll 报告、纯文本/Markdown 导出与跨页发送。";
 
         var guideTb = new TextBlock
         {

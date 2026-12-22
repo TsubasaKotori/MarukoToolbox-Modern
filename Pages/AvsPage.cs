@@ -52,14 +52,14 @@ public sealed class AvsPage : UserControl
     private readonly NumBox _trimStart = Ui.Num(0, 0, 10_000_000, 1, 96);
     private readonly NumBox _trimEnd = Ui.Num(1440, 0, 10_000_000, 1, 96);
 
-    private readonly ComboBox _modeBox = Ui.Combo("FFmpeg 滤镜链（默认，零依赖）", "VapourSynth (.vpy)", "AviSynth+ (.avs)");
+    private readonly ComboBox _modeBox = Ui.Combo("FFmpeg 滤镜链", "VapourSynth (.vpy)", "AviSynth+ (.avs)");
     private readonly TextBox _script = Ui.MultiText(150);
-    private readonly TextBlock _info = Ui.Hint("默认生成零依赖 FFmpeg 滤镜链，无需安装 AviSynth 即可实时预览与压制。");
+    private readonly TextBlock _info = Ui.Hint("无需 AviSynth，可直接预览或压制。");
 
     private readonly NumBox _previewSec = Ui.Num(3, 0, 36000, 1, 78);
     private readonly Image _beforeImg = new() { Height = 128, Stretch = Microsoft.UI.Xaml.Media.Stretch.Uniform };
     private readonly Image _afterImg = new() { Height = 128, Stretch = Microsoft.UI.Xaml.Media.Stretch.Uniform };
-    private readonly Grid _previewGrid = new() { ColumnSpacing = 10, Visibility = Visibility.Collapsed };
+    private readonly Grid _previewGrid = new() { ColumnSpacing = 12, Visibility = Visibility.Collapsed };
 
     private bool _manualEdit;
 
@@ -166,8 +166,8 @@ public sealed class AvsPage : UserControl
         // ---- Preview section ----
         _previewGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = Ui.Star() });
         _previewGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = Ui.Star() });
-        var beforeCard = new Border { Style = S.AppStyle("ListSurfaceBorderStyle"), Padding = new Thickness(6), Child = Ui.VStack(2, Ui.Hint("原图"), _beforeImg) };
-        var afterCard = new Border { Style = S.AppStyle("ListSurfaceBorderStyle"), Padding = new Thickness(6), Child = Ui.VStack(2, Ui.Hint("滤镜后"), _afterImg) };
+        var beforeCard = new Border { Style = S.AppStyle("ListSurfaceBorderStyle"), Padding = new Thickness(12, 10, 12, 10), Child = Ui.VStack(6, Ui.Hint("原图"), _beforeImg) };
+        var afterCard = new Border { Style = S.AppStyle("ListSurfaceBorderStyle"), Padding = new Thickness(12, 10, 12, 10), Child = Ui.VStack(6, Ui.Hint("滤镜后"), _afterImg) };
         Grid.SetColumn(beforeCard, 0); Grid.SetColumn(afterCard, 1);
         _previewGrid.Children.Add(beforeCard); _previewGrid.Children.Add(afterCard);
 
@@ -187,23 +187,28 @@ public sealed class AvsPage : UserControl
         sendVideoBtn.Click += OnSendToVideo;
         var encAudioBtn = Ui.Btn("压制音频", 92);
         encAudioBtn.Click += (_, _) => StartEncode(audioOnly: true);
-        var encBtn = Ui.PrimaryBtn("压制", 104);
+        var encBtn = Ui.AccentBtn("压制", 104);
         encBtn.Click += (_, _) => StartEncode(audioOnly: false);
 
-        var filesPanel = Ui.VStack(4,
+        var filesPanel = Ui.VStack(6,
             _video, _sub,
-            Ui.Row(6, (Ui.Star(), _watermark), (Ui.Auto(), Ui.Label("水印位置")), (Ui.Px(90), _wmPos)),
+            Ui.Row(8, (Ui.Star(), _watermark), (Ui.Auto(), Ui.Label("水印位置")), (Ui.Px(90), _wmPos)),
             _out);
 
-        var scriptPanel = Ui.VStack(6,
-            Ui.Row(8, (Ui.Px(220), _modeBox), (Ui.Auto(), regenBtn), (Ui.Star(), _info)),
+        var scriptActions = Ui.Row(8,
+            (Ui.Auto(), Ui.HStack(6, saveBtn, sendVideoBtn, encAudioBtn)),
+            (Ui.Star(), new Border()),
+            (Ui.Auto(), encBtn));
+
+        var scriptPanel = Ui.VStack(8,
+            Ui.Row(8, (Ui.Px(200), _modeBox), (Ui.Auto(), regenBtn), (Ui.Star(), _info)),
             _script,
-            Ui.HStack(8, saveBtn, sendVideoBtn, encAudioBtn, encBtn));
+            scriptActions);
 
         Content = Ui.Page(
             Ui.Group("文件", filesPanel),
-            Ui.Group("可视化滤镜工坊", filters, "勾选即生成零依赖 FFmpeg 滤镜链；无需安装 AviSynth 即可直接预览、发送到视频页或一键压制。"),
-            Ui.Group("单帧效果预览", Ui.VStack(6, previewBar, _previewGrid)),
+            Ui.Group("视频滤镜", filters, "勾选后自动生成 FFmpeg 滤镜链，可直接预览、发送到视频页或压制。"),
+            Ui.Group("单帧效果预览", Ui.VStack(8, previewBar, _previewGrid)),
             Ui.Group("脚本与滤镜输出", scriptPanel));
 
         if (!string.IsNullOrWhiteSpace(st.FilterCustomScript))

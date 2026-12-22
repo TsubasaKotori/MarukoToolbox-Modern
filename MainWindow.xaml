@@ -51,17 +51,17 @@
                 </NavigationViewItem>
                 <NavigationViewItem Tag="mux" Content="封装">
                     <NavigationViewItem.Icon>
-                        <SymbolIcon Symbol="Folder" />
+                        <FontIcon Glyph="&#xE7B8;" />
                     </NavigationViewItem.Icon>
                 </NavigationViewItem>
                 <NavigationViewItem Tag="extract" Content="抽取">
                     <NavigationViewItem.Icon>
-                        <SymbolIcon Symbol="Copy" />
+                        <FontIcon Glyph="&#xE896;" />
                     </NavigationViewItem.Icon>
                 </NavigationViewItem>
                 <NavigationViewItem Tag="avs" Content="滤镜/脚本">
                     <NavigationViewItem.Icon>
-                        <SymbolIcon Symbol="Font" />
+                        <FontIcon Glyph="&#xE9E9;" />
                     </NavigationViewItem.Icon>
                 </NavigationViewItem>
                 <NavigationViewItem Tag="mediainfo" Content="MediaInfo">
@@ -91,7 +91,7 @@
                 </Grid.RowDefinitions>
 
                 <!-- Non-blocking missing-FFmpeg onboarding banner -->
-                <Grid x:Name="BannerHost" Grid.Row="0" Padding="14,6,14,0" Visibility="Collapsed" />
+                <Grid x:Name="BannerHost" Grid.Row="0" Padding="20,10,20,0" Visibility="Collapsed" />
 
                 <!-- Active page host -->
                 <Grid x:Name="Host" Grid.Row="1" />

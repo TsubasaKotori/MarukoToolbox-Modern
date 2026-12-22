@@ -2,9 +2,11 @@ using System;
 using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.UI;
 using Microsoft.UI.Text;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Documents;
 using Microsoft.UI.Xaml.Media;
 using Windows.ApplicationModel.DataTransfer;
 using Windows.UI;
@@ -72,6 +74,44 @@ public static class Ui
 
     public static void SetTip(DependencyObject target, string tip) => ToolTipService.SetToolTip(target, L.T(tip));
 
+    /// <summary>Enforces tabular (monospaced) numerals for metrics, durations, bitrates, and table columns.</summary>
+    public static T Tabular<T>(T target) where T : DependencyObject
+    {
+        Typography.SetNumeralAlignment(target, FontNumeralAlignment.Tabular);
+        return target;
+    }
+
+    public static FontIcon Icon(string glyph, double size = 13, double opacity = 0.82) => new()
+    {
+        Glyph = glyph,
+        FontFamily = new FontFamily("Segoe Fluent Icons"),
+        FontSize = size,
+        Opacity = opacity,
+        VerticalAlignment = VerticalAlignment.Center,
+        HorizontalAlignment = HorizontalAlignment.Center,
+    };
+
+    /// <summary>Monochrome linear icon button using Segoe Fluent Icons (replaces Unicode symbols/emoji).</summary>
+    public static Button IconBtn(string glyph, string tooltip, double size = 28, double iconSize = 11)
+    {
+        var b = new Button
+        {
+            Content = Icon(glyph, iconSize, 0.8),
+            Width = size,
+            Height = size,
+            MinWidth = size,
+            MinHeight = size,
+            Padding = new Thickness(0),
+            Background = new SolidColorBrush(Colors.Transparent),
+            BorderThickness = new Thickness(0),
+            CornerRadius = new CornerRadius(4),
+            VerticalAlignment = VerticalAlignment.Center,
+            HorizontalAlignment = HorizontalAlignment.Center,
+        };
+        if (!string.IsNullOrEmpty(tooltip)) SetTip(b, tooltip);
+        return b;
+    }
+
     public static TextBlock Hint(string text)
     {
         var tb = new TextBlock
@@ -81,19 +121,33 @@ public static class Ui
             VerticalAlignment = VerticalAlignment.Center,
             Style = S.AppStyle("HintTextStyle"),
         };
-        return tb;
+        return Tabular(tb);
     }
 
-    public static Border Badge(string text, bool accent = false)
+    /// <summary>Borderless secondary specification readout with tabular numerals.</summary>
+    public static TextBlock SpecText(string text)
     {
         var tb = new TextBlock
         {
             Text = text,
-            FontSize = 11,
             FontFamily = S.UiFont,
-            FontWeight = FontWeights.SemiBold,
             VerticalAlignment = VerticalAlignment.Center,
+            TextTrimming = TextTrimming.CharacterEllipsis,
+            Style = S.AppStyle("SpecMetaTextStyle"),
         };
+        return Tabular(tb);
+    }
+
+    public static Border Badge(string text, bool accent = false)
+    {
+        var tb = Tabular(new TextBlock
+        {
+            Text = text,
+            FontSize = 11.5,
+            FontFamily = S.UiFont,
+            FontWeight = accent ? FontWeights.SemiBold : FontWeights.Normal,
+            VerticalAlignment = VerticalAlignment.Center,
+        });
         if (accent) tb.Style = S.AppStyle("AccentTextStyle");
         return new Border
         {
@@ -262,10 +316,25 @@ public static class Ui
         return p;
     }
 
+    /// <summary>Clean section header used above flat SettingsCard lists (avoids nested cards).</summary>
+    public static StackPanel SectionTitle(string title, string? tip = null)
+    {
+        var row = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 6,
+            Margin = new Thickness(2, 4, 0, 2),
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        row.Children.Add(Label(title, 0, true));
+        if (!string.IsNullOrEmpty(tip)) row.Children.Add(Info(tip!));
+        return row;
+    }
+
     /// <summary>Native Windows 11 card group backed by App.xaml ThemeResource CardBorderStyle.</summary>
     public static Border Group(string title, UIElement content, string? tip = null, FrameworkElement? rightHeader = null)
     {
-        var headerGrid = new Grid { ColumnSpacing = 8, Margin = new Thickness(0, 0, 0, 4) };
+        var headerGrid = new Grid { ColumnSpacing = 8, Margin = new Thickness(0, 0, 0, 6) };
         headerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = Star() });
         headerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
@@ -288,7 +357,7 @@ public static class Ui
             headerGrid.Children.Add(rightHeader);
         }
 
-        var panel = new StackPanel { Spacing = 4 };
+        var panel = new StackPanel { Spacing = 6 };
         panel.Children.Add(headerGrid);
         panel.Children.Add(content);
 
@@ -299,22 +368,15 @@ public static class Ui
         };
     }
 
-    /// <summary>Windows 11 SettingsCard-style row: glyph + title/description on left, control on right.</summary>
+    /// <summary>Windows 11 SettingsCard-style row: monochrome linear icon + title/description on left, control on right.</summary>
     public static Border SettingsCard(string glyph, string title, string description, FrameworkElement control)
     {
         var g = new Grid { ColumnSpacing = 12 };
-        g.ColumnDefinitions.Add(new ColumnDefinition { Width = Px(24) });
+        g.ColumnDefinitions.Add(new ColumnDefinition { Width = Px(20) });
         g.ColumnDefinitions.Add(new ColumnDefinition { Width = Star() });
         g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
-        var icon = new FontIcon
-        {
-            Glyph = glyph,
-            FontFamily = new FontFamily("Segoe Fluent Icons"),
-            FontSize = 18,
-            VerticalAlignment = VerticalAlignment.Center,
-            HorizontalAlignment = HorizontalAlignment.Center,
-        };
+        var icon = Icon(glyph, 16, 0.82);
         var textStack = new StackPanel { Spacing = 2, VerticalAlignment = VerticalAlignment.Center };
         textStack.Children.Add(Label(title, 0, true));
         if (!string.IsNullOrEmpty(description))
@@ -331,8 +393,7 @@ public static class Ui
         return new Border
         {
             Style = S.AppStyle("CardBorderStyle"),
-            Margin = new Thickness(0, 3, 0, 3),
-            Padding = new Thickness(14, 10, 14, 10),
+            Padding = new Thickness(16, 12, 16, 12),
             Child = g,
         };
     }
@@ -341,8 +402,8 @@ public static class Ui
     {
         var panel = new StackPanel
         {
-            Spacing = 2,
-            Padding = new Thickness(14, 8, 14, 14),
+            Spacing = 12,
+            Padding = new Thickness(20, 14, 20, 20),
         };
         foreach (var c in children) panel.Children.Add(c);
 

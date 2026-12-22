@@ -43,16 +43,16 @@ public sealed class TaskQueueWindow : Window
     private readonly MainWindow _owner;
     private readonly Grid _root = new() { Background = new SolidColorBrush(Colors.Transparent) };
     private readonly Grid _titleBar = new() { Height = 34, Padding = new Thickness(12, 0, 0, 0), Background = new SolidColorBrush(Colors.Transparent) };
-    private readonly TextBlock _titleText = new()
+    private readonly TextBlock _titleText = Ui.Tabular(new TextBlock
     {
         FontFamily = S.UiFont,
         FontSize = 12,
         VerticalAlignment = VerticalAlignment.Center,
         TextTrimming = TextTrimming.CharacterEllipsis,
-    };
+    });
 
     // ---- Single-task view controls ----
-    private readonly StackPanel _singleHeader = new() { Spacing = 6, Padding = new Thickness(16, 8, 16, 8) };
+    private readonly StackPanel _singleHeader = new() { Spacing = 8, Padding = new Thickness(20, 10, 20, 10) };
     private readonly TextBlock _singleTitle = new()
     {
         FontFamily = S.UiFont,
@@ -73,30 +73,30 @@ public sealed class TaskQueueWindow : Window
         Visibility = Visibility.Collapsed,
         IsTextSelectionEnabled = true,
     };
-    private readonly Grid _singleFooter = new() { Padding = new Thickness(16, 4, 16, 14), ColumnSpacing = 8 };
+    private readonly Grid _singleFooter = new() { Padding = new Thickness(20, 6, 20, 16), ColumnSpacing = 8 };
     private readonly Button _singleCopyCmdBtn = Ui.Btn("复制命令", 88);
     private readonly Button _singleOpenLogBtn = Ui.Btn("打开日志", 88);
     private readonly Button _singleOpenDirBtn = Ui.Btn("打开目录", 88);
     private readonly Button _singlePauseBtn = Ui.Btn("暂停", 76);
     private readonly Button _singleRetryBtn = Ui.Btn("重试", 76);
     private readonly Button _singleCancelBtn = Ui.Btn("取消", 76);
-    private readonly Button _singleCloseBtn = Ui.PrimaryBtn("关闭", 84);
+    private readonly Button _singleCloseBtn = Ui.AccentBtn("关闭", 84);
 
     // ---- Multi-task queue view controls ----
-    private readonly StackPanel _multiHeader = new() { Spacing = 6, Padding = new Thickness(16, 8, 16, 8), Visibility = Visibility.Collapsed };
-    private readonly TextBlock _multiSummary = new()
+    private readonly StackPanel _multiHeader = new() { Spacing = 8, Padding = new Thickness(20, 10, 20, 10), Visibility = Visibility.Collapsed };
+    private readonly TextBlock _multiSummary = Ui.Tabular(new TextBlock
     {
         FontFamily = S.UiFont,
         FontSize = 13,
         FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
         TextTrimming = TextTrimming.CharacterEllipsis,
         VerticalAlignment = VerticalAlignment.Center,
-    };
+    });
     private readonly Button _cancelAllBtn = Ui.Btn("取消全部", 88);
     private readonly Button _clearDoneBtn = Ui.Btn("清空已完成", 96);
     private readonly ProgressBar _multiBar = new() { Minimum = 0, Maximum = 1, Height = 5 };
 
-    private readonly Grid _multiQueueHost = new() { Padding = new Thickness(16, 0, 16, 8), Visibility = Visibility.Collapsed };
+    private readonly Grid _multiQueueHost = new() { Padding = new Thickness(20, 0, 20, 10), Visibility = Visibility.Collapsed };
     private readonly ListView _queueListView = new()
     {
         Height = 178,
@@ -105,13 +105,13 @@ public sealed class TaskQueueWindow : Window
         Padding = new Thickness(2),
     };
 
-    private readonly Grid _multiLogHeader = new() { Padding = new Thickness(0, 0, 0, 4), ColumnSpacing = 8, Visibility = Visibility.Collapsed };
+    private readonly Grid _multiLogHeader = new() { Padding = new Thickness(0, 0, 0, 6), ColumnSpacing = 8, Visibility = Visibility.Collapsed };
     private readonly TextBlock _logHeaderText = Ui.Label("实时日志", 0, true);
     private readonly Button _multiCopyCmdBtn = Ui.Btn("复制命令", 88);
     private readonly Button _multiOpenLogBtn = Ui.Btn("打开日志", 88);
 
-    private readonly Grid _multiFooter = new() { Padding = new Thickness(16, 4, 16, 14), Visibility = Visibility.Collapsed };
-    private readonly Button _multiCloseBtn = Ui.PrimaryBtn("关闭", 84);
+    private readonly Grid _multiFooter = new() { Padding = new Thickness(20, 6, 20, 16), Visibility = Visibility.Collapsed };
+    private readonly Button _multiCloseBtn = Ui.AccentBtn("关闭", 84);
 
     // ---- Shared colored live log view ----
     private readonly ListView _logListView = new()
@@ -146,13 +146,13 @@ public sealed class TaskQueueWindow : Window
         Title = L.T("任务队列");
         _titleText.Text = L.T("任务队列");
 
-        _singleBadgeText = new TextBlock
+        _singleBadgeText = Ui.Tabular(new TextBlock
         {
             Text = "FFmpeg",
             FontFamily = S.UiFont,
-            FontSize = 11,
-            Style = S.AppStyle("AccentTextStyle"),
-        };
+            FontSize = 11.5,
+            Style = S.AppStyle("HintTextStyle"),
+        });
         _singleBadge = new Border
         {
             Style = S.AppStyle("BadgeBorderStyle"),
@@ -295,7 +295,7 @@ public sealed class TaskQueueWindow : Window
         _multiFooter.Children.Add(_multiCloseBtn);
 
         // ---- Shared log container ----
-        var logContainer = new Grid { Padding = new Thickness(16, 0, 16, 8) };
+        var logContainer = new Grid { Padding = new Thickness(20, 0, 20, 10) };
         logContainer.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         logContainer.RowDefinitions.Add(new RowDefinition { Height = Ui.Star() });
         Grid.SetRow(_multiLogHeader, 0);
@@ -730,7 +730,6 @@ public sealed class TaskQueueWindow : Window
         bar.ShowError = status == JobStatus.Failed;
         bar.IsIndeterminate = status == JobStatus.Running && progress <= 0.001;
         bar.Value = status == JobStatus.Completed ? 1 : status == JobStatus.Failed ? 1 : Math.Clamp(progress, 0, 1);
-        bar.Style = status == JobStatus.Completed ? S.AppStyle("SuccessProgressBarStyle") : null;
     }
 
     private void UpdateTaskbarProgress()
@@ -801,7 +800,7 @@ public sealed class TaskQueueWindow : Window
             TextTrimming = TextTrimming.CharacterEllipsis,
             VerticalAlignment = VerticalAlignment.Center,
         };
-        var badge = Ui.Badge(item.EngineTag, accent: true);
+        var badge = Ui.Badge(item.EngineTag);
         var statusTb = Ui.Hint(item.StatusText);
         statusTb.FontSize = 11.5;
         statusTb.VerticalAlignment = VerticalAlignment.Center;
@@ -823,7 +822,8 @@ public sealed class TaskQueueWindow : Window
         var cancelBtn = SmallBtn("取消", () => TaskQueue.Current.CancelItem(item));
         var retryBtn = SmallBtn("重试", () => TaskQueue.Current.RetryItem(item));
         var openBtn = SmallBtn("打开目录", () => Runner.RevealInExplorer(item.OutputPath));
-        var delBtn = SmallBtn("✕", () => TaskQueue.Current.RemoveItem(item));
+        var delBtn = Ui.IconBtn("\uE711", "移除", 24, 10);
+        delBtn.Click += (_, _) => TaskQueue.Current.RemoveItem(item);
 
         void SyncRow()
         {

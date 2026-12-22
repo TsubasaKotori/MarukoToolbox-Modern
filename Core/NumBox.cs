@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Linq;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Documents;
 
 namespace MarukoToolbox.Core;
 
@@ -19,6 +20,7 @@ public sealed class NumBox : TextBox
     {
         FontSize = S.FontSize;
         FontFamily = S.UiFont;
+        Typography.SetNumeralAlignment(this, FontNumeralAlignment.Tabular);
         Width = 116;
         Height = Ui.CtlH;
         MinHeight = Ui.CtlH;

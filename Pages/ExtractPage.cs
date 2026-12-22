@@ -123,9 +123,16 @@ public sealed class ExtractPage : UserControl
 
         foreach (var s in mi.Streams)
         {
-            var typeTag = s.IsAttachedPic ? "COVER" : s.Type.ToUpperInvariant();
+            var typeTag = s.IsAttachedPic ? L.T("封面") : s.Type.ToLowerInvariant() switch
+            {
+                "video" => L.T("视频"),
+                "audio" => L.T("音频"),
+                "subtitle" => L.T("字幕"),
+                "attachment" => L.T("附件"),
+                _ => s.Type,
+            };
             var chk = Ui.Chk(s.ShortLabel, s.Type is "audio" or "subtitle");
-            var row = Ui.HStack(8, Ui.Badge(typeTag, accent: s.Type == "video"), chk);
+            var row = Ui.HStack(8, Ui.Badge(typeTag), chk);
             _rows.Add((s, chk));
             _streamList.Items.Add(row);
         }

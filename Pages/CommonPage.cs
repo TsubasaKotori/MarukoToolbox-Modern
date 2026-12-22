@@ -34,17 +34,17 @@ public sealed class CommonPage : UserControl
     // ---- Visual Trim & Rotate ----
     private readonly PathRow _clipIn = new("视频");
     private readonly PathRow _clipOut = new("输出");
-    private readonly TextBox _clipStart = Ui.Text("00:00:00");
-    private readonly TextBox _clipEnd = Ui.Text("00:00:20");
+    private readonly TextBox _clipStart = Ui.Tabular(Ui.Text("00:00:00"));
+    private readonly TextBox _clipEnd = Ui.Tabular(Ui.Text("00:00:20"));
     private readonly Slider _startSlider = new() { Minimum = 0, Maximum = 100, Value = 0 };
     private readonly Slider _endSlider = new() { Minimum = 0, Maximum = 100, Value = 20 };
-    private readonly ComboBox _clipMode = Ui.Combo("无损快剪（按关键帧，秒出）", "帧精确重编码");
+    private readonly ComboBox _clipMode = Ui.Combo("无损快剪（按关键帧）", "帧精确重编码");
     private readonly Image _previewStartImg = new() { Height = 96, Stretch = Microsoft.UI.Xaml.Media.Stretch.Uniform };
     private readonly Image _previewEndImg = new() { Height = 96, Stretch = Microsoft.UI.Xaml.Media.Stretch.Uniform };
-    private readonly Grid _previewGrid = new() { ColumnSpacing = 8, Visibility = Visibility.Collapsed };
+    private readonly Grid _previewGrid = new() { ColumnSpacing = 12, Visibility = Visibility.Collapsed };
 
     private readonly ComboBox _rotateMode = Ui.Combo("顺时针90度", "逆时针90度", "180度", "水平翻转", "垂直翻转");
-    private readonly CheckBox _rotateLossless = Ui.Chk("无损改元数据（0秒完成，仅旋转有效）", true);
+    private readonly CheckBox _rotateLossless = Ui.Chk("无损改元数据（仅旋转有效）", true);
     private readonly TextBlock _clipInfo = Ui.Hint("");
 
     // ---- GIF / WebP ----
@@ -53,7 +53,7 @@ public sealed class CommonPage : UserControl
     private readonly ComboBox _gifFmt = Ui.Combo("GIF", "WebP");
     private readonly NumBox _gifFps = Ui.Num(12, 1, 30, 1, 76);
     private readonly NumBox _gifWidth = Ui.Num(480, 120, 1920, 16, 88);
-    private readonly TextBox _gifStart = Ui.Text("00:00:00");
+    private readonly TextBox _gifStart = Ui.Tabular(Ui.Text("00:00:00"));
     private readonly NumBox _gifDur = Ui.Num(5, 0, 120, 1, 76);
     private readonly TextBlock _gifInfo = Ui.Hint("");
 
@@ -186,8 +186,8 @@ public sealed class CommonPage : UserControl
 
         _previewGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = Ui.Star() });
         _previewGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = Ui.Star() });
-        var pLeft = new Border { Style = S.AppStyle("ListSurfaceBorderStyle"), Padding = new Thickness(6), Child = Ui.VStack(2, Ui.Hint("起始时刻"), _previewStartImg) };
-        var pRight = new Border { Style = S.AppStyle("ListSurfaceBorderStyle"), Padding = new Thickness(6), Child = Ui.VStack(2, Ui.Hint("结束时刻"), _previewEndImg) };
+        var pLeft = new Border { Style = S.AppStyle("ListSurfaceBorderStyle"), Padding = new Thickness(12, 10, 12, 10), Child = Ui.VStack(6, Ui.Hint("起始时刻"), _previewStartImg) };
+        var pRight = new Border { Style = S.AppStyle("ListSurfaceBorderStyle"), Padding = new Thickness(12, 10, 12, 10), Child = Ui.VStack(6, Ui.Hint("结束时刻"), _previewEndImg) };
         Grid.SetColumn(pLeft, 0); Grid.SetColumn(pRight, 1);
         _previewGrid.Children.Add(pLeft); _previewGrid.Children.Add(pRight);
 
@@ -282,10 +282,10 @@ public sealed class CommonPage : UserControl
             _shrinkInfo);
 
         Content = Ui.Page(
-            Ui.Group("一图流", picPanel, "图片 + 音频生成视频；支持限制时长、自动等比黑边适配。"),
-            Ui.Group("快速截取", clipPanel, "支持时间滑块、起止帧预览、无损关键帧快剪与 0 秒无损元数据旋转。"),
-            Ui.Group("动图转换 (GIF / WebP)", gifPanel, "内置高画质调色板优化（palettegen/paletteuse），轻松做表情包与演示动图。"),
-            Ui.Group("一键压体积", shrinkPanel, "按目标 MB 自动计算精准码率并 2Pass 压缩，适合微信/QQ/Discord 大小限制。"));
+            Ui.Group("一图流", picPanel, "图片与音频合并为视频，支持时长上限与黑边等比适配。"),
+            Ui.Group("快速截取", clipPanel, "支持时间滑块、起止帧预览、关键帧快剪与无损元数据旋转。"),
+            Ui.Group("动图转换 (GIF / WebP)", gifPanel, "使用双遍调色板优化（palettegen / paletteuse）导出 GIF 或动态 WebP。"),
+            Ui.Group("压缩至目标体积", shrinkPanel, "按目标 MB 自动计算码率并两遍编码。"));
 
         AppState.Current.ClipInputRequested += OnExternalClipInput;
         Unloaded += (_, _) => AppState.Current.ClipInputRequested -= OnExternalClipInput;

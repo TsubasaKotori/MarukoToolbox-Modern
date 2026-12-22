@@ -118,10 +118,23 @@ public sealed class MuxTrackItemState : ObservableObject
     public bool IsDefault { get => _isDefault; set => SetProperty(ref _isDefault, value); }
     public double DelaySeconds { get => _delaySeconds; set => SetProperty(ref _delaySeconds, value); }
 
-    public string DisplayName => $"{Kind.ToUpperInvariant()} · {System.IO.Path.GetFileName(FilePath)}" +
-        (string.IsNullOrEmpty(Language) ? "" : $" [{Language}]") +
-        (Math.Abs(DelaySeconds) > 0.001 ? $" ({DelaySeconds:+0.###;-0.###}s)" : "") +
-        (IsDefault ? " ★" : "");
+    public string DisplayName
+    {
+        get
+        {
+            var kindLabel = Kind.ToLowerInvariant() switch
+            {
+                "video" => L.T("视频"),
+                "audio" => L.T("音频"),
+                "subtitle" => L.T("字幕"),
+                _ => Kind,
+            };
+            return $"{kindLabel} · {System.IO.Path.GetFileName(FilePath)}" +
+                (string.IsNullOrEmpty(Language) ? "" : $" [{Language}]") +
+                (Math.Abs(DelaySeconds) > 0.001 ? $" ({DelaySeconds:+0.###;-0.###}s)" : "") +
+                (IsDefault ? $" [{L.T("默认")}]" : "");
+        }
+    }
 
     public MuxTrackInput ToInput() => new(FilePath, Kind, StreamIndex,
         string.IsNullOrWhiteSpace(Language) ? null : Language,
