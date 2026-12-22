@@ -260,20 +260,40 @@ public static class Ui
         return p;
     }
 
-    /// <summary>Card-like group with an optional ⓘ tooltip next to the title.</summary>
-    public static Border Group(string title, UIElement content, string? tip = null)
+    /// <summary>Card-like group with an optional ⓘ tooltip next to the title and optional right-aligned header control.</summary>
+    public static Border Group(string title, UIElement content, string? tip = null, UIElement? headerRight = null)
     {
         var header = new StackPanel
         {
             Orientation = Orientation.Horizontal,
             Spacing = 6,
-            Margin = new Thickness(0, 0, 0, 2),
+            Margin = headerRight is null ? new Thickness(0, 0, 0, 2) : new Thickness(0),
+            VerticalAlignment = VerticalAlignment.Center,
         };
         header.Children.Add(Label(title, 0, true));
         if (!string.IsNullOrEmpty(tip)) header.Children.Add(Info(tip!));
 
         var panel = new StackPanel { Spacing = 4 };
-        panel.Children.Add(header);
+        if (headerRight is null)
+        {
+            panel.Children.Add(header);
+        }
+        else
+        {
+            var headerRow = new Grid { ColumnSpacing = 8, Margin = new Thickness(0, 0, 0, 4) };
+            headerRow.ColumnDefinitions.Add(new ColumnDefinition { Width = Star() });
+            headerRow.ColumnDefinitions.Add(new ColumnDefinition { Width = Auto() });
+            if (headerRight is FrameworkElement fe)
+            {
+                fe.VerticalAlignment = VerticalAlignment.Center;
+                fe.HorizontalAlignment = HorizontalAlignment.Right;
+                Grid.SetColumn(fe, 1);
+            }
+            Grid.SetColumn(header, 0);
+            headerRow.Children.Add(header);
+            headerRow.Children.Add(headerRight);
+            panel.Children.Add(headerRow);
+        }
         panel.Children.Add(content);
 
         return new Border

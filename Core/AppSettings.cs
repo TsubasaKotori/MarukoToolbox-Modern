@@ -62,6 +62,7 @@ public sealed class AppSettings
     public int AudioBitrateDefault { get; set; } = 128;
 
     // 批量
+    public bool VideoBatchMode { get; set; }
     public string OutputDir { get; set; } = "";
     public bool EmbedSubBatch { get; set; } = true;
     public string BatchSubLang { get; set; } = "none";

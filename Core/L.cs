@@ -108,9 +108,18 @@ public static class L
         ["烧录进画面"] = "Burn into video",
         ["开始压制"] = "Start",
         ["批量压制"] = "Batch encode",
+        ["单文件"] = "Single file",
+        ["批量处理"] = "Batch",
+        ["批量模式"] = "Batch mode",
         ["输出目录"] = "Output dir",
         ["内嵌字幕"] = "Embed subtitles",
         ["把视频拖到这里即可加入列表"] = "Drop videos here to add them",
+        ["把视频拖到这里即可加入列表，或点击右侧「添加」"] = "Drop videos here, or click “Add” on the right",
+        ["选择要压制的视频；可切换「单文件」或「批量处理」模式。"] = "Choose videos to encode; switch between Single file and Batch mode.",
+        ["批量压制时自动匹配与视频同名的 .ass / .srt / .ssa 字幕（嵌入方式跟随下方「范围与字幕 → 字幕」设置）。"] =
+            "Automatically match .ass / .srt / .ssa subtitles with the same filename in batch mode (uses the Subtitle setting below).",
+        ["单文件模式下外挂字幕在「文件 → 字幕」选择；批量模式下勾选「内嵌字幕」会自动使用同名外挂字幕；软字幕需要 mkv 容器。"] =
+            "In single-file mode pick a subtitle under File → Subtitle; in batch mode check “Embed subtitles” to match same-name subtitles; soft subtitles require mkv.",
         ["把文件拖进列表即可（也支持整页拖放）；字幕与视频同名时自动使用。"] =
             "Drop files into the list (or anywhere on the page); matching subtitles are picked up automatically.",
         ["批量列表是空的：先把视频拖进列表，或点「添加」。"] =
