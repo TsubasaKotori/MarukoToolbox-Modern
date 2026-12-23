@@ -470,38 +470,44 @@ public sealed class TaskQueue : ObservableObject
     public event Action<QueueItem>? QueueOpenedRequested;
     public event Action<string, string?>? AllJobsCompleted; // (postAction, lastOutputPath)
 
-    public int ActiveCount => Items.Count(i => i.IsActive);
-    public int RunningCount => Items.Count(i => i.Status is JobStatus.Running or JobStatus.Paused);
-    public int PendingCount => Items.Count(i => i.Status == JobStatus.Pending);
-    public int FailedCount => Items.Count(i => i.Status == JobStatus.Failed);
-    public int CompletedCount => Items.Count(i => i.Status == JobStatus.Completed);
+    // Aggregate counters are recalculated in a single pass by NotifySummary() (UI thread); the getters
+    // stay O(1) so the queue window, taskbar and header never walk the whole item list per property read.
+    private int _activeCount;
+    private int _runningCount;
+    private int _pausedCount;
+    private int _pendingCount;
+    private int _failedCount;
+    private int _completedCount;
+    private int _cancelledCount;
+    private double _overallProgress;
+    private QueueItem? _runningSnapshot;
 
-    public double OverallProgress
-    {
-        get
-        {
-            var tracked = Items.Where(i => i.Status != JobStatus.Cancelled).ToList();
-            if (tracked.Count == 0) return 0;
-            return tracked.Average(i => i.Status is JobStatus.Completed or JobStatus.Failed ? 1.0 : i.Progress);
-        }
-    }
+    public int ActiveCount => _activeCount;
+    public int RunningCount => _runningCount;
+    public int PausedCount => _pausedCount;
+    public int PendingCount => _pendingCount;
+    public int FailedCount => _failedCount;
+    public int CompletedCount => _completedCount;
+    public int CancelledCount => _cancelledCount;
+    public int FinishedCount => _failedCount + _completedCount + _cancelledCount;
+    public double OverallProgress => _overallProgress;
 
     public string SummaryText
     {
         get
         {
-            var running = Items.FirstOrDefault(i => i.Status is JobStatus.Running or JobStatus.Paused);
+            var running = _runningSnapshot;
             if (running != null)
             {
                 var pct = (int)Math.Round(running.Progress * 100);
-                var extra = PendingCount > 0 ? $" (+{PendingCount})" : "";
+                var extra = _pendingCount > 0 ? $" (+{_pendingCount})" : "";
                 var stats = string.IsNullOrEmpty(running.StatsText) ? "" : " · " + running.StatsText;
                 return $"{running.Title} · {pct}%{stats}{extra}";
             }
-            if (FailedCount > 0)
-                return L.F("队列空闲 · 完成 {0} · 失败 {1}", "Idle · {0} done · {1} failed", CompletedCount, FailedCount);
-            if (CompletedCount > 0)
-                return L.F("全部完成（{0} 项）", "All done ({0})", CompletedCount);
+            if (_failedCount > 0)
+                return L.F("队列空闲 · 完成 {0} · 失败 {1}", "Idle · {0} done · {1} failed", _completedCount, _failedCount);
+            if (_completedCount > 0)
+                return L.F("全部完成（{0} 项）", "All done ({0})", _completedCount);
             return L.T("空闲");
         }
     }
@@ -858,13 +864,69 @@ public sealed class TaskQueue : ObservableObject
         }
     }
 
+    internal void RecalculateStats()
+    {
+        int active = 0, running = 0, paused = 0, pending = 0, failed = 0, completed = 0, cancelled = 0;
+        double sum = 0;
+        int tracked = 0;
+        QueueItem? runningItem = null;
+        foreach (var item in Items)
+        {
+            switch (item.Status)
+            {
+                case JobStatus.Pending:
+                    pending++;
+                    active++;
+                    break;
+                case JobStatus.Running:
+                    running++;
+                    active++;
+                    break;
+                case JobStatus.Paused:
+                    running++;
+                    paused++;
+                    active++;
+                    break;
+                case JobStatus.Failed:
+                    failed++;
+                    break;
+                case JobStatus.Completed:
+                    completed++;
+                    break;
+                case JobStatus.Cancelled:
+                    cancelled++;
+                    break;
+            }
+            if (item.Status != JobStatus.Cancelled)
+            {
+                tracked++;
+                sum += item.Status is JobStatus.Completed or JobStatus.Failed ? 1.0 : item.Progress;
+            }
+            if (runningItem == null && item.Status is JobStatus.Running or JobStatus.Paused)
+                runningItem = item;
+        }
+        _activeCount = active;
+        _runningCount = running;
+        _pausedCount = paused;
+        _pendingCount = pending;
+        _failedCount = failed;
+        _completedCount = completed;
+        _cancelledCount = cancelled;
+        _overallProgress = tracked == 0 ? 0 : sum / tracked;
+        _runningSnapshot = runningItem;
+    }
+
     private void NotifySummary()
     {
+        RecalculateStats();
         OnPropertyChanged(nameof(ActiveCount));
         OnPropertyChanged(nameof(RunningCount));
+        OnPropertyChanged(nameof(PausedCount));
         OnPropertyChanged(nameof(PendingCount));
         OnPropertyChanged(nameof(FailedCount));
         OnPropertyChanged(nameof(CompletedCount));
+        OnPropertyChanged(nameof(CancelledCount));
+        OnPropertyChanged(nameof(FinishedCount));
         OnPropertyChanged(nameof(OverallProgress));
         OnPropertyChanged(nameof(SummaryText));
         SummaryChanged?.Invoke();

@@ -296,8 +296,10 @@ public sealed class AvsPage : UserControl
 
     private void RefreshGeneratedScript()
     {
-        if (_manualEdit) return;
+        // Capture spec even while manually edited, so navigating away and rebuilding the page
+        // restores the current control values from AppState.FilterSpec.
         var fs = CaptureSpec();
+        if (_manualEdit) return;
         _script.Text = _modeBox.SelectedIndex switch
         {
             1 => FilterBuilder.BuildVapourSynthScript(fs),

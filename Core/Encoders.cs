@@ -201,7 +201,24 @@ public static class Encoders
     /// Non-blocking background scan: parses available codecs from ffmpeg and performs a fast 1-frame
     /// real smoke test for each candidate hardware encoder so only truly working GPU encoders appear.
     /// </summary>
+    private static readonly SemaphoreSlim ScanGate = new(1, 1);
+
     public static async Task ScanAsync(bool force = false, CancellationToken ct = default)
+    {
+        // Single-flight: concurrent callers (startup probe, download refresh, page reload) wait for the
+        // in-flight scan instead of spawning a second full ffmpeg probe wave.
+        await ScanGate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            await ScanCoreAsync(force, ct).ConfigureAwait(false);
+        }
+        finally
+        {
+            ScanGate.Release();
+        }
+    }
+
+    private static async Task ScanCoreAsync(bool force, CancellationToken ct)
     {
         lock (Gate)
         {

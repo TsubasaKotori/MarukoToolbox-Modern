@@ -7,6 +7,7 @@ using System.Linq;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.RegularExpressions;
+using System.Threading;
 using System.Threading.Tasks;
 using MarukoToolbox.Core;
 using Microsoft.UI;
@@ -130,6 +131,8 @@ public sealed class TaskQueueWindow : Window
 
     private QueueItem? _singleBoundItem;
     private QueueItem? _logSubscribedItem;
+    private ScrollViewer? _logScrollViewer;
+    private int _singleSyncQueued;
     private bool _userPinnedLog;
     private bool _isMultiMode;
     private bool _sizedOnce;
@@ -533,7 +536,53 @@ public sealed class TaskQueueWindow : Window
     private void OnQueueItemsChanged(object? sender, NotifyCollectionChangedEventArgs e)
     {
         if (_closed) return;
+        var items = TaskQueue.Current.Items;
+        bool multi = items.Count > 1;
+
+        // Fast path for large batches: while already in multi-task mode, append/remove just the affected row
+        // instead of rebuilding every row on each collection change.
+        if (multi && _isMultiMode && e.Action is NotifyCollectionChangedAction.Add or NotifyCollectionChangedAction.Remove)
+        {
+            SyncQueueRows(e);
+            SyncModeAndContent(focusItem: null, rebuildRows: false);
+            return;
+        }
         SyncModeAndContent(focusItem: null);
+    }
+
+    private void SyncQueueRows(NotifyCollectionChangedEventArgs e)
+    {
+        if (e.Action == NotifyCollectionChangedAction.Add && e.NewItems != null)
+        {
+            int index = e.NewStartingIndex >= 0 ? e.NewStartingIndex : _queueListView.Items.Count;
+            foreach (QueueItem item in e.NewItems)
+            {
+                _queueListView.Items.Insert(Math.Min(index, _queueListView.Items.Count), BuildQueueRow(item));
+                index++;
+            }
+        }
+        else if (e.Action == NotifyCollectionChangedAction.Remove && e.OldItems != null)
+        {
+            foreach (QueueItem item in e.OldItems)
+            {
+                UnbindRow(item);
+                for (int i = _queueListView.Items.Count - 1; i >= 0; i--)
+                {
+                    if (_queueListView.Items[i] is FrameworkElement fe && ReferenceEquals(fe.Tag, item))
+                        _queueListView.Items.RemoveAt(i);
+                }
+            }
+        }
+    }
+
+    private void UnbindRow(QueueItem item)
+    {
+        for (int i = _rowBindings.Count - 1; i >= 0; i--)
+        {
+            if (!ReferenceEquals(_rowBindings[i].Item, item)) continue;
+            item.PropertyChanged -= _rowBindings[i].Handler;
+            _rowBindings.RemoveAt(i);
+        }
     }
 
     private void OnQueueSummaryChanged()
@@ -566,7 +615,7 @@ public sealed class TaskQueueWindow : Window
         UpdateTaskbarProgress();
     }
 
-    private void SyncModeAndContent(QueueItem? focusItem)
+    private void SyncModeAndContent(QueueItem? focusItem, bool rebuildRows = true)
     {
         var items = TaskQueue.Current.Items;
         bool multi = items.Count > 1;
@@ -582,7 +631,7 @@ public sealed class TaskQueueWindow : Window
         if (multi)
         {
             BindSingleItem(null);
-            RebuildQueueCards();
+            if (rebuildRows) RebuildQueueCards();
             EnsureMultiHeightIfNeeded();
 
             var target = focusItem
@@ -630,12 +679,16 @@ public sealed class TaskQueueWindow : Window
     private void OnSingleItemPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
         if (_closed) return;
-        DispatcherQueue.TryEnqueue(() =>
+        // A single progress tick sets several properties at once; coalesce them into one UI sync.
+        if (Interlocked.Exchange(ref _singleSyncQueued, 1) != 0) return;
+        if (!DispatcherQueue.TryEnqueue(() =>
         {
+            Interlocked.Exchange(ref _singleSyncQueued, 0);
             if (_closed) return;
             SyncSingleVisuals();
             UpdateHeaderAndTitle();
-        });
+        }))
+            Interlocked.Exchange(ref _singleSyncQueued, 0);
     }
 
     private void SyncSingleVisuals()
@@ -722,9 +775,9 @@ public sealed class TaskQueueWindow : Window
             Title = winTitle;
 
             _cancelAllBtn.IsEnabled = q.ActiveCount > 0;
-            _clearDoneBtn.IsEnabled = q.Items.Any(i => !i.IsActive);
+            _clearDoneBtn.IsEnabled = q.FinishedCount > 0;
 
-            var anyPaused = q.Items.Any(i => i.Status == JobStatus.Paused);
+            var anyPaused = q.PausedCount > 0;
             var barStatus = q.ActiveCount > 0
                 ? (anyPaused ? JobStatus.Paused : JobStatus.Running)
                 : q.FailedCount > 0 ? JobStatus.Failed
@@ -767,7 +820,7 @@ public sealed class TaskQueueWindow : Window
         var q = TaskQueue.Current;
         if (q.ActiveCount > 0)
         {
-            var anyPaused = q.Items.Any(i => i.Status == JobStatus.Paused);
+            var anyPaused = q.PausedCount > 0;
             var prog = q.OverallProgress;
             TaskbarProgress.SetState(_hwnd, anyPaused
                 ? TaskbarProgressState.Paused
@@ -869,9 +922,17 @@ public sealed class TaskQueueWindow : Window
 
         SyncRow();
 
+        int syncQueued = 0;
         PropertyChangedEventHandler handler = (_, _) =>
         {
-            if (!_closed) DispatcherQueue.TryEnqueue(() => { if (!_closed) SyncRow(); });
+            if (_closed) return;
+            if (Interlocked.Exchange(ref syncQueued, 1) != 0) return;
+            if (!DispatcherQueue.TryEnqueue(() =>
+            {
+                Interlocked.Exchange(ref syncQueued, 0);
+                if (!_closed) SyncRow();
+            }))
+                Interlocked.Exchange(ref syncQueued, 0);
         };
         item.PropertyChanged += handler;
         _rowBindings.Add((item, handler));
@@ -1047,7 +1108,8 @@ public sealed class TaskQueueWindow : Window
 
     private bool IsLogNearBottom()
     {
-        var sv = FindDescendant<ScrollViewer>(_logListView);
+        // Cache the template's ScrollViewer: the visual tree walk is otherwise repeated on every log flush.
+        var sv = _logScrollViewer ??= FindDescendant<ScrollViewer>(_logListView);
         if (sv == null || sv.ScrollableHeight <= 1) return true;
         return sv.VerticalOffset >= sv.ScrollableHeight - 48;
     }

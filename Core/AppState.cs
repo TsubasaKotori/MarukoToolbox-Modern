@@ -49,16 +49,39 @@ public sealed class AppState : ObservableObject
     public string GifOutput { get; set; } = "";
     public string ShrinkInput { get; set; } = "";
     public string ShrinkOutput { get; set; } = "";
+    // Option controls are restored from here because the page instance is released on navigation.
+    public double PicKbps { get; set; } = 160;
+    public double PicFps { get; set; } = 1;
+    public double PicCrf { get; set; } = 23;
+    public double PicSeconds { get; set; } = 0;
+    public int PicFitIndex { get; set; } = 0;
+    public bool PicCopyAudio { get; set; }
+    public int ClipModeIndex { get; set; } = 0;
+    public int RotateModeIndex { get; set; } = 0;
+    public bool RotateLossless { get; set; } = true;
+    public int GifFormatIndex { get; set; } = 0;
+    public double GifFps { get; set; } = 12;
+    public double GifWidth { get; set; } = 480;
+    public string GifStart { get; set; } = "00:00:00";
+    public double GifDuration { get; set; } = 5;
+    public double ShrinkMb { get; set; } = 25;
 
     // ---- Mux page state ----
     public ObservableCollection<MuxTrackItemState> MuxTracks { get; } = new();
     public string MuxOutput { get; set; } = "";
     public string MuxContainer { get; set; } = "mp4";
+    public string MuxFps { get; set; } = "原样";
+    public string MuxDar { get; set; } = "原样";
+    public bool MuxPreferMkvMerge { get; set; } = true;
+    public string MuxBatchAudioPolicy { get; set; } = "复制音频流";
+    public string MuxBatchFormat { get; set; } = "mp4";
     public ObservableCollection<string> MuxBatch { get; } = new();
 
     // ---- Extract page state ----
     public string ExtractInput { get; set; } = "";
     public MediaInfo? ExtractMediaInfo { get; set; }
+    public HashSet<int> ExtractSelectedStreams { get; } = new();
+    public bool ExtractHasSavedSelection { get; set; }
 
     // ---- Filter / Script page state ----
     public FilterSpec FilterSpec { get; } = new();

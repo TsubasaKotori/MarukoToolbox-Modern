@@ -447,7 +447,7 @@ public sealed partial class MainWindow : Window
         var q = TaskQueue.Current;
         if (q.ActiveCount > 0)
         {
-            var anyPaused = q.Items.Any(i => i.Status == JobStatus.Paused);
+            var anyPaused = q.PausedCount > 0;
             var prog = q.OverallProgress;
             TaskbarProgress.SetState(_hwnd, anyPaused
                 ? TaskbarProgressState.Paused
@@ -590,6 +590,7 @@ public sealed partial class MainWindow : Window
     private void RebuildCurrentPage()
     {
         if (Nav.SelectedItem is not NavigationViewItem { Tag: string key }) return;
+        _pages.Clear();
         Host.Children.Clear();
         var page = CreatePage(key);
         _pages[key] = page;
@@ -622,17 +623,47 @@ public sealed partial class MainWindow : Window
         {
             if (!_pages.TryGetValue(key, out var page))
             {
+                // Cache only the current page: page state lives in AppState / App.Settings, so the
+                // previous page can be released to the GC (visiting all 9 pages used to keep ~30 MB
+                // of private memory alive). Host.Children.Clear() raises Unloaded on the old page,
+                // which unsubscribes its static events in pairs.
+                _pages.Clear();
                 page = CreatePage(key);
                 _pages[key] = page;
             }
             Host.Children.Clear();
             Host.Children.Add(page);
+            CollectReleasedPage();
         }
         catch (Exception ex)
         {
             App.Trace($"page {key} failed: {ex}");
             throw;
         }
+    }
+
+    private static int _gcQueued;
+
+    /// <summary>
+    /// Dropping the previous page only frees memory once the GC actually runs. XAML wrappers
+    /// allocate very little managed pressure on their own, so nudge a (background) collection
+    /// after a switch. Runs off the UI thread and coalesces repeated switches into one pass.
+    /// </summary>
+    private static void CollectReleasedPage()
+    {
+        if (Interlocked.Exchange(ref _gcQueued, 1) == 1) return;
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                // Let the detached page run its own Unloaded cleanup (WinUI raises it shortly after removal).
+                await Task.Delay(300).ConfigureAwait(false);
+                GC.Collect(GC.MaxGeneration, GCCollectionMode.Aggressive, blocking: true, compacting: true);
+                GC.WaitForPendingFinalizers();
+                GC.Collect(GC.MaxGeneration, GCCollectionMode.Aggressive, blocking: true, compacting: true);
+            }
+            finally { Interlocked.Exchange(ref _gcQueued, 0); }
+        });
     }
 
     public int SelectedTabIndex

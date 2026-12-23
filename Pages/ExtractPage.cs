@@ -60,6 +60,8 @@ public sealed class ExtractPage : UserControl
             _fileRow.Text = "";
             AppState.Current.ExtractInput = "";
             AppState.Current.ExtractMediaInfo = null;
+            AppState.Current.ExtractSelectedStreams.Clear();
+            AppState.Current.ExtractHasSavedSelection = false;
             _mi = null;
             _streamList.Items.Clear();
             _rows.Clear();
@@ -168,6 +170,9 @@ public sealed class ExtractPage : UserControl
 
         _mi = mi;
         AppState.Current.ExtractMediaInfo = mi;
+        // A freshly probed file starts from the default audio/subtitle selection.
+        AppState.Current.ExtractSelectedStreams.Clear();
+        AppState.Current.ExtractHasSavedSelection = false;
         if (mi == null)
         {
             _summary.Text = L.T("无法读取媒体信息（不是媒体文件，或 ffprobe 不可用）。");
@@ -193,7 +198,14 @@ public sealed class ExtractPage : UserControl
                 "attachment" => L.T("附件"),
                 _ => s.Type,
             };
-            var chk = Ui.Chk(s.ShortLabel, s.Type is "audio" or "subtitle");
+            // Restore the user's previous selection for the cached media info; also survives page rebuilds.
+            var saved = AppState.Current.ExtractSelectedStreams;
+            var initial = AppState.Current.ExtractHasSavedSelection
+                ? saved.Contains(s.Index)
+                : s.Type is "audio" or "subtitle";
+            var chk = Ui.Chk(s.ShortLabel, initial);
+            chk.Checked += (_, _) => { saved.Add(s.Index); AppState.Current.ExtractHasSavedSelection = true; };
+            chk.Unchecked += (_, _) => { saved.Remove(s.Index); AppState.Current.ExtractHasSavedSelection = true; };
             var row = Ui.HStack(8, Ui.Badge(typeTag), chk);
             _rows.Add((s, chk));
             _streamList.Items.Add(row);

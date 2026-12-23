@@ -114,6 +114,8 @@ public sealed class VideoPage : UserControl
     private readonly TextBlock _summary = Ui.Hint("");
     private readonly TextBox _cmdPreviewBox = Ui.MultiText(76);
     private Border? _cmdPreviewCard;
+    private Microsoft.UI.Dispatching.DispatcherQueueTimer? _persistTimer;
+    private Microsoft.UI.Dispatching.DispatcherQueueTimer? _cmdPreviewTimer;
 
     private readonly ObservableCollection<string> _batch = AppState.Current.VideoBatch;
     private readonly ScrollViewer _batchScroll = new()
@@ -163,6 +165,56 @@ public sealed class VideoPage : UserControl
         SubscribeEvents();
         Loaded += OnLoaded;
         Unloaded += OnUnloaded;
+        // Only the current page stays cached while navigating, so parameter changes are written
+        // back to App.Settings with a debounce. The command preview is also debounced (150 ms)
+        // instead of being rebuilt synchronously on every change.
+        EnsureTimers();
+    }
+
+    private void EnsureTimers()
+    {
+        if (_persistTimer == null)
+        {
+            _persistTimer = DispatcherQueue.CreateTimer();
+            _persistTimer.Interval = TimeSpan.FromMilliseconds(400);
+            _persistTimer.IsRepeating = false;
+            _persistTimer.Tick += OnPersistTimerTick;
+        }
+        if (_cmdPreviewTimer == null)
+        {
+            _cmdPreviewTimer = DispatcherQueue.CreateTimer();
+            _cmdPreviewTimer.Interval = TimeSpan.FromMilliseconds(150);
+            _cmdPreviewTimer.IsRepeating = false;
+            _cmdPreviewTimer.Tick += OnCmdPreviewTimerTick;
+        }
+    }
+
+    private void OnPersistTimerTick(Microsoft.UI.Dispatching.DispatcherQueueTimer sender, object args) => Persist();
+
+    private void OnCmdPreviewTimerTick(Microsoft.UI.Dispatching.DispatcherQueueTimer sender, object args)
+    {
+        if (_cmdPreviewCard?.Visibility == Visibility.Visible) UpdateCommandPreview();
+    }
+
+    /// <summary>
+    /// Stops the debounce timers and detaches their Tick handlers. A DispatcherQueueTimer can
+    /// stay registered with the dispatcher after Stop(), so a Tick lambda capturing this page
+    /// would keep the page (and its native XAML tree) alive after navigation.
+    /// </summary>
+    private void ReleaseTimers()
+    {
+        if (_persistTimer != null)
+        {
+            _persistTimer.Stop();
+            _persistTimer.Tick -= OnPersistTimerTick;
+            _persistTimer = null;
+        }
+        if (_cmdPreviewTimer != null)
+        {
+            _cmdPreviewTimer.Stop();
+            _cmdPreviewTimer.Tick -= OnCmdPreviewTimerTick;
+            _cmdPreviewTimer = null;
+        }
     }
 
     private void SubscribeEvents()
@@ -177,6 +229,10 @@ public sealed class VideoPage : UserControl
 
     private void OnLoaded(object sender, RoutedEventArgs e)
     {
+        EnsureTimers();
+        // The repeater subscribes to the AppState-owned ObservableCollection through ItemsSource;
+        // detach it on Unloaded so a discarded page is not kept alive by the shared list.
+        _batchRows.ItemsSource = _batch;
         SubscribeEvents();
         var st = AppState.Current;
         if (!string.Equals(_extraFilterBox.Text, st.VideoExtraFilter, StringComparison.Ordinal))
@@ -197,6 +253,9 @@ public sealed class VideoPage : UserControl
 
     private void OnUnloaded(object sender, RoutedEventArgs e)
     {
+        // Detach the repeater from the AppState-owned collection; otherwise its CollectionChanged
+        // subscription keeps this page (and its native XAML tree) alive after navigation.
+        _batchRows.ItemsSource = null;
         if (_subscribed)
         {
             _subscribed = false;
@@ -205,6 +264,9 @@ public sealed class VideoPage : UserControl
             AppState.Current.VideoFilterRequested -= OnExternalVideoFilter;
             _batch.CollectionChanged -= OnBatchCollectionChanged;
         }
+        ReleaseTimers();
+        // The page instance is released on navigation: flush unsaved encoding parameters so Build() can restore them.
+        try { Persist(); } catch { }
         _probeCts?.Cancel();
         _probeCts?.Dispose();
         _probeCts = null;
@@ -764,7 +826,7 @@ public sealed class VideoPage : UserControl
             _cmdPreviewCard.Visibility = _cmdPreviewCard.Visibility == Visibility.Visible
                 ? Visibility.Collapsed
                 : Visibility.Visible;
-            UpdateCommandPreview();
+            if (_cmdPreviewCard.Visibility == Visibility.Visible) UpdateCommandPreview();
         };
         copyCmdBtn.Click += (_, _) =>
         {
@@ -1127,6 +1189,23 @@ public sealed class VideoPage : UserControl
         }
 
         UpdateSummary();
+        SchedulePersist();
+    }
+
+    private void SchedulePersist()
+    {
+        var timer = _persistTimer;
+        if (timer == null) return;
+        timer.Stop();
+        timer.Start();
+    }
+
+    private void ScheduleCommandPreview()
+    {
+        var timer = _cmdPreviewTimer;
+        if (timer == null) return;
+        timer.Stop();
+        timer.Start();
     }
 
     private void MarkCustomMode(bool clearLastApplied = false)
@@ -1648,7 +1727,7 @@ public sealed class VideoPage : UserControl
             : "";
 
         _summary.Text = $"{prefix}[{engineTag}] {enc} · {rateDesc} · {container} · {L.T(audio)}";
-        if (_cmdPreviewCard?.Visibility == Visibility.Visible) UpdateCommandPreview();
+        if (_cmdPreviewCard?.Visibility == Visibility.Visible) ScheduleCommandPreview();
     }
 
     private void UpdateCommandPreview()
@@ -2313,9 +2392,12 @@ public sealed class VideoPage : UserControl
 
     private sealed class BatchRowFactory : IElementFactory
     {
-        private readonly VideoPage _owner;
-        public BatchRowFactory(VideoPage owner) => _owner = owner;
-        public UIElement GetElement(ElementFactoryGetArgs args) => _owner.CreateBatchRow(args.Data as string ?? "");
+        // Hold the page weakly: the repeater can outlive the page through its ItemTemplate,
+        // and a strong owner reference would keep the page and its native tree alive.
+        private readonly WeakReference<VideoPage> _owner;
+        public BatchRowFactory(VideoPage owner) => _owner = new WeakReference<VideoPage>(owner);
+        public UIElement GetElement(ElementFactoryGetArgs args) =>
+            _owner.TryGetTarget(out var owner) ? owner.CreateBatchRow(args.Data as string ?? "") : new Border();
         public void RecycleElement(ElementFactoryRecycleArgs args) { }
     }
 
