@@ -98,6 +98,27 @@ public sealed class CommonPage : UserControl
         _shrinkIn.Box.PlaceholderText = L.T("选择或拖入视频文件");
         _shrinkOut.Text = st.ShrinkOutput;
 
+        // Restore option controls from AppState (the page is rebuilt when navigating back).
+        _picKbps.Value = st.PicKbps;
+        _picFps.Value = st.PicFps;
+        _picCrf.Value = st.PicCrf;
+        _picSeconds.Value = st.PicSeconds;
+        if (st.PicFitIndex >= 0 && st.PicFitIndex < _picFit.Items.Count) _picFit.SelectedIndex = st.PicFitIndex;
+        _picCopyAudio.IsChecked = st.PicCopyAudio;
+        if (st.ClipModeIndex >= 0 && st.ClipModeIndex < _clipMode.Items.Count) _clipMode.SelectedIndex = st.ClipModeIndex;
+        if (st.RotateModeIndex >= 0 && st.RotateModeIndex < _rotateMode.Items.Count) _rotateMode.SelectedIndex = st.RotateModeIndex;
+        _rotateLossless.IsChecked = st.RotateLossless;
+        if (st.GifFormatIndex >= 0 && st.GifFormatIndex < _gifFmt.Items.Count) _gifFmt.SelectedIndex = st.GifFormatIndex;
+        _gifFps.Value = st.GifFps;
+        _gifWidth.Value = st.GifWidth;
+        _gifStart.Text = st.GifStart;
+        _gifDur.Value = st.GifDuration;
+        _shrinkMb.Value = st.ShrinkMb;
+        var restoredRotateMode = _rotateMode.SelectedItem as string ?? "";
+        var restoredFlip = restoredRotateMode is "水平翻转" or "垂直翻转";
+        _rotateLossless.IsEnabled = !restoredFlip;
+        _rotateLossless.Opacity = restoredFlip ? 0.45 : 1;
+
         Button MakeActionBtn(string text, double minW = 104)
         {
             var b = Ui.Btn(text, double.NaN);
@@ -495,12 +516,33 @@ public sealed class CommonPage : UserControl
 
     private void OnUnloaded(object sender, RoutedEventArgs e)
     {
+        CaptureOptions();
         if (_subscribed)
         {
             _subscribed = false;
             AppState.Current.ClipInputRequested -= OnExternalClipInput;
         }
         CancelPreview();
+    }
+
+    private void CaptureOptions()
+    {
+        var st = AppState.Current;
+        st.PicKbps = _picKbps.Value;
+        st.PicFps = _picFps.Value;
+        st.PicCrf = _picCrf.Value;
+        st.PicSeconds = _picSeconds.Value;
+        st.PicFitIndex = _picFit.SelectedIndex;
+        st.PicCopyAudio = _picCopyAudio.IsChecked == true;
+        st.ClipModeIndex = _clipMode.SelectedIndex;
+        st.RotateModeIndex = _rotateMode.SelectedIndex;
+        st.RotateLossless = _rotateLossless.IsChecked == true;
+        st.GifFormatIndex = _gifFmt.SelectedIndex;
+        st.GifFps = _gifFps.Value;
+        st.GifWidth = _gifWidth.Value;
+        st.GifStart = _gifStart.Text;
+        st.GifDuration = _gifDur.Value;
+        st.ShrinkMb = _shrinkMb.Value;
     }
 
     private void CancelPreview()

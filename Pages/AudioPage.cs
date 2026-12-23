@@ -71,6 +71,9 @@ public sealed class AudioPage : UserControl
 
     private void OnLoaded(object sender, RoutedEventArgs e)
     {
+        // The repeater subscribes to the AppState-owned ObservableCollection through ItemsSource;
+        // re-attach it on load and detach it on Unloaded so a discarded page is not kept alive.
+        _batchRows.ItemsSource = _batch;
         SubscribeEvents();
         var pending = AppState.Current.AudioInput;
         if (!string.IsNullOrWhiteSpace(pending) &&
@@ -85,6 +88,7 @@ public sealed class AudioPage : UserControl
 
     private void OnUnloaded(object sender, RoutedEventArgs e)
     {
+        _batchRows.ItemsSource = null;
         if (!_subscribed) return;
         _subscribed = false;
         _batch.CollectionChanged -= OnBatchCollectionChanged;
@@ -587,9 +591,12 @@ public sealed class AudioPage : UserControl
 
     private sealed class BatchRowFactory : IElementFactory
     {
-        private readonly AudioPage _owner;
-        public BatchRowFactory(AudioPage owner) => _owner = owner;
-        public UIElement GetElement(ElementFactoryGetArgs args) => _owner.CreateBatchRow(args.Data as string ?? "");
+        // Hold the page weakly: the repeater can outlive the page through its ItemTemplate,
+        // and a strong owner reference would keep the page and its native tree alive.
+        private readonly WeakReference<AudioPage> _owner;
+        public BatchRowFactory(AudioPage owner) => _owner = new WeakReference<AudioPage>(owner);
+        public UIElement GetElement(ElementFactoryGetArgs args) =>
+            _owner.TryGetTarget(out var owner) ? owner.CreateBatchRow(args.Data as string ?? "") : new Border();
         public void RecycleElement(ElementFactoryRecycleArgs args) { }
     }
 

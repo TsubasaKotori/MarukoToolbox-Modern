@@ -194,6 +194,22 @@ public sealed class MediaInfo
 
 public static class Ff
 {
+    // Probe results are reused by the UI (selection preview) and again by the queued job when it starts.
+    // Keyed by the file path and validated against (size, mtime) so a replaced file is re-probed.
+    private const int ProbeCacheCapacity = 64;
+    private static readonly object ProbeCacheGate = new();
+    private static readonly Dictionary<string, (string Signature, MediaInfo Info)> ProbeCache = new(StringComparer.OrdinalIgnoreCase);
+
+    private static string ProbeSignature(string file)
+    {
+        try
+        {
+            var fi = new FileInfo(file);
+            return fi.Exists ? $"{fi.Length}|{fi.LastWriteTimeUtc.Ticks}" : "";
+        }
+        catch { return ""; }
+    }
+
     /// <summary>
     /// Probes a media file using ffprobe with strictly separated stdout/stderr so warnings never corrupt JSON.
     /// Also optionally queries MediaInfo.dll when available.
@@ -202,6 +218,18 @@ public static class Ff
     {
         if (string.IsNullOrEmpty(file) || !File.Exists(file)) return null;
         if (!Tools.HasFfprobe) return null;
+
+        // The MediaInfo.dll variant enriches the result in place and is not cached.
+        bool cacheable = !includeMediaInfoDll;
+        var signature = cacheable ? ProbeSignature(file) : "";
+        if (cacheable && signature.Length > 0)
+        {
+            lock (ProbeCacheGate)
+            {
+                if (ProbeCache.TryGetValue(file, out var hit) && hit.Signature == signature)
+                    return hit.Info;
+            }
+        }
 
         var args = new List<string>
         {
@@ -225,6 +253,14 @@ public static class Ff
         if (mi != null && includeMediaInfoDll && Tools.HasMediaInfoDll)
         {
             mi.MediaInfoRawText = MediaInfoNative.TryReadInform(Tools.MediaInfoDll, file);
+        }
+        if (mi != null && cacheable && signature.Length > 0)
+        {
+            lock (ProbeCacheGate)
+            {
+                if (ProbeCache.Count >= ProbeCacheCapacity) ProbeCache.Clear();
+                ProbeCache[file] = (signature, mi);
+            }
         }
         return mi;
     }

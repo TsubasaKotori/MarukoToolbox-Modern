@@ -447,7 +447,7 @@ public sealed partial class MainWindow : Window
         var q = TaskQueue.Current;
         if (q.ActiveCount > 0)
         {
-            var anyPaused = q.Items.Any(i => i.Status == JobStatus.Paused);
+            var anyPaused = q.PausedCount > 0;
             var prog = q.OverallProgress;
             TaskbarProgress.SetState(_hwnd, anyPaused
                 ? TaskbarProgressState.Paused
@@ -590,6 +590,7 @@ public sealed partial class MainWindow : Window
     private void RebuildCurrentPage()
     {
         if (Nav.SelectedItem is not NavigationViewItem { Tag: string key }) return;
+        _pages.Clear();
         Host.Children.Clear();
         var page = CreatePage(key);
         _pages[key] = page;
@@ -620,19 +621,81 @@ public sealed partial class MainWindow : Window
         if (args.SelectedItem is not NavigationViewItem { Tag: string key } || key == "queue") return;
         try
         {
-            if (!_pages.TryGetValue(key, out var page))
+            var switchSw = Stopwatch.StartNew();
+            bool created = !_pages.TryGetValue(key, out var page);
+            if (created)
             {
+                // Cache only the current page: page state lives in AppState / App.Settings, so the
+                // previous page can be released to the GC (visiting all 9 pages used to keep ~30 MB
+                // of private memory alive). Host.Children.Clear() raises Unloaded on the old page,
+                // which unsubscribes its static events in pairs.
+                _pages.Clear();
                 page = CreatePage(key);
                 _pages[key] = page;
             }
+            var constructMs = switchSw.Elapsed.TotalMilliseconds;
             Host.Children.Clear();
             Host.Children.Add(page);
+            CollectReleasedPage();
+            MeasureFirstFrame(key, created ? constructMs : 0, switchSw);
         }
         catch (Exception ex)
         {
             App.Trace($"page {key} failed: {ex}");
             throw;
         }
+    }
+
+    // First-frame baseline: the first CompositionTarget.Rendering tick after a page was attached
+    // is the moment the new page actually reaches the screen. Only one hook is kept; a newer
+    // switch before the tick simply replaces the pending sample.
+    private string? _frameKey;
+    private double _frameConstructMs;
+    private Stopwatch? _frameSw;
+    private bool _frameHooked;
+
+    private void MeasureFirstFrame(string key, double constructMs, Stopwatch switchSw)
+    {
+        _frameKey = key;
+        _frameConstructMs = constructMs;
+        _frameSw = switchSw;
+        if (_frameHooked) return;
+        _frameHooked = true;
+        CompositionTarget.Rendering += OnFrameRendering;
+    }
+
+    private void OnFrameRendering(object? sender, object e)
+    {
+        CompositionTarget.Rendering -= OnFrameRendering;
+        _frameHooked = false;
+        if (_closed || _frameKey is null || _frameSw is null) return;
+        PerfTrace.RecordPageSwitch(_frameKey, _frameConstructMs, _frameSw.Elapsed.TotalMilliseconds);
+        _frameKey = null;
+        _frameSw = null;
+    }
+
+    private static int _gcQueued;
+
+    /// <summary>
+    /// Dropping the previous page only frees memory once the GC actually runs. XAML wrappers
+    /// allocate very little managed pressure on their own, so nudge a (background) collection
+    /// after a switch. Runs off the UI thread and coalesces repeated switches into one pass.
+    /// </summary>
+    private static void CollectReleasedPage()
+    {
+        if (Interlocked.Exchange(ref _gcQueued, 1) == 1) return;
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                // Let the detached page run its own Unloaded cleanup (WinUI raises it shortly after removal).
+                await Task.Delay(300).ConfigureAwait(false);
+                GC.Collect(GC.MaxGeneration, GCCollectionMode.Aggressive, blocking: true, compacting: true);
+                GC.WaitForPendingFinalizers();
+                GC.Collect(GC.MaxGeneration, GCCollectionMode.Aggressive, blocking: true, compacting: true);
+            }
+            finally { Interlocked.Exchange(ref _gcQueued, 0); }
+        });
     }
 
     public int SelectedTabIndex
@@ -690,6 +753,10 @@ public sealed partial class MainWindow : Window
             _hookedXamlRoot = null;
         }
 
+        CompositionTarget.Rendering -= OnFrameRendering;
+        _frameHooked = false;
+        _frameKey = null;
+        _frameSw = null;
         Host.Children.Clear();
         _pages.Clear();
         SaveWindowPlacement();

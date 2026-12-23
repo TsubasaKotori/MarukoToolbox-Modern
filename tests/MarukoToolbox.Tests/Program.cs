@@ -568,6 +568,46 @@ internal static class Program
                 @"/select,""C:\媒体工具\My Tools\ffprobe.exe""");
         });
 
+        Test("TaskQueue cached aggregate stats match item states", () =>
+        {
+            var q = new TaskQueue();
+            var running = new QueueItem { Title = "alpha" };
+            var paused = new QueueItem { Title = "beta" };
+            var completed = new QueueItem { Title = "gamma" };
+            var failed = new QueueItem { Title = "delta" };
+            q.Items.Add(running);
+            q.Items.Add(paused);
+            q.Items.Add(completed);
+            q.Items.Add(failed);
+            running.Status = JobStatus.Running;
+            running.Progress = 0.5;
+            paused.Status = JobStatus.Paused;
+            paused.Progress = 0.2;
+            completed.Status = JobStatus.Completed;
+            failed.Status = JobStatus.Failed;
+            q.RecalculateStats();
+
+            AssertEq(q.ActiveCount, 2, "ActiveCount");
+            AssertEq(q.RunningCount, 2, "RunningCount");
+            AssertEq(q.PausedCount, 1, "PausedCount");
+            AssertEq(q.PendingCount, 0, "PendingCount");
+            AssertEq(q.CompletedCount, 1, "CompletedCount");
+            AssertEq(q.FailedCount, 1, "FailedCount");
+            AssertEq(q.FinishedCount, 2, "FinishedCount");
+            var overall = (0.5 + 0.2 + 1.0 + 1.0) / 4;
+            Assert(Math.Abs(q.OverallProgress - overall) < 1e-9, $"OverallProgress expected={overall} actual={q.OverallProgress}");
+            Assert(q.SummaryText.StartsWith("alpha", StringComparison.Ordinal), "SummaryText should describe the running item: " + q.SummaryText);
+
+            running.Status = JobStatus.Completed;
+            paused.Status = JobStatus.Cancelled;
+            q.RecalculateStats();
+            AssertEq(q.ActiveCount, 0, "ActiveCount after finish");
+            AssertEq(q.CancelledCount, 1, "CancelledCount");
+            AssertEq(q.FinishedCount, 4, "FinishedCount after finish");
+            Assert(Math.Abs(q.OverallProgress - 1.0) < 1e-9, "Cancelled items must be excluded from OverallProgress: " + q.OverallProgress);
+            AssertEq(q.SummaryText.Contains("1") && q.SummaryText.Contains("2"), true, "SummaryText counts: " + q.SummaryText);
+        });
+
         Console.WriteLine($"-------------------------------");
         Console.WriteLine($"Total: {_passed + _failed}, Passed: {_passed}, Failed: {_failed}");
         return _failed == 0 ? 0 : 1;

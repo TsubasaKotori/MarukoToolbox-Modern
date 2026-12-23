@@ -87,6 +87,9 @@ public sealed class MuxPage : UserControl
 
     private void OnLoaded(object sender, RoutedEventArgs e)
     {
+        // The repeater subscribes to the AppState-owned ObservableCollection through ItemsSource;
+        // re-attach it on load and detach it on Unloaded so a discarded page is not kept alive.
+        _batchRows.ItemsSource = _batch;
         SubscribeEvents();
         UpdateMkvMergeState();
         UpdateBatchUi();
@@ -94,6 +97,7 @@ public sealed class MuxPage : UserControl
 
     private void OnUnloaded(object sender, RoutedEventArgs e)
     {
+        _batchRows.ItemsSource = null;
         if (!_subscribed) return;
         _subscribed = false;
         _batch.CollectionChanged -= OnBatchCollectionChanged;
@@ -117,6 +121,12 @@ public sealed class MuxPage : UserControl
         _outRow.Box.PlaceholderText = L.T("留空或自动生成在首个输入文件同目录");
         var cIdx = Array.IndexOf(new[] { "mp4", "mkv", "mov", "webm" }, st.MuxContainer);
         if (cIdx >= 0) _container.SelectedIndex = cIdx;
+        // Options are restored from AppState because the page is released when navigating away.
+        SelectIfPresent(_fps, st.MuxFps);
+        SelectIfPresent(_dar, st.MuxDar);
+        _preferMkvMerge.IsChecked = st.MuxPreferMkvMerge;
+        SelectIfPresent(_audioPolicy, st.MuxBatchAudioPolicy);
+        SelectIfPresent(_batchFormat, st.MuxBatchFormat);
 
         _trackList.SelectionMode = ListViewSelectionMode.Single;
         _trackList.SelectionChanged += (_, _) => LoadSelectedTrackMeta();
@@ -327,10 +337,16 @@ public sealed class MuxPage : UserControl
             _statusNote = "";
             UpdateSummary();
         };
-        _fps.SelectionChanged += (_, _) => { _statusNote = ""; UpdateSummary(); };
-        _dar.SelectionChanged += (_, _) => { _statusNote = ""; UpdateSummary(); };
-        _preferMkvMerge.Checked += (_, _) => { _statusNote = ""; UpdateSummary(); };
-        _preferMkvMerge.Unchecked += (_, _) => { _statusNote = ""; UpdateSummary(); };
+        _fps.SelectionChanged += (_, _) => { st.MuxFps = _fps.SelectedItem as string ?? "原样"; _statusNote = ""; UpdateSummary(); };
+        _dar.SelectionChanged += (_, _) => { st.MuxDar = _dar.SelectedItem as string ?? "原样"; _statusNote = ""; UpdateSummary(); };
+        _preferMkvMerge.Checked += (_, _) => { st.MuxPreferMkvMerge = true; _statusNote = ""; UpdateSummary(); };
+        _preferMkvMerge.Unchecked += (_, _) =>
+        {
+            // UpdateMkvMergeState unchecks the box when mkvmerge is missing; keep the user's saved preference then.
+            if (Tools.HasMkvMerge) st.MuxPreferMkvMerge = false;
+            _statusNote = "";
+            UpdateSummary();
+        };
 
         var muxOptionsPanel = Ui.VStack(8,
             Ui.Row(8, (Ui.Px(lbl), Ui.Label("输出")), (Ui.Star(), _outRow)),
@@ -345,8 +361,8 @@ public sealed class MuxPage : UserControl
         _muxOptionsCard = Ui.Group("输出设置", muxOptionsPanel);
 
         // ---- Batch Remux Options Card ----
-        _audioPolicy.SelectionChanged += (_, _) => { _statusNote = ""; UpdateSummary(); };
-        _batchFormat.SelectionChanged += (_, _) => { _statusNote = ""; UpdateSummary(); };
+        _audioPolicy.SelectionChanged += (_, _) => { st.MuxBatchAudioPolicy = _audioPolicy.SelectedItem as string ?? "复制音频流"; _statusNote = ""; UpdateSummary(); };
+        _batchFormat.SelectionChanged += (_, _) => { st.MuxBatchFormat = _batchFormat.SelectedItem as string ?? "mp4"; _statusNote = ""; UpdateSummary(); };
         _batchOut.Text = s.MuxOutputDir;
         _batchOut.Box.PlaceholderText = L.T("留空则输出到源文件同目录");
         _batchOut.Button.Click += async (_, _) =>
@@ -521,6 +537,13 @@ public sealed class MuxPage : UserControl
         if (!Tools.HasMkvMerge) _preferMkvMerge.IsChecked = false;
     }
 
+    private static void SelectIfPresent(ComboBox box, string? value)
+    {
+        if (string.IsNullOrEmpty(value)) return;
+        var idx = box.Items.IndexOf(value);
+        if (idx >= 0) box.SelectedIndex = idx;
+    }
+
     private void AddTrackByPath(string path)
     {
         if (string.IsNullOrWhiteSpace(path)) return;
@@ -651,9 +674,12 @@ public sealed class MuxPage : UserControl
 
     private sealed class BatchRowFactory : IElementFactory
     {
-        private readonly MuxPage _owner;
-        public BatchRowFactory(MuxPage owner) => _owner = owner;
-        public UIElement GetElement(ElementFactoryGetArgs args) => _owner.CreateBatchRow(args.Data as string ?? "");
+        // Hold the page weakly: the repeater can outlive the page through its ItemTemplate,
+        // and a strong owner reference would keep the page and its native tree alive.
+        private readonly WeakReference<MuxPage> _owner;
+        public BatchRowFactory(MuxPage owner) => _owner = new WeakReference<MuxPage>(owner);
+        public UIElement GetElement(ElementFactoryGetArgs args) =>
+            _owner.TryGetTarget(out var owner) ? owner.CreateBatchRow(args.Data as string ?? "") : new Border();
         public void RecycleElement(ElementFactoryRecycleArgs args) { }
     }
 

@@ -197,21 +197,33 @@ public static class Cmd
         }
     }
 
+    private static readonly string[] ProgressPipeArgs = { "-progress", "pipe:1", "-nostats" };
+
     /// <summary>Injects `-progress pipe:1 -nostats` into an FFmpeg argument list for structured progress reading.</summary>
     public static List<string> WithProgressPipe(IReadOnlyList<string> args)
     {
-        var list = new List<string>(args.Count + 3);
+        var list = new List<string>(args.Count + ProgressPipeArgs.Length);
         int insertAt = 0;
         for (int i = 0; i < args.Count; i++)
         {
             list.Add(args[i]);
             if (args[i] == "-nostdin") insertAt = i + 1;
         }
-        list.InsertRange(insertAt, new[] { "-progress", "pipe:1", "-nostats" });
+        list.InsertRange(insertAt, ProgressPipeArgs);
         return list;
     }
 
     public static List<List<string>> VideoStages(VideoJob j)
+        => BuildVideoStages(j, firstStageOnly: false);
+
+    /// <summary>
+    /// Builds only the command line of the first pass (used for the queue item's preview string).
+    /// Avoids building/allocating later passes and never touches the pass-log file on disk.
+    /// </summary>
+    public static List<string> VideoFirstStage(VideoJob j)
+        => BuildVideoStages(j, firstStageOnly: true)[0];
+
+    private static List<List<string>> BuildVideoStages(VideoJob j, bool firstStageOnly)
     {
         var enc = Encoders.Resolve(j.Encoder);
         var container = !string.IsNullOrWhiteSpace(j.Container)
@@ -393,9 +405,12 @@ public static class Cmd
         var stages = new List<List<string>>();
         if (runFileTwoPass)
         {
-            var log = j.PassLogFile ?? AppPaths.NewTempFile("passlog", ".log");
+            // A first-stage-only build is a preview: use a placeholder path instead of allocating a real pass log.
+            var log = j.PassLogFile ?? (firstStageOnly
+                ? Path.Combine(AppPaths.SessionTempDir, "passlog.log")
+                : AppPaths.NewTempFile("passlog", ".log"));
             var logDir = Path.GetDirectoryName(log);
-            if (!string.IsNullOrEmpty(logDir))
+            if (!firstStageOnly && !string.IsNullOrEmpty(logDir))
             {
                 try { Directory.CreateDirectory(logDir); } catch { }
             }
@@ -407,6 +422,8 @@ public static class Cmd
             p1.AddRange(vfArgs);
             p1.AddRange(codecArgs);
             p1.AddRange(new[] { "-pass", "1", "-passlogfile", log, "-an", "-sn", "-f", "null", "NUL" });
+            stages.Add(p1);
+            if (firstStageOnly) return stages;
 
             var p2 = new List<string>();
             p2.AddRange(inputArgs);
@@ -420,7 +437,6 @@ public static class Cmd
             p2.AddRange(tailArgs);
             p2.Add(j.Output);
 
-            stages.Add(p1);
             stages.Add(p2);
         }
         else

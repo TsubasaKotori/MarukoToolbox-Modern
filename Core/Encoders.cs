@@ -85,6 +85,43 @@ public static class Encoders
     private static bool _hwProbed;
     private static string _ffmpegVersion = "";
 
+    // Derived views (Usable / Labels) are read on every keystroke while building command previews;
+    // cache them until the next scan publishes new capabilities.
+    private static IReadOnlyList<VideoEncoderInfo>? _usableCache;
+    private static IReadOnlyList<string>? _labelsCache;
+
+    // Identity of the ffmpeg binary the last scan was run against (path + mtime + size).
+    private static string _probeCacheKey = "";
+    private static bool _probeCacheValid;
+
+    private static readonly Dictionary<string, VideoEncoderInfo> ByName = BuildNameIndex();
+    private static readonly Dictionary<string, VideoEncoderInfo> ById = BuildIdIndex();
+
+    private static Dictionary<string, VideoEncoderInfo> BuildNameIndex()
+    {
+        var map = new Dictionary<string, VideoEncoderInfo>(StringComparer.OrdinalIgnoreCase);
+        foreach (var e in Catalog)
+        {
+            map.TryAdd(e.Id, e);
+            map.TryAdd(e.Label, e);
+            if (!string.IsNullOrEmpty(e.HandBrakeName)) map.TryAdd(e.HandBrakeName!, e);
+        }
+        return map;
+    }
+
+    private static Dictionary<string, VideoEncoderInfo> BuildIdIndex()
+    {
+        var map = new Dictionary<string, VideoEncoderInfo>(StringComparer.OrdinalIgnoreCase);
+        foreach (var e in Catalog) map.TryAdd(e.Id, e);
+        return map;
+    }
+
+    private static void InvalidateDerivedLocked()
+    {
+        _usableCache = null;
+        _labelsCache = null;
+    }
+
     public static event EventHandler? CapabilitiesUpdated;
 
     public static bool IsScanned { get { lock (Gate) return _scanned; } }
@@ -101,8 +138,13 @@ public static class Encoders
         {
             lock (Gate)
             {
+                if (_usableCache != null) return _usableCache;
+
                 if (!_scanned)
-                    return Catalog.Where(e => !e.Hardware).ToList();
+                {
+                    _usableCache = Catalog.Where(e => !e.Hardware).ToArray();
+                    return _usableCache;
+                }
 
                 var list = new List<VideoEncoderInfo>();
                 foreach (var e in Catalog)
@@ -115,12 +157,22 @@ public static class Encoders
                 }
                 if (list.Count == 0)
                     list.AddRange(Catalog.Where(e => !e.Hardware).Take(4));
+                _usableCache = list.ToArray();
                 return list;
             }
         }
     }
 
-    public static IReadOnlyList<string> Labels => Usable.Select(e => e.Label).ToArray();
+    public static IReadOnlyList<string> Labels
+    {
+        get
+        {
+            lock (Gate)
+            {
+                return _labelsCache ??= Usable.Select(e => e.Label).ToArray();
+            }
+        }
+    }
 
     /// <summary>Returns the best verified hardware encoder for quick hardware presets, or null if none exist.</summary>
     public static VideoEncoderInfo? PreferredHardwareEncoder(string preference = "any")
@@ -148,11 +200,7 @@ public static class Encoders
         var k = key.Trim();
 
         // Exact Id, Label, Codec, or HandBrake name match
-        var hit = Catalog.FirstOrDefault(e =>
-            string.Equals(e.Id, k, StringComparison.OrdinalIgnoreCase) ||
-            string.Equals(e.Label, k, StringComparison.OrdinalIgnoreCase) ||
-            string.Equals(e.HandBrakeName, k, StringComparison.OrdinalIgnoreCase));
-        if (hit != null) return hit;
+        if (ByName.TryGetValue(k, out var hit)) return hit;
 
         // Legacy labels from older builds
         var lower = k.ToLowerInvariant();
@@ -178,7 +226,7 @@ public static class Encoders
     }
 
     public static VideoEncoderInfo FindById(string id) =>
-        Catalog.FirstOrDefault(e => string.Equals(e.Id, id, StringComparison.OrdinalIgnoreCase)) ?? Catalog[0];
+        ById.TryGetValue(id ?? "", out var hit) ? hit : Catalog[0];
 
     /// <summary>Parses `ffmpeg -hide_banner -encoders` output into video encoder codec names.</summary>
     public static HashSet<string> ParseEncoderList(string text)
@@ -201,13 +249,25 @@ public static class Encoders
     /// Non-blocking background scan: parses available codecs from ffmpeg and performs a fast 1-frame
     /// real smoke test for each candidate hardware encoder so only truly working GPU encoders appear.
     /// </summary>
+    private static readonly SemaphoreSlim ScanGate = new(1, 1);
+
     public static async Task ScanAsync(bool force = false, CancellationToken ct = default)
     {
-        lock (Gate)
+        // Single-flight: concurrent callers (startup probe, download refresh, page reload) wait for the
+        // in-flight scan instead of spawning a second full ffmpeg probe wave.
+        await ScanGate.WaitAsync(ct).ConfigureAwait(false);
+        try
         {
-            if (_scanned && _hwProbed && !force) return;
+            await ScanCoreAsync(force, ct).ConfigureAwait(false);
         }
+        finally
+        {
+            ScanGate.Release();
+        }
+    }
 
+    private static async Task ScanCoreAsync(bool force, CancellationToken ct)
+    {
         if (!Tools.HasFfmpeg)
         {
             lock (Gate)
@@ -217,12 +277,23 @@ public static class Encoders
                 _ffmpegVersion = "";
                 _scanned = true;
                 _hwProbed = true;
+                _probeCacheKey = "";
+                _probeCacheValid = false;
+                InvalidateDerivedLocked();
             }
             CapabilitiesUpdated?.Invoke(null, EventArgs.Empty);
             return;
         }
 
         var exe = Tools.Ffmpeg;
+        var probeKey = FfmpegSignature(exe);
+        lock (Gate)
+        {
+            // The cached result is only valid for the exact ffmpeg binary it was measured against;
+            // swapping ffmpeg.exe at the same path invalidates it.
+            if (_scanned && _hwProbed && _probeCacheValid && _probeCacheKey == probeKey && !force) return;
+        }
+
         string versionLine = "";
         HashSet<string> codecs = new(StringComparer.OrdinalIgnoreCase);
 
@@ -248,16 +319,21 @@ public static class Encoders
             _ffmpegCodecs = codecs;
             _scanned = true;
             _hwProbed = false;
+            InvalidateDerivedLocked();
         }
 
-        // Probe candidate hardware encoders in parallel with a 1-frame lavfi null encode (fast & reliable)
+        // Hardware probes are the slow part of a scan: each one starts ffmpeg and initializes the GPU
+        // driver. Gate every vendor on one H.264 probe (the baseline encoder all its GPUs support),
+        // then only probe the remaining codecs/bit depths of vendors that actually came up. This
+        // turns the old 15-candidate wave into at most 5-7 probes on a typical single-GPU machine.
         var candidates = Catalog.Where(e => e.Hardware && (codecs.Count == 0 || codecs.Contains(e.Codec))).ToList();
         var verified = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         if (candidates.Count > 0)
         {
-            using var sem = new SemaphoreSlim(4, 4);
-            var tasks = candidates.Select(async enc =>
+            using var sem = new SemaphoreSlim(2, 2);
+
+            async Task<bool> ProbeAsync(VideoEncoderInfo enc)
             {
                 await sem.WaitAsync(ct).ConfigureAwait(false);
                 try
@@ -271,25 +347,67 @@ public static class Encoders
                         "-pix_fmt", enc.PixelFormat,
                         "-f", "null", "-"
                     };
-                    var (code, _, _) = await Runner.CaptureAsync(exe, args, ct, 4000).ConfigureAwait(false);
-                    if (code == 0)
-                    {
-                        lock (verified) verified.Add(enc.Id);
-                    }
+                    var (code, _, _) = await Runner.CaptureAsync(exe, args, ct, 1500).ConfigureAwait(false);
+                    return code == 0;
                 }
-                catch { }
+                catch { return false; }
                 finally { sem.Release(); }
-            });
-            await Task.WhenAll(tasks).ConfigureAwait(false);
+            }
+
+            var vendors = candidates
+                .GroupBy(e => e.Vendor)
+                .Select(g => new { Vendor = g.Key, Items = g.ToList() })
+                .ToList();
+            var gates = vendors.Select(v => new
+            {
+                v.Items,
+                Gate = v.Items.FirstOrDefault(e => e.BitDepth == 8 && e.Codec.StartsWith("h264", StringComparison.OrdinalIgnoreCase)) ?? v.Items[0],
+            }).ToList();
+            var gateTasks = gates.Select(g => ProbeAsync(g.Gate)).ToList();
+            await Task.WhenAll(gateTasks).ConfigureAwait(false);
+
+            var rest = new List<VideoEncoderInfo>();
+            for (int i = 0; i < gates.Count; i++)
+            {
+                if (!gateTasks[i].Result) continue;
+                lock (verified) verified.Add(gates[i].Gate.Id);
+                foreach (var e in gates[i].Items)
+                {
+                    if (!ReferenceEquals(e, gates[i].Gate)) rest.Add(e);
+                }
+            }
+            await Task.WhenAll(rest.Select(async enc =>
+            {
+                if (await ProbeAsync(enc).ConfigureAwait(false))
+                {
+                    lock (verified) verified.Add(enc.Id);
+                }
+            })).ConfigureAwait(false);
         }
 
         lock (Gate)
         {
             _verifiedHwIds = verified;
             _hwProbed = true;
+            _probeCacheKey = probeKey;
+            _probeCacheValid = true;
+            InvalidateDerivedLocked();
         }
 
         CapabilitiesUpdated?.Invoke(null, EventArgs.Empty);
+    }
+
+    private static string FfmpegSignature(string exe)
+    {
+        try
+        {
+            var info = new System.IO.FileInfo(exe);
+            return info.Exists ? $"{info.FullName}|{info.Length}|{info.LastWriteTimeUtc.Ticks}" : exe;
+        }
+        catch
+        {
+            return exe;
+        }
     }
 
     /// <summary>Maps generic speed preset ("ultrafast".."placebo") to the target encoder's native speed parameter.</summary>

@@ -32,6 +32,7 @@
 - `TaskQueue` 任务主体在后台线程执行，**禁止**在其中读写任何 UI 控件；先由 UI 线程构造不可变任务快照，状态与日志回传走 `TaskQueue.UiDispatcher`。
 - **禁止**在 UI 线程使用 `.Result` / `.GetAwaiter().GetResult()` 阻塞外部进程。
 - 所有静态事件或跨对象事件订阅（`Encoders.CapabilitiesUpdated`、`AppState` 事件、`QueueItem.PropertyChanged`、`TaskQueue` 事件）必须在页面 `Unloaded` 或窗口 `Closed` 时成对解除。
+- **页面只保留当前实例**：`MainWindow` 切页前 `_pages.Clear()` 并重建目标页，页面 `Unloaded` 必须把控件状态写回 `AppState` / `AppSettings`，新页面构造时从状态恢复；禁止依赖页面实例字段跨导航保存数据。命令预览与设置落盘须去抖。离开的页面要真正被回收：`ItemsRepeater.ItemTemplate` 的工厂不得强引用页面（用 `WeakReference<Page>`，见三个批量页的 `BatchRowFactory`）、绑定共享集合的 `ItemsSource` 在 `Unloaded` 置空并在 `Loaded` 重绑、`DispatcherQueueTimer` 在 `Unloaded` 停止并解绑 `Tick`；`MainWindow` 切页后延迟合并触发一次 GC（`CollectReleasedPage()`）。
 
 ### 资源、内存与数据对象
 

@@ -66,11 +66,14 @@ public partial class App : Application
             return;
         }
 
+        PerfTrace.TraceSink = Trace;
         Window = new MainWindow();
         Window.Activate();
+        PerfTrace.MarkWindowActive();
 
-        // Kick off non-blocking background encoder & real GPU hardware probe after first paint
-        _ = Encoders.ScanAsync();
+        // Defer the encoder & real GPU hardware probe until the dispatcher is idle after the first frame,
+        // so the probe wave does not compete with initial layout/rendering.
+        Window.DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () => _ = Encoders.ScanAsync());
 
         if (Array.IndexOf(argv, "--lang-en") >= 0)
         {

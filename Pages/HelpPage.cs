@@ -108,7 +108,7 @@ public sealed class HelpPage : UserControl
     private void RefreshDiagnostics()
     {
         string Flag(bool ok, string path) => ok ? $"OK  ({path})" : L.T("未安装");
-        _diagText.Text =
+        var text =
             $"FFmpeg       : {(Tools.HasFfmpeg ? (string.IsNullOrEmpty(Encoders.FfmpegVersion) ? Tools.Ffmpeg : Encoders.FfmpegVersion) : L.T("未安装"))}\n" +
             $"FFprobe      : {Flag(Tools.HasFfprobe, Tools.Ffprobe)}\n" +
             $"Player       : {Flag(!string.IsNullOrEmpty(Tools.Player), Tools.Player)}\n" +
@@ -116,5 +116,8 @@ public sealed class HelpPage : UserControl
             $"HandBrakeCLI : {Flag(Tools.HasHandBrakeCli, Tools.HandBrakeCli)}\n" +
             $"MediaInfo.dll: {Flag(Tools.HasMediaInfoDll, Tools.MediaInfoDll)}\n" +
             $"GPU Encoders : {Encoders.HardwareSummary()}";
+        var perf = PerfTrace.Describe();
+        if (perf.Length > 0) text += $"\n{L.T("首帧基线")}    : {perf}";
+        _diagText.Text = text;
     }
 }
