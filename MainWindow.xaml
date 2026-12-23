@@ -4,7 +4,9 @@
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
 
-    <Grid x:Name="Root" Background="Transparent">
+    <!-- The page-switch accelerators live on Root; without Hidden XAML shows a "Ctrl+1"
+         keyboard-accelerator tooltip whenever the pointer rests over the window background. -->
+    <Grid x:Name="Root" Background="Transparent" KeyboardAcceleratorPlacementMode="Hidden">
         <Grid.RowDefinitions>
             <RowDefinition Height="34" />
             <RowDefinition Height="*" />
