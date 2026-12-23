@@ -192,6 +192,7 @@ public sealed class TaskQueueWindow : Window
         Activated += OnWindowActivated;
 
         SyncModeAndContent(focusItem: TaskQueue.Current.SelectedItem ?? TaskQueue.Current.Items.FirstOrDefault());
+        InitializeWindowBounds();
     }
 
     private void BuildLayout()
@@ -395,13 +396,21 @@ public sealed class TaskQueueWindow : Window
         try { Close(); } catch { }
     }
 
-    private void RestoreAndBringToFront()
+    public void RestoreAndBringToFront()
     {
+        if (_closed) return;
         try
         {
+            if (_hwnd == IntPtr.Zero)
+                _hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
+
             if (AppWindow.Presenter is OverlappedPresenter op && op.State == OverlappedPresenterState.Minimized)
                 op.Restore();
+
             Activate();
+            AppWindow.MoveInZOrderAtTop();
+            if (_hwnd != IntPtr.Zero)
+                SetForegroundWindow(_hwnd);
         }
         catch { }
     }
@@ -410,7 +419,7 @@ public sealed class TaskQueueWindow : Window
     // Window sizing & centering relative to MainWindow
     // =========================================================================
 
-    private void OnWindowActivated(object sender, WindowActivatedEventArgs args)
+    private void InitializeWindowBounds()
     {
         if (_sizedOnce || _closed) return;
         _sizedOnce = true;
@@ -418,9 +427,31 @@ public sealed class TaskQueueWindow : Window
 
         bool multi = TaskQueue.Current.Items.Count > 1;
         _sizedForMulti = multi;
-        ApplyMinimumSize();
-        SizeAndCenter(multi ? MultiLogicalWidth : SingleLogicalWidth, multi ? MultiLogicalHeight : SingleLogicalHeight);
+        var scale = GetTargetScale();
+        ApplyMinimumSize(scale);
+        SizeAndCenter(multi ? MultiLogicalWidth : SingleLogicalWidth, multi ? MultiLogicalHeight : SingleLogicalHeight, scale);
+    }
+
+    private void OnWindowActivated(object sender, WindowActivatedEventArgs args)
+    {
+        if (_closed) return;
+        if (!_sizedOnce) InitializeWindowBounds();
         UpdateTaskbarProgress();
+    }
+
+    private double GetTargetScale()
+    {
+        try
+        {
+            var ownerHwnd = WinRT.Interop.WindowNative.GetWindowHandle(_owner);
+            if (ownerHwnd != IntPtr.Zero)
+            {
+                uint ownerDpi = GetDpiForWindow(ownerHwnd);
+                if (ownerDpi > 0) return ownerDpi / 96.0;
+            }
+        }
+        catch { }
+        return GetWindowScale();
     }
 
     private double GetWindowScale()
@@ -435,24 +466,24 @@ public sealed class TaskQueueWindow : Window
         return _root.XamlRoot?.RasterizationScale is > 0 and var r ? r : 1.0;
     }
 
-    private void ApplyMinimumSize()
+    private void ApplyMinimumSize(double? scaleOverride = null)
     {
         try
         {
             if (AppWindow.Presenter is not OverlappedPresenter op) return;
             op.IsResizable = true;
-            var scale = GetWindowScale();
+            var scale = scaleOverride ?? GetWindowScale();
             op.PreferredMinimumWidth = (int)Math.Round(MinLogicalWidth * scale);
             op.PreferredMinimumHeight = (int)Math.Round(MinLogicalHeight * scale);
         }
         catch { }
     }
 
-    private void SizeAndCenter(int logicalW, int logicalH)
+    private void SizeAndCenter(int logicalW, int logicalH, double? scaleOverride = null)
     {
         try
         {
-            var scale = GetWindowScale();
+            var scale = scaleOverride ?? GetWindowScale();
             var work = DisplayArea.GetFromWindowId(_owner.AppWindow.Id, DisplayAreaFallback.Primary).WorkArea;
             int w = Math.Min((int)Math.Round(logicalW * scale), Math.Max(360, work.Width - 32));
             int h = Math.Min((int)Math.Round(logicalH * scale), Math.Max(300, work.Height - 32));
@@ -474,9 +505,7 @@ public sealed class TaskQueueWindow : Window
             x = Math.Clamp(x, work.X, work.X + Math.Max(0, work.Width - w));
             y = Math.Clamp(y, work.Y, work.Y + Math.Max(0, work.Height - h));
 
-            AppWindow.Move(new PointInt32(x, y));
-            AppWindow.Resize(new SizeInt32(w, h));
-            if (!AppWindow.IsVisible) AppWindow.Show();
+            AppWindow.MoveAndResize(new RectInt32(x, y, w, h));
         }
         catch (Exception ex) { App.Trace("TaskQueueWindow sizing failed: " + ex.Message); }
     }
@@ -1189,4 +1218,8 @@ public sealed class TaskQueueWindow : Window
 
     [DllImport("user32.dll")]
     private static extern uint GetDpiForWindow(IntPtr hwnd);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool SetForegroundWindow(IntPtr hWnd);
 }

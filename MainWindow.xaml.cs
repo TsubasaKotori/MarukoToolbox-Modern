@@ -65,7 +65,10 @@ public sealed partial class MainWindow : Window
 
     // On-demand popup window for encoding/batch tasks (only opened when a job starts)
     private TaskQueueWindow? _queueWindow;
+    private bool _queueShowScheduled;
+    private QueueItem? _pendingQueueFocusItem;
     private bool _downloadingFfmpeg;
+    private bool _closed;
     private bool _forceClosing;
     private bool _confirmingClose;
 
@@ -113,22 +116,21 @@ public sealed partial class MainWindow : Window
         Closed += OnWindowClosed;
         Root.Loaded += OnRootLoaded;
 
+        _hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
+        try
+        {
+            var icoPath = Path.Combine(AppContext.BaseDirectory, "Assets", "app.ico");
+            if (File.Exists(icoPath)) AppWindow.SetIcon(icoPath);
+        }
+        catch { }
+
+        ApplyMinimumWindowSize(force: true);
+        RestoreOrInitializeWindow();
+        _sizedOnce = true;
+
         Activated += (_, _) =>
         {
-            if (_sizedOnce) return;
-            _sizedOnce = true;
-            _hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
-            ApplyMinimumWindowSize(force: true);
             EnsureXamlRootHooked();
-
-            try
-            {
-                var icoPath = Path.Combine(AppContext.BaseDirectory, "Assets", "app.ico");
-                if (File.Exists(icoPath)) AppWindow.SetIcon(icoPath);
-            }
-            catch { }
-
-            RestoreOrInitializeWindow();
             SyncPaneToWidth(Nav.ActualWidth);
         };
 
@@ -285,11 +287,27 @@ public sealed partial class MainWindow : Window
 
     private void OnQueueOpenedRequested(QueueItem item)
     {
-        ShowQueueWindow(item);
+        ScheduleShowQueueWindow(item);
+    }
+
+    private void ScheduleShowQueueWindow(QueueItem? focusItem = null)
+    {
+        if (_closed) return;
+        if (focusItem != null) _pendingQueueFocusItem = focusItem;
+        if (_queueShowScheduled) return;
+        _queueShowScheduled = true;
+        DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, () =>
+        {
+            _queueShowScheduled = false;
+            var item = _pendingQueueFocusItem;
+            _pendingQueueFocusItem = null;
+            if (!_closed) ShowQueueWindow(item);
+        });
     }
 
     public void ShowQueueWindow(QueueItem? focusItem = null)
     {
+        if (_closed) return;
         if (_queueWindow is null)
         {
             var win = new TaskQueueWindow(this);
@@ -300,7 +318,7 @@ public sealed partial class MainWindow : Window
                     _queueWindow = null;
                 UpdateTaskbarProgress();
             };
-            win.Activate();
+            win.RestoreAndBringToFront();
         }
         else
         {
@@ -485,7 +503,7 @@ public sealed partial class MainWindow : Window
     private void Nav_ItemInvoked(NavigationView sender, NavigationViewItemInvokedEventArgs args)
     {
         if (args.InvokedItemContainer is NavigationViewItem { Tag: "queue" })
-            ShowQueueWindow();
+            ScheduleShowQueueWindow();
     }
 
     private void Nav_SelectionChanged(NavigationView sender, NavigationViewSelectionChangedEventArgs args)
@@ -535,6 +553,7 @@ public sealed partial class MainWindow : Window
 
     private void OnWindowClosed(object sender, WindowEventArgs args)
     {
+        _closed = true;
         if (_saveBoundsTimer is { } timer)
         {
             timer.Stop();
@@ -705,10 +724,13 @@ public sealed partial class MainWindow : Window
                                                : work.X + Math.Max(0, (work.Width - w) / 2);
                     int y = s.WindowY.HasValue ? Math.Clamp(s.WindowY.Value, work.Y, work.Y + Math.Max(0, work.Height - h))
                                                : work.Y + Math.Max(0, (work.Height - h) / 2);
-                    AppWindow.Move(new PointInt32(x, y));
+                    AppWindow.MoveAndResize(new RectInt32(x, y, w, h));
                     _lastNormalX = x; _lastNormalY = y;
                 }
-                AppWindow.Resize(new SizeInt32(w, h));
+                else
+                {
+                    AppWindow.Resize(new SizeInt32(w, h));
+                }
                 _lastNormalLogicalW = Math.Max(MinLogicalWidth, savedW);
                 _lastNormalLogicalH = Math.Max(MinLogicalHeight, savedH);
                 _hasNormalBounds = true;
@@ -717,7 +739,6 @@ public sealed partial class MainWindow : Window
                     op.Maximize();
                     _windowMaximized = true;
                 }
-                if (!AppWindow.IsVisible) AppWindow.Show();
                 return;
             }
             ResizeForDpi(_startCompact ? CompactLogicalWidth : DefaultLogicalWidth, DefaultLogicalHeight);
@@ -830,10 +851,16 @@ public sealed partial class MainWindow : Window
                 int margin = (int)Math.Round(24 * scale);
                 w = Math.Max(minW, Math.Min(w, Math.Min(work.Width - margin, (int)Math.Round(work.Width * MaxStartupWidthRatio))));
                 h = Math.Max(minH, Math.Min(h, Math.Min(work.Height - margin, (int)Math.Round(work.Height * MaxStartupHeightRatio))));
-                AppWindow.Move(new PointInt32(work.X + Math.Max(0, (work.Width - w) / 2), work.Y + Math.Max(0, (work.Height - h) / 2)));
+                AppWindow.MoveAndResize(new RectInt32(
+                    work.X + Math.Max(0, (work.Width - w) / 2),
+                    work.Y + Math.Max(0, (work.Height - h) / 2),
+                    Math.Max(minW, w),
+                    Math.Max(minH, h)));
             }
-            AppWindow.Resize(new SizeInt32(Math.Max(minW, w), Math.Max(minH, h)));
-            if (!AppWindow.IsVisible) AppWindow.Show();
+            else
+            {
+                AppWindow.Resize(new SizeInt32(Math.Max(minW, w), Math.Max(minH, h)));
+            }
         }
         catch { }
     }
