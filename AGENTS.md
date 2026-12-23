@@ -44,7 +44,7 @@
 
 - 构建与单元测试命令见 [README.md](README.md)。纯核心改动必须补充 `tests/MarukoToolbox.Tests` 单元测试并确保通过。
 - 修改工作流时保持最小权限：默认 `GITHUB_TOKEN` 只读，checkout 不保留凭据，Action 使用完整 commit SHA，不改回浮动标签。
-- `MarukoToolbox.csproj` 与 `Directory.Build.targets` 当前绑定了 **Windows SDK BuildTools 10.0.28000.2957** 的 `makepri.exe` 路径；升级时两处同步修改。`scripts/trim-publish.ps1` 的目标目录安全校验不可削弱。
+- 主项目仅引用模块化 `Microsoft.WindowsAppSDK.WinUI` 2.6.5（不引入 ML / AI / Search / Widgets / DWriteCore 等未用子包）；`Directory.Build.targets` 优先复用 `Microsoft.Windows.SDK.BuildTools.props` 提供的 `$(MakePriExeFullPath)`，仅缺失时回退到 **Windows SDK BuildTools 10.0.28000.2957** 的 `makepri.exe` 路径。`scripts/trim-publish.ps1` 的目标目录安全校验不可削弱。
 - 不要再提交 `hb.dll`、`HandBrakeCLI.exe` 或 `HandBrake.Interop/`（HandBrakeCLI 仅由组件中心在运行时下载）；第三方组件二进制（FFmpeg / MKVToolNix / MediaInfo / HandBrakeCLI / 播放器）不随仓库或发布包分发，下载缓存和临时包不进入版本库。
 - 不提交 `bin/`、`obj/`、`dist/`、`publish/`、`.dotnet/`、`.nuget-packages/`、`.vs/`、`*.log`、`*.user` 或任何私人路径/测试媒体。
 - 除非使用者明确要求，不要自行 `git commit`、`git push`、创建/修改远程仓库或添加协作者。

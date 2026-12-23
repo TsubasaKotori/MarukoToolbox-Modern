@@ -31,11 +31,28 @@
   <Target Name="_GenerateProjectPriFile" />
   <Target Name="_ValidateConfiguration" />
 
+  <!-- 排除自包含 WinAppSDK 中本项目未使用的附属文件，保留 WinUIEdit.dll (FontWeights)、Microsoft.UI.Xaml.Phone.dll (NavigationView 导航过渡) 与 19h1 回退资源 -->
+  <Target Name="ExcludeUnusedWindowsAppSdkPayload"
+          BeforeTargets="AddMicrosoftWindowsAppSDKPayloadFilesFromComponents"
+          Condition="'$(WindowsAppSDKSelfContained)' == 'true'">
+    <ItemGroup>
+      <MicrosoftWindowsAppSDKFilesExcluded Include="%(WindowsAppSdkComponentPackages.Identity)runtimes-framework\win-x64\native\Microsoft.UI.Designer.dll" />
+      <MicrosoftWindowsAppSDKFilesExcluded Include="%(WindowsAppSdkComponentPackages.Identity)runtimes-framework\win-x64\native\Microsoft.UI.Xaml\Assets\map.html" />
+      <MicrosoftWindowsAppSDKFilesExcluded Include="%(WindowsAppSdkComponentPackages.Identity)runtimes-framework\win-x64\native\PushNotificationsLongRunningTask.ProxyStub.dll" />
+      <MicrosoftWindowsAppSDKFilesExcluded Include="%(WindowsAppSdkComponentPackages.Identity)runtimes-framework\win-x64\native\RestartAgent.exe" />
+      <MicrosoftWindowsAppSDKFilesExcluded Include="%(WindowsAppSdkComponentPackages.Identity)runtimes-framework\win-x64\native\DeploymentAgent.exe" />
+      <MicrosoftWindowsAppSDKFilesExcluded Include="%(WindowsAppSdkComponentPackages.Identity)metadata\*.winmd" />
+      <MicrosoftWindowsAppSDKFilesExcluded Include="%(WindowsAppSdkComponentPackages.Identity)metadata\**\*.winmd" />
+      <MicrosoftWindowsAppSDKFilesExcluded Include="%(WindowsAppSdkComponentPackages.Identity)runtimes-framework\win-x64\native\**\*.winmd" />
+    </ItemGroup>
+  </Target>
+
   <!-- Build resources.pri by merging this app's .xbf files with the WinUI framework PRI files. -->
   <Target Name="MakeAppPri" AfterTargets="Build" Condition="Exists('$(OutDir)App.xbf')">
     <PropertyGroup>
       <NuGetRoot>$([MSBuild]::EnsureTrailingSlash('$(NuGetPackageRoot)'))</NuGetRoot>
-      <MakePriTool>$(NuGetRoot)microsoft.windows.sdk.buildtools\10.0.28000.2957\bin\10.0.28000.0\x64\makepri.exe</MakePriTool>
+      <MakePriTool Condition="'$(MakePriExeFullPath)' != '' and Exists('$(MakePriExeFullPath)')">$(MakePriExeFullPath)</MakePriTool>
+      <MakePriTool Condition="'$(MakePriTool)' == ''">$(NuGetRoot)microsoft.windows.sdk.buildtools\10.0.28000.2957\bin\10.0.28000.0\x64\makepri.exe</MakePriTool>
     </PropertyGroup>
     <Exec Command="powershell -NoProfile -ExecutionPolicy Bypass -File &quot;$(MSBuildProjectDirectory)\scripts\make-pri.ps1&quot; -AppDir &quot;$(OutDir).&quot; -MakePri &quot;$(MakePriTool)&quot;"
           StandardOutputImportance="low" />
@@ -44,7 +61,8 @@
   <!-- publish does not carry the XAML/pri artifacts we generate ourselves, so copy them along. -->
   <Target Name="CopyXamlArtifactsToPublish" AfterTargets="Publish">
     <ItemGroup>
-      <_PubXaml Include="$(TargetDir)*.xbf;$(TargetDir)resources.pri;$(TargetDir)resources.language-*.pri" />
+      <_PubXaml Include="$(TargetDir)*.xbf;$(TargetDir)resources.pri" />
+      <_PubXaml Include="$(TargetDir)resources.language-zh-hans.pri" Condition="Exists('$(TargetDir)resources.language-zh-hans.pri')" />
     </ItemGroup>
     <Copy SourceFiles="@(_PubXaml)" DestinationFolder="$(PublishDir)" SkipUnchangedFiles="true" />
   </Target>

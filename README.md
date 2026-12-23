@@ -51,7 +51,7 @@
 ## 环境要求
 
 - Windows 10 1809 及以上或 Windows 11，x64。
-- [.NET 10 SDK](https://dotnet.microsoft.com/download) 用于构建；运行发布版需要 .NET 10 Desktop Runtime。
+- [.NET 10 SDK](https://dotnet.microsoft.com/download) 用于构建；运行发布版需要 .NET 10 Runtime（x64，或包含它的 .NET 10 Desktop Runtime）。
 - [FFmpeg](https://ffmpeg.org/)（`ffmpeg.exe` 与 `ffprobe.exe`）：可由系统 `PATH` 自动识别、在「设置 → 组件中心」指定路径，或在那里一键下载并自动安装到用户数据目录（可选 gyan.dev、BtbN 发布源或自定义镜像）。
 - 可选增强组件（均在「设置 → 组件中心」管理）：HandBrakeCLI（可选 HandBrake 引擎）、MKVToolNix（`mkvmerge.exe` / `mkvextract.exe`）、`MediaInfo.dll`、`mpv` / `ffplay`。
 
@@ -64,7 +64,7 @@ dotnet build .\MarukoToolbox.csproj -c Release -p:Platform=x64
 dotnet publish .\MarukoToolbox.csproj -c Release -p:Platform=x64 -o dist
 ```
 
-`Directory.Build.targets` 会通过 `Microsoft.Windows.SDK.BuildTools` 中的 `makepri.exe` 和 `scripts/make-pri.ps1` 生成 `resources.pri`。发布输出在 `dist/`，随附 `LICENSE` 与 `CREDITS.md`；不再包含 `hb.dll` 或 HandBrake 相关文件。`bin/`、`obj/`、`dist/` 不进入版本库。
+`Directory.Build.targets` 会通过 `Microsoft.Windows.SDK.BuildTools` 中的 `makepri.exe` 和 `scripts/make-pri.ps1` 生成 `resources.pri`。项目采用模块化 `Microsoft.WindowsAppSDK.WinUI` 自包含打包（不含 ML / AI / Search / Widgets / DWriteCore 等未用组件）；本地重新发布前建议先清空旧 `dist/` 目录，避免残留历史版本文件。发布输出在 `dist/`，随附 `LICENSE` 与 `CREDITS.md`；不再包含 `hb.dll` 或 HandBrake 相关文件。`bin/`、`obj/`、`dist/` 不进入版本库。
 
 ## 自检
 
