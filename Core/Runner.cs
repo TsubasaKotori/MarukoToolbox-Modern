@@ -359,24 +359,237 @@ public static class Runner
         Process.Start(psi);
     }
 
-    /// <summary>Opens a file or URL using the Windows shell.</summary>
-    public static void OpenWithShell(string target)
+    /// <summary>Optional UI callback invoked when Explorer / shell open fails (e.g. Low Integrity Level sandbox).</summary>
+    public static Action<string>? ShellErrorHandler { get; set; }
+
+    private static bool? _isLowIntegrity;
+
+    /// <summary>
+    /// Returns true when the current process runs below Medium Integrity Level (e.g. launched from a directory
+    /// tagged with NTFS Low Mandatory Level), where Windows MIC/UIPI blocks opening Medium-IL Explorer windows.
+    /// </summary>
+    public static bool IsLowIntegrityProcess()
     {
-        Process.Start(new ProcessStartInfo(target) { UseShellExecute = true });
+        if (_isLowIntegrity.HasValue) return _isLowIntegrity.Value;
+        bool low = false;
+        if (OperatingSystem.IsWindows())
+        {
+            IntPtr hTok = IntPtr.Zero;
+            IntPtr buf = IntPtr.Zero;
+            try
+            {
+                if (OpenProcessToken(GetCurrentProcess(), 0x0008, out hTok))
+                {
+                    GetTokenInformation(hTok, 25, IntPtr.Zero, 0, out int len);
+                    if (len > 0)
+                    {
+                        buf = Marshal.AllocHGlobal(len);
+                        if (GetTokenInformation(hTok, 25, buf, len, out _))
+                        {
+                            IntPtr sid = Marshal.ReadIntPtr(buf);
+                            byte count = Marshal.ReadByte(GetSidSubAuthorityCount(sid));
+                            if (count > 0)
+                            {
+                                uint rid = (uint)Marshal.ReadInt32(GetSidSubAuthority(sid, (uint)(count - 1)));
+                                low = rid < 0x2000;
+                            }
+                        }
+                    }
+                }
+            }
+            catch { }
+            finally
+            {
+                if (buf != IntPtr.Zero) Marshal.FreeHGlobal(buf);
+                if (hTok != IntPtr.Zero) CloseHandle(hTok);
+            }
+        }
+        _isLowIntegrity = low;
+        return low;
     }
 
-    /// <summary>Reveals a file in Windows Explorer.</summary>
+    private static string ExplorerExePath()
+    {
+        var winDir = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
+        var full = string.IsNullOrEmpty(winDir) ? "explorer.exe" : Path.Combine(winDir, "explorer.exe");
+        return File.Exists(full) ? full : "explorer.exe";
+    }
+
+    private static void ReportLowIntegrity(string targetPath)
+    {
+        ShellErrorHandler?.Invoke(L.F(
+            "当前程序运行在低完整性（Low Integrity）目录中，Windows 安全机制会阻止直接打开资源管理器。\n\n请将程序目录复制到常规位置（如桌面或其它普通文件夹）后再运行。\n目标路径：{0}",
+            "This app is running at Low Integrity Level (e.g. inside a sandboxed folder), so Windows blocks launching File Explorer.\n\nCopy the app folder to a normal directory (e.g. Desktop) and launch again.\nTarget path: {0}",
+            targetPath));
+    }
+
+    /// <summary>Normalizes a directory path for explorer.exe (trims trailing backslash except drive roots).</summary>
+    public static string NormalizeExplorerFolder(string folderPath) =>
+        Path.TrimEndingDirectorySeparator(Path.GetFullPath(folderPath));
+
+    /// <summary>Formats the exact Win32 command-line arguments for explorer.exe to highlight a file.</summary>
+    public static string FormatExplorerSelectArguments(string fullFilePath) =>
+        $"/select,\"{Path.GetFullPath(fullFilePath)}\"";
+
+    /// <summary>
+    /// Opens a directory in Windows Explorer via direct CreateProcess (explorer.exe) so it never blocks
+    /// the WinUI 3 UI thread and never gets dropped by Windows 11 async ShellExecuteEx COM teardown.
+    /// </summary>
+    public static void OpenFolder(string folderPath)
+    {
+        if (string.IsNullOrWhiteSpace(folderPath)) return;
+        string full;
+        try { full = NormalizeExplorerFolder(folderPath); }
+        catch { return; }
+
+        if (IsLowIntegrityProcess())
+        {
+            ReportLowIntegrity(full);
+            return;
+        }
+
+        Task.Run(() =>
+        {
+            if (Directory.Exists(full))
+                LaunchExplorerFolder(full);
+            else if (File.Exists(full))
+                LaunchExplorerSelect(full);
+            else
+                ShellErrorHandler?.Invoke(L.F("目录不存在：{0}", "Folder not found: {0}", full));
+        });
+    }
+
+    /// <summary>Opens a file, folder, or URL asynchronously via the Windows shell (never blocks the UI thread).</summary>
+    public static void OpenWithShell(string target)
+    {
+        if (string.IsNullOrWhiteSpace(target)) return;
+        if (Directory.Exists(target))
+        {
+            OpenFolder(target);
+            return;
+        }
+        if (IsLowIntegrityProcess())
+        {
+            ReportLowIntegrity(target);
+            return;
+        }
+        Task.Run(() =>
+        {
+            try { using var _ = Process.Start(new ProcessStartInfo(target) { UseShellExecute = true }); }
+            catch (Exception ex)
+            {
+                ShellErrorHandler?.Invoke(L.F("无法打开：{0}\n{1}", "Failed to open: {0}\n{1}", target, ex.Message));
+            }
+        });
+    }
+
+    /// <summary>
+    /// Reveals a file (highlighted via explorer.exe /select,"path") or opens a directory in Explorer
+    /// on a background thread so the UI never freezes and Explorer always opens a visible foreground window.
+    /// </summary>
     public static void RevealInExplorer(string filePath)
     {
-        if (File.Exists(filePath))
-            LaunchExternal("explorer.exe", "/select," + filePath);
-        else if (Directory.Exists(filePath))
-            OpenWithShell(filePath);
-        else
+        if (string.IsNullOrWhiteSpace(filePath)) return;
+        string full;
+        try { full = Path.GetFullPath(filePath); }
+        catch { return; }
+
+        if (IsLowIntegrityProcess())
         {
-            var dir = Path.GetDirectoryName(filePath);
-            if (!string.IsNullOrEmpty(dir) && Directory.Exists(dir))
-                OpenWithShell(dir);
+            ReportLowIntegrity(full);
+            return;
+        }
+
+        Task.Run(() =>
+        {
+            try
+            {
+                if (File.Exists(full))
+                {
+                    LaunchExplorerSelect(full);
+                }
+                else if (Directory.Exists(full))
+                {
+                    LaunchExplorerFolder(full);
+                }
+                else
+                {
+                    var dir = Path.GetDirectoryName(full);
+                    if (!string.IsNullOrEmpty(dir) && Directory.Exists(dir))
+                        LaunchExplorerFolder(dir);
+                    else
+                        ShellErrorHandler?.Invoke(L.F("目录不存在：{0}", "Folder not found: {0}", full));
+                }
+            }
+            catch (Exception ex)
+            {
+                ShellErrorHandler?.Invoke(L.F("无法打开目录：{0}\n{1}", "Failed to open folder: {0}\n{1}", full, ex.Message));
+            }
+        });
+    }
+
+    private static void LaunchExplorerFolder(string fullDir)
+    {
+        var normalized = NormalizeExplorerFolder(fullDir);
+        try
+        {
+            var psi = new ProcessStartInfo { FileName = ExplorerExePath(), UseShellExecute = false };
+            psi.ArgumentList.Add(normalized);
+            using var _ = Process.Start(psi);
+            return;
+        }
+        catch { }
+
+        try
+        {
+            using var _ = Process.Start(new ProcessStartInfo(normalized) { UseShellExecute = true });
+        }
+        catch (Exception ex)
+        {
+            ShellErrorHandler?.Invoke(L.F("无法打开目录：{0}\n{1}", "Failed to open folder: {0}\n{1}", normalized, ex.Message));
         }
     }
+
+    private static void LaunchExplorerSelect(string fullFilePath)
+    {
+        try
+        {
+            // Use exact explorer.exe /select,"path" quoting (ArgumentList quotes the entire switch and breaks paths with spaces)
+            using var _ = Process.Start(new ProcessStartInfo
+            {
+                FileName = ExplorerExePath(),
+                Arguments = FormatExplorerSelectArguments(fullFilePath),
+                UseShellExecute = false,
+            });
+            return;
+        }
+        catch { }
+
+        var dir = Path.GetDirectoryName(fullFilePath);
+        if (!string.IsNullOrEmpty(dir) && Directory.Exists(dir))
+            LaunchExplorerFolder(dir);
+        else
+            ShellErrorHandler?.Invoke(L.F("无法打开目录：{0}", "Failed to open folder: {0}", fullFilePath));
+    }
+
+    [DllImport("kernel32.dll")]
+    private static extern IntPtr GetCurrentProcess();
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool CloseHandle(IntPtr hObject);
+
+    [DllImport("advapi32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool OpenProcessToken(IntPtr processHandle, uint desiredAccess, out IntPtr tokenHandle);
+
+    [DllImport("advapi32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetTokenInformation(IntPtr tokenHandle, int tokenInformationClass, IntPtr tokenInformation, int tokenInformationLength, out int returnLength);
+
+    [DllImport("advapi32.dll")]
+    private static extern IntPtr GetSidSubAuthorityCount(IntPtr pSid);
+
+    [DllImport("advapi32.dll")]
+    private static extern IntPtr GetSidSubAuthority(IntPtr pSid, uint nSubAuthority);
 }

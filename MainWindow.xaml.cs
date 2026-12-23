@@ -101,6 +101,7 @@ public sealed partial class MainWindow : Window
             if (DispatcherQueue.HasThreadAccess) action();
             else DispatcherQueue.TryEnqueue(() => action());
         };
+        Runner.ShellErrorHandler = msg => DispatcherQueue.TryEnqueue(() => Ui.ShowError(msg));
         TaskQueue.Current.SummaryChanged += OnQueueSummaryChanged;
         TaskQueue.Current.QueueOpenedRequested += OnQueueOpenedRequested;
         TaskQueue.Current.AllJobsCompleted += OnAllJobsCompleted;
@@ -663,6 +664,7 @@ public sealed partial class MainWindow : Window
         TaskQueue.Current.SummaryChanged -= OnQueueSummaryChanged;
         TaskQueue.Current.QueueOpenedRequested -= OnQueueOpenedRequested;
         TaskQueue.Current.AllJobsCompleted -= OnAllJobsCompleted;
+        Runner.ShellErrorHandler = null;
         TaskQueue.Current.CancelAll();
 
         _queueWindow?.ForceClose();

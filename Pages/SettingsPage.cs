@@ -161,7 +161,7 @@ public sealed class SettingsPage : UserControl
         };
 
         var openLogsBtn = Ui.Btn("打开目录", 96);
-        openLogsBtn.Click += (_, _) => Runner.OpenWithShell(AppPaths.LogsDir);
+        openLogsBtn.Click += (_, _) => Runner.OpenFolder(AppPaths.LogsDir);
 
         var viewCrashBtn = Ui.Btn("查看日志", 96);
         viewCrashBtn.Click += (_, _) =>
@@ -342,7 +342,11 @@ public sealed class SettingsPage : UserControl
 
         openBtn.IsEnabled = hasResolved;
         openBtn.Opacity = hasResolved ? 1.0 : 0.4;
-        ToolTipService.SetToolTip(openBtn, hasResolved ? L.F("打开所在目录：{0}", "Open folder: {0}", Path.GetDirectoryName(resolvedPath) ?? resolvedPath) : L.T("未检测到组件"));
+        var openTip = hasResolved
+            ? L.F("打开所在目录：{0}", "Open folder: {0}", Path.GetDirectoryName(resolvedPath) ?? resolvedPath)
+            : L.T("未检测到组件");
+        ToolTipService.SetToolTip(openBtn, openTip);
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(openBtn, openTip);
     }
 
     private async System.Threading.Tasks.Task ToggleDownloadFfmpegAsync(Button btn)
