@@ -906,16 +906,7 @@ public sealed class VideoPage : UserControl
 
     private static ComboBox MakeCompatCombo(IReadOnlyList<string> values)
     {
-        var cb = new ComboBox
-        {
-            FontSize = S.FontSize,
-            FontFamily = S.UiFont,
-            MinWidth = 0,
-            Height = Ui.CtlH,
-            MinHeight = Ui.CtlH,
-            HorizontalAlignment = HorizontalAlignment.Stretch,
-            VerticalAlignment = VerticalAlignment.Center,
-        };
+        var cb = Ui.CreateCombo();
         foreach (var v in values)
         {
             cb.Items.Add(new ComboBoxItem
