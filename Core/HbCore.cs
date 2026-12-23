@@ -83,6 +83,19 @@ public sealed class HbSpec
     public int StartFrame { get; set; }
     public int FrameCount { get; set; }
     public bool Deinterlace { get; set; }
+
+    // Preserved for faithful FFmpeg fallback when HandBrake is unavailable or fails
+    public string RateMode { get; set; } = "quality";
+    public double TargetSizeMb { get; set; } = 25;
+    public double SourceDuration { get; set; }
+    public double SourceFps { get; set; }
+    public string HardwareDecode { get; set; } = "auto";
+    public string? Crop { get; set; }
+    public bool HdrToSdr { get; set; }
+    public string? ExtraFilter { get; set; }
+    public string? ExtraVideoParams { get; set; }
+    public double StartSeconds { get; set; }
+    public double EndSeconds { get; set; }
 }
 
 /// <summary>

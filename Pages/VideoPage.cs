@@ -155,6 +155,7 @@ public sealed class VideoPage : UserControl
     private string SelectedContainer => (_container.SelectedItem as ComboBoxItem)?.Tag as string ?? "mp4";
 
     private bool _subscribed;
+    private CancellationTokenSource? _cropCts;
 
     public VideoPage()
     {
@@ -207,6 +208,18 @@ public sealed class VideoPage : UserControl
         _probeCts?.Cancel();
         _probeCts?.Dispose();
         _probeCts = null;
+        CancelCropDetect();
+    }
+
+    private void CancelCropDetect()
+    {
+        var cts = _cropCts;
+        _cropCts = null;
+        if (cts != null)
+        {
+            try { cts.Cancel(); } catch { }
+            cts.Dispose();
+        }
     }
 
     private void OnCapabilitiesUpdated(object? sender, EventArgs e)
@@ -1881,11 +1894,16 @@ public sealed class VideoPage : UserControl
             return;
         }
         if (!Ui.CheckFfmpegAvailable()) return;
+        CancelCropDetect();
+        _cropCts = new CancellationTokenSource();
+        var ct = _cropCts.Token;
+
         if (sender is Button b) b.IsEnabled = false;
         try
         {
             _info.Text = L.T("正在检测黑边…");
-            var crop = await Ff.DetectCropAsync(_in.Text, _mediaInfo?.Duration ?? 0);
+            var crop = await Ff.DetectCropAsync(_in.Text, _mediaInfo?.Duration ?? 0, ct);
+            if (ct.IsCancellationRequested) return;
             if (!string.IsNullOrEmpty(crop))
             {
                 _cropBox.Text = crop;
@@ -1896,6 +1914,8 @@ public sealed class VideoPage : UserControl
                 _info.Text = L.T("未检测到明显黑边");
             }
         }
+        catch (OperationCanceledException) { }
+        catch (Exception ex) { _info.Text = L.T("失败") + ": " + ex.Message; }
         finally
         {
             if (sender is Button b2) b2.IsEnabled = true;
@@ -1979,9 +1999,26 @@ public sealed class VideoPage : UserControl
         };
     }
 
+    private static int ComputeTargetBitrateForJob(Cmd.VideoJob job)
+    {
+        double dur = job.EndSeconds > job.StartSeconds
+            ? job.EndSeconds - job.StartSeconds
+            : job.FrameCount > 0 && job.SourceFps > 0 ? job.FrameCount / job.SourceFps : job.SourceDuration;
+        return dur > 0.1
+            ? Cmd.ComputeBitrateForTargetSize(job.TargetSizeMb, dur, job.AudioBitrate, job.AudioMode == "none")
+            : 0;
+    }
+
     private HbSpec BuildHandBrakeSpec(Cmd.VideoJob job)
     {
         var hbEnc = HbCatalog.EncoderByName(job.Encoder);
+        int effectiveBitrate = job.RateMode switch
+        {
+            "bitrate" or "twopass" => job.Bitrate,
+            "targetsize" => ComputeTargetBitrateForJob(job),
+            _ => 0,
+        };
+        bool multiPass = job.RateMode == "twopass" || (job.RateMode == "targetsize" && effectiveBitrate > 0 && !hbEnc.Hardware);
         return new HbSpec
         {
             Input = job.Input,
@@ -1989,8 +2026,8 @@ public sealed class VideoPage : UserControl
             Encoder = hbEnc.Name,
             Speed = job.Speed,
             Quality = job.Quality,
-            Bitrate = job.RateMode is "bitrate" or "twopass" ? job.Bitrate : 0,
-            MultiPass = job.RateMode == "twopass",
+            Bitrate = effectiveBitrate,
+            MultiPass = multiPass,
             Container = job.Container is "mkv" or "webm" ? job.Container : "mp4",
             KeepResolution = job.KeepResolution,
             Width = job.Width,
@@ -2012,6 +2049,17 @@ public sealed class VideoPage : UserControl
             StartFrame = job.StartFrame,
             FrameCount = job.FrameCount,
             Deinterlace = job.Deinterlace,
+            RateMode = job.RateMode,
+            TargetSizeMb = job.TargetSizeMb,
+            SourceDuration = job.SourceDuration,
+            SourceFps = job.SourceFps,
+            HardwareDecode = job.HardwareDecode,
+            Crop = job.Crop,
+            HdrToSdr = job.HdrToSdr,
+            ExtraFilter = job.ExtraFilter,
+            ExtraVideoParams = job.ExtraVideoParams,
+            StartSeconds = job.StartSeconds,
+            EndSeconds = job.EndSeconds,
         };
     }
 
@@ -2076,6 +2124,20 @@ public sealed class VideoPage : UserControl
                 Path.GetFileName(job.Input),
                 async ctx =>
                 {
+                    if (job.RateMode == "targetsize" && hbSpec.Bitrate <= 0)
+                    {
+                        var mi = await Ff.ProbeAsync(job.Input, ctx.Token).ConfigureAwait(false);
+                        if (mi != null && mi.Duration > 0)
+                        {
+                            job.SourceDuration = mi.Duration;
+                            job.SourceFps = mi.Video?.Fps ?? 0;
+                            hbSpec.SourceDuration = job.SourceDuration;
+                            hbSpec.SourceFps = job.SourceFps;
+                            hbSpec.Bitrate = ComputeTargetBitrateForJob(job);
+                            hbSpec.MultiPass = hbSpec.Bitrate > 0 && !Encoders.Resolve(hbSpec.Encoder).Hardware;
+                            expectedSec = job.EndSeconds > job.StartSeconds ? job.EndSeconds - job.StartSeconds : job.SourceDuration;
+                        }
+                    }
                     ctx.ExpectedSeconds = expectedSec;
                     ctx.ExpectedFrames = expectedFrames;
                     if (!Tools.HasHandBrakeCli && HbCore.Available)
@@ -2167,7 +2229,16 @@ public sealed class VideoPage : UserControl
                     async ctx =>
                     {
                         var mi = await Ff.ProbeAsync(file, ctx.Token).ConfigureAwait(false);
-                        ctx.ExpectedSeconds = mi?.Duration ?? 0;
+                        job.SourceDuration = mi?.Duration ?? 0;
+                        job.SourceFps = mi?.Video?.Fps ?? 0;
+                        hbSpec.SourceDuration = job.SourceDuration;
+                        hbSpec.SourceFps = job.SourceFps;
+                        if (job.RateMode == "targetsize" && job.SourceDuration > 0)
+                        {
+                            hbSpec.Bitrate = ComputeTargetBitrateForJob(job);
+                            hbSpec.MultiPass = hbSpec.Bitrate > 0 && !Encoders.Resolve(hbSpec.Encoder).Hardware;
+                        }
+                        ctx.ExpectedSeconds = job.SourceDuration;
                         ctx.ExpectedFrames = mi?.Video is { Fps: > 0 } v ? mi.Duration * v.Fps : 0;
                         if (!Tools.HasHandBrakeCli && HbCore.Available)
                         {
@@ -2215,9 +2286,11 @@ public sealed class VideoPage : UserControl
 
     private void AddBatchFiles(IEnumerable<string> files)
     {
-        foreach (var f in files)
+        var list = files.Where(f => !string.IsNullOrWhiteSpace(f)).ToList();
+        var mediaOnly = list.Where(Pick.IsMediaFile).ToList();
+        var candidates = mediaOnly.Count > 0 ? mediaOnly : list;
+        foreach (var f in candidates)
         {
-            if (string.IsNullOrWhiteSpace(f)) continue;
             if (_batch.Any(b => string.Equals(b, f, StringComparison.OrdinalIgnoreCase))) continue;
             _batch.Add(f);
         }
@@ -2226,7 +2299,7 @@ public sealed class VideoPage : UserControl
 
     private UIElement CreateBatchRow(string path)
     {
-        var row = new Grid { ColumnSpacing = 8, Height = 34, Padding = new Thickness(12, 0, 10, 0) };
+        var row = new Grid { ColumnSpacing = 6, Height = 34, Padding = new Thickness(12, 0, 8, 0) };
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = Ui.Star() });
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
@@ -2234,14 +2307,27 @@ public sealed class VideoPage : UserControl
         name.TextTrimming = TextTrimming.CharacterEllipsis;
         ToolTipService.SetToolTip(name, path);
 
-        var del = Ui.IconBtn("\uE711", "移除", 26, 10);
+        var up = Ui.IconBtn("\uE74A", "上移", 24, 10);
+        up.Click += (_, _) => MoveBatchItem(path, -1);
+        var down = Ui.IconBtn("\uE74B", "下移", 24, 10);
+        down.Click += (_, _) => MoveBatchItem(path, +1);
+        var del = Ui.IconBtn("\uE711", "移除", 24, 10);
         del.Click += (_, _) => _batch.Remove(path);
 
+        var actions = Ui.HStack(2, up, down, del);
         Grid.SetColumn(name, 0);
-        Grid.SetColumn(del, 1);
+        Grid.SetColumn(actions, 1);
         row.Children.Add(name);
-        row.Children.Add(del);
+        row.Children.Add(actions);
         return row;
+    }
+
+    private void MoveBatchItem(string path, int delta)
+    {
+        var idx = _batch.IndexOf(path);
+        var target = idx + delta;
+        if (idx < 0 || target < 0 || target >= _batch.Count) return;
+        _batch.Move(idx, target);
     }
 
     private sealed class BatchRowFactory : IElementFactory

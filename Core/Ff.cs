@@ -387,23 +387,42 @@ public static class Ff
         double seconds,
         int maxWidth = 640,
         string? extraFilter = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        string? watermarkPath = null,
+        string watermarkPosition = "右下")
     {
         if (!Tools.HasFfmpeg || !File.Exists(file)) return null;
         var outPng = AppPaths.NewTempFile("preview", ".png");
-        var vf = $"scale='min({maxWidth},iw)':-2";
-        if (!string.IsNullOrWhiteSpace(extraFilter))
-            vf = extraFilter + "," + vf;
+        var scaleExpr = $"scale='min({maxWidth},iw)':-2";
+        var vf = !string.IsNullOrWhiteSpace(extraFilter) ? extraFilter + "," + scaleExpr : scaleExpr;
 
         var args = new List<string>
         {
             "-y", "-hide_banner", "-loglevel", "error", "-nostdin",
             "-ss", Math.Max(0, seconds).ToString("0.###", CultureInfo.InvariantCulture),
             "-i", file,
-            "-frames:v", "1",
-            "-vf", vf,
-            outPng
         };
+
+        if (!string.IsNullOrWhiteSpace(watermarkPath) && File.Exists(watermarkPath))
+        {
+            args.AddRange(new[] { "-i", watermarkPath });
+            var pos = watermarkPosition switch
+            {
+                "左上" => "16:16",
+                "右上" => "W-w-16:16",
+                "左下" => "16:H-h-16",
+                _ => "W-w-16:H-h-16",
+            };
+            var pre = string.IsNullOrWhiteSpace(extraFilter)
+                ? $"[0:v][1:v]overlay={pos},{scaleExpr}[vout]"
+                : $"[0:v]{extraFilter}[vpre];[vpre][1:v]overlay={pos},{scaleExpr}[vout]";
+            args.AddRange(new[] { "-filter_complex", pre, "-map", "[vout]", "-frames:v", "1", outPng });
+        }
+        else
+        {
+            args.AddRange(new[] { "-frames:v", "1", "-vf", vf, outPng });
+        }
+
         try
         {
             var (code, _, _) = await Runner.CaptureAsync(Tools.Ffmpeg, args, ct, 12_000).ConfigureAwait(false);

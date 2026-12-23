@@ -102,6 +102,8 @@ public sealed class AppSettings
     public bool AudioBatchMode { get; set; }
     public bool MuxBatchMode { get; set; }
     public string OutputDir { get; set; } = "";
+    public string AudioOutputDir { get; set; } = "";
+    public string MuxOutputDir { get; set; } = "";
     public bool EmbedSubBatch { get; set; } = true;
     public string BatchFormat { get; set; } = "mp4";
 

@@ -14,6 +14,7 @@ using Microsoft.UI.Dispatching;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
 using Windows.Graphics;
@@ -68,6 +69,7 @@ public sealed partial class MainWindow : Window
     private bool _queueShowScheduled;
     private QueueItem? _pendingQueueFocusItem;
     private bool _downloadingFfmpeg;
+    private CancellationTokenSource? _bannerDlCts;
     private bool _closed;
     private bool _forceClosing;
     private bool _confirmingClose;
@@ -138,8 +140,86 @@ public sealed partial class MainWindow : Window
         SyncPaneToWidth(Nav.ActualWidth);
 
         ApplyNavLabels();
+        SetupKeyboardAccelerators();
+        SetupSidebarDropRouting();
         Nav.SelectedItem = AllNavItems().First(i => (i.Tag as string) == "video");
         App.Trace("MainWindow: ctor done");
+    }
+
+    private void SetupKeyboardAccelerators()
+    {
+        var tabKeys = new[]
+        {
+            Windows.System.VirtualKey.Number1, Windows.System.VirtualKey.Number2, Windows.System.VirtualKey.Number3,
+            Windows.System.VirtualKey.Number4, Windows.System.VirtualKey.Number5, Windows.System.VirtualKey.Number6,
+            Windows.System.VirtualKey.Number7, Windows.System.VirtualKey.Number8, Windows.System.VirtualKey.Number9,
+        };
+        for (int i = 0; i < tabKeys.Length && i < Order.Length; i++)
+        {
+            int idx = i;
+            var acc = new KeyboardAccelerator { Key = tabKeys[i], Modifiers = Windows.System.VirtualKeyModifiers.Control };
+            acc.Invoked += (_, e) => { SelectTab(idx); e.Handled = true; };
+            Root.KeyboardAccelerators.Add(acc);
+        }
+
+        var queueAcc = new KeyboardAccelerator { Key = Windows.System.VirtualKey.Q, Modifiers = Windows.System.VirtualKeyModifiers.Control };
+        queueAcc.Invoked += (_, e) => { ScheduleShowQueueWindow(); e.Handled = true; };
+        Root.KeyboardAccelerators.Add(queueAcc);
+    }
+
+    private void SetupSidebarDropRouting()
+    {
+        foreach (var item in AllNavItems())
+        {
+            if (item.Tag is not string tag) continue;
+            if (tag is not ("video" or "audio" or "common" or "mux" or "extract" or "mediainfo")) continue;
+            Ui.AttachFileDrop(item, files => RouteSidebarDrop(tag, files), "拖放到此页");
+        }
+    }
+
+    private void RouteSidebarDrop(string tag, IReadOnlyList<string> files)
+    {
+        if (files.Count == 0) return;
+        SelectTab(tag);
+        switch (tag)
+        {
+            case "video":
+                var videos = files.Where(Pick.IsMediaFile).ToList();
+                var vList = videos.Count > 0 ? videos : files;
+                if (vList.Count == 1) AppState.Current.SendToVideo(vList[0]);
+                else
+                {
+                    foreach (var f in vList)
+                        if (!AppState.Current.VideoBatch.Any(b => string.Equals(b, f, StringComparison.OrdinalIgnoreCase)))
+                            AppState.Current.VideoBatch.Add(f);
+                }
+                break;
+            case "audio":
+                var audios = files.Where(f => Pick.IsAudioFile(f) || Pick.IsMediaFile(f)).ToList();
+                var aList = audios.Count > 0 ? audios : files;
+                if (aList.Count == 1) AppState.Current.SendToAudio(aList[0]);
+                else
+                {
+                    foreach (var f in aList)
+                        if (!AppState.Current.AudioBatch.Any(b => string.Equals(b, f, StringComparison.OrdinalIgnoreCase)))
+                            AppState.Current.AudioBatch.Add(f);
+                }
+                break;
+            case "common":
+                var clip = files.FirstOrDefault(Pick.IsMediaFile) ?? files[0];
+                AppState.Current.SendToClip(clip);
+                break;
+            case "mux":
+                AppState.Current.SendToMux(files);
+                break;
+            case "extract":
+                var ex = files.FirstOrDefault(f => Pick.IsMediaFile(f) || Pick.IsAudioFile(f)) ?? files[0];
+                AppState.Current.SendToExtract(ex);
+                break;
+            case "mediainfo":
+                AppState.Current.SendToMediaInfo(files[0]);
+                break;
+        }
     }
 
     private IEnumerable<NavigationViewItem> AllNavItems() =>
@@ -223,10 +303,19 @@ public sealed partial class MainWindow : Window
         setBtn.Click += (_, _) => SelectTab("settings");
         dlBtn.Click += async (_, _) =>
         {
-            if (_downloadingFfmpeg) return;
+            if (_downloadingFfmpeg)
+            {
+                try { _bannerDlCts?.Cancel(); } catch { }
+                return;
+            }
             _downloadingFfmpeg = true;
-            dlBtn.IsEnabled = false;
+            _bannerDlCts?.Dispose();
+            _bannerDlCts = new CancellationTokenSource();
+            var ct = _bannerDlCts.Token;
+
+            dlBtn.Content = L.T("取消下载");
             prog.Visibility = Visibility.Visible;
+            prog.IsIndeterminate = true;
             dlStatus.Visibility = Visibility.Visible;
             try
             {
@@ -241,7 +330,7 @@ public sealed partial class MainWindow : Window
                             : "";
                         dlStatus.Text = p.Stage + mb;
                     });
-                }, CancellationToken.None);
+                }, ct);
 
                 App.Settings.FfmpegPath = exe;
                 App.Settings.FfprobePath = null;
@@ -250,14 +339,22 @@ public sealed partial class MainWindow : Window
                 _ = Encoders.ScanAsync(force: true);
                 RefreshFfmpegBanner();
             }
+            catch (OperationCanceledException)
+            {
+                dlStatus.Text = L.T("已取消下载");
+                prog.Visibility = Visibility.Collapsed;
+            }
             catch (Exception ex)
             {
                 dlStatus.Text = L.T("失败") + ": " + ex.Message;
+                prog.Visibility = Visibility.Collapsed;
             }
             finally
             {
                 _downloadingFfmpeg = false;
-                dlBtn.IsEnabled = true;
+                _bannerDlCts?.Dispose();
+                _bannerDlCts = null;
+                dlBtn.Content = L.T("一键下载 FFmpeg");
             }
         };
 
@@ -554,6 +651,9 @@ public sealed partial class MainWindow : Window
     private void OnWindowClosed(object sender, WindowEventArgs args)
     {
         _closed = true;
+        try { _bannerDlCts?.Cancel(); } catch { }
+        _bannerDlCts?.Dispose();
+        _bannerDlCts = null;
         if (_saveBoundsTimer is { } timer)
         {
             timer.Stop();

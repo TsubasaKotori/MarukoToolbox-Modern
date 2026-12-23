@@ -27,6 +27,7 @@ public static class Tools
 
     public static bool HasFfmpeg => !string.IsNullOrEmpty(Ffmpeg) && File.Exists(Ffmpeg);
     public static bool HasFfprobe => !string.IsNullOrEmpty(Ffprobe) && File.Exists(Ffprobe);
+    public static bool HasPlayer => !string.IsNullOrEmpty(Player) && File.Exists(Player);
     public static bool HasMkvMerge => !string.IsNullOrEmpty(MkvMerge) && File.Exists(MkvMerge);
     public static bool HasMkvExtract => !string.IsNullOrEmpty(MkvExtract) && File.Exists(MkvExtract);
     public static bool HasHandBrakeCli => !string.IsNullOrEmpty(HandBrakeCli) && File.Exists(HandBrakeCli);

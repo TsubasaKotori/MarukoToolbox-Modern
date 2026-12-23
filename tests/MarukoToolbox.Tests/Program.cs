@@ -172,24 +172,45 @@ internal static class Program
                 "AudioEncode should apply libopus, loudnorm, sample rate, and channels");
         });
 
-        Test("Cmd.MuxTracks: Audio-less MKV + Subtitle maps input index 1 (NOT 2!)", () =>
+        Test("Cmd.MuxTracks: Audio-less MKV + Subtitle maps input index 1:s:0? (NOT 2:s:0 or 1:0!)", () =>
         {
             var args = Cmd.Mux("v.mp4", null, "s.ass", "out.mkv", "原样", "原样");
             Assert(args.Contains("0:v:0"), "Must map video 0:v:0");
-            Assert(args.Contains("1:0"), $"Audio-less subtitle must map 1:0, got: {string.Join(" ", args)}");
+            Assert(args.Contains("1:s:0?"), $"Audio-less subtitle must map 1:s:0?, got: {string.Join(" ", args)}");
             Assert(!args.Contains("2:s:0"), "Must NOT hardcode 2:s:0 when audio is absent");
         });
 
-        Test("Cmd.MuxTracks: Multi-track delay, language, title, default", () =>
+        Test("Cmd.MuxTracks: Multi-track delay, language, title, default & disposition reset", () =>
         {
             var args = Cmd.MuxTracks(new[]
             {
                 new MuxTrackInput("v.mkv", "video", 0),
-                new MuxTrackInput("a1.flac", "audio", 0, "jpn", "Japanese", true, 0.25),
+                new MuxTrackInput("a1.flac", "audio", 0, "jpn", "Japanese", false, 0),
+                new MuxTrackInput("a2.m4a", "audio", 0, "chi", "Chinese", true, 0.25),
                 new MuxTrackInput("s1.ass", "subtitle", 0, "chi", "简中", true, -0.5),
             }, "out.mkv", "mkv");
             Assert(args.Contains("-itsoffset") && args.Contains("0.25") && args.Contains("-0.5"), "Per-track delay expected");
             Assert(args.Contains("language=jpn") && args.Contains("language=chi"), "Track language metadata expected");
+            Assert(args.Contains("-disposition:a:0") && args.Contains("0"), "Non-default audio track must clear default disposition");
+            Assert(args.Contains("-disposition:a:1") && args.Contains("default"), "Default audio track must set default disposition");
+        });
+
+        Test("Cmd.MkvMergeTracks: Stream isolation, fps/dar, -1 selectors, and default flags", () =>
+        {
+            var args = Cmd.MkvMergeTracks(new[]
+            {
+                new MuxTrackInput("movie.mp4", "video", 0),
+                new MuxTrackInput("a1.m4a", "audio", 0, "jpn", "JP", false, 0),
+                new MuxTrackInput("a2.m4a", "audio", 0, "chi", "CN", true, 0.15),
+                new MuxTrackInput("sub.ass", "subtitle", 0, "chi", "简中", true, 0),
+            }, "out.mkv", fps: "23.976", dar: "16:9");
+            var joined = string.Join(" ", args);
+            Assert(args.Contains("--no-audio") && args.Contains("--no-subtitles"), $"Video track must exclude audio/subs: {joined}");
+            Assert(args.Contains("--no-video"), $"Audio/sub tracks must exclude video: {joined}");
+            Assert(args.Contains("--default-duration") && args.Contains("-1:24000/1001p"), $"Video FPS expected: {joined}");
+            Assert(args.Contains("--aspect-ratio") && args.Contains("-1:16:9"), $"Video DAR expected: {joined}");
+            Assert(args.Contains("--sync") && args.Contains("-1:150"), $"Audio sync ms expected: {joined}");
+            Assert(args.Contains("-1:no") && args.Contains("-1:yes"), $"Default flag yes/no pair expected: {joined}");
         });
 
         Test("Cmd.OnePic / Clip / Rotate / GIF / WebP / Convert", () =>
@@ -206,8 +227,11 @@ internal static class Program
             var rotFast = Cmd.Rotate("in.mp4", "out.mp4", "顺时针90度", losslessMetadata: true);
             Assert(rotFast.Contains("-display_rotation") && rotFast.Contains("copy"), "Lossless rotate expected");
 
-            var flip = Cmd.Rotate("in.mp4", "out.mp4", "水平翻转", losslessMetadata: true);
-            Assert(flip.Contains("hflip") && flip.Contains("libx264"), "Flips must always re-encode");
+            var flip = Cmd.Rotate("in.mp4", "out.mov", "水平翻转", losslessMetadata: true);
+            Assert(flip.Contains("hflip") && flip.Contains("libx264") && flip.Contains("+faststart"), "Flips must re-encode and keep +faststart for .mov");
+
+            Assert(Cmd.CanCopyAudioIntoMp4("a.m4a") && Cmd.CanCopyAudioIntoMp4("a.mp3"), "m4a/mp3 copyable into MP4");
+            Assert(!Cmd.CanCopyAudioIntoMp4("a.wav") && !Cmd.CanCopyAudioIntoMp4("a.ogg"), "wav/ogg should not stream-copy into MP4");
 
             var gif = Cmd.ToAnimatedImage("in.mp4", "out.gif", "gif", 12, 480, 1, 4);
             Assert(gif.Contains("-filter_complex") && gif.Any(x => x.Contains("palettegen")), "GIF must use palettegen");
@@ -383,20 +407,33 @@ internal static class Program
             AssertEq(L.T("批量换封装"), "Batch remux");
             AssertEq(L.T("设置已自动保存"), "Settings saved automatically");
             AssertEq(L.T("输出文件不能与输入文件相同"), "Output path cannot be the same as the input file");
+            AssertEq(L.T("取消下载"), "Cancel download");
+            AssertEq(L.T("打开所在目录"), "Open folder");
+            AssertEq(L.T("未检测到（留空自动探测）"), "Not detected (leave empty to auto-detect)");
+            AssertEq(L.T("队列中存在失败任务，已跳过自动关机/休眠。"), "Queue had failed task(s); skipped automatic shutdown/sleep.");
             AssertEq(L.F("音轨 {0}", "Audio {0}", 2), "Audio 2");
             L.SetLanguage(L.Chinese);
             AssertEq(L.T("任务队列"), "任务队列");
             AssertEq(L.F("音轨 {0}", "Audio {0}", 2), "音轨 2");
         });
 
-        Test("AppSettings & AppState: MuxBatchMode persistence and Rotate state isolation", () =>
+        Test("AppSettings & AppState: MuxBatchMode, output dirs persistence and Rotate isolation", () =>
         {
-            var settings = new AppSettings { MuxBatchMode = true, AudioBatchMode = true, VideoBatchMode = false };
+            var settings = new AppSettings
+            {
+                MuxBatchMode = true,
+                AudioBatchMode = true,
+                VideoBatchMode = false,
+                AudioOutputDir = @"D:\AudioOut",
+                MuxOutputDir = @"D:\MuxOut",
+            };
             var json = System.Text.Json.JsonSerializer.Serialize(settings);
             var restored = System.Text.Json.JsonSerializer.Deserialize<AppSettings>(json)!;
             Assert(restored.MuxBatchMode, "MuxBatchMode must round-trip through JSON");
             Assert(restored.AudioBatchMode, "AudioBatchMode must round-trip through JSON");
             Assert(!restored.VideoBatchMode, "VideoBatchMode must remain false");
+            AssertEq(restored.AudioOutputDir, @"D:\AudioOut");
+            AssertEq(restored.MuxOutputDir, @"D:\MuxOut");
 
             var state = new AppState
             {
@@ -408,6 +445,44 @@ internal static class Program
             AssertEq(state.ClipInput, "clip.mp4");
             AssertEq(state.RotateInput, "rot.mp4");
             Assert(state.ClipOutput != state.RotateOutput, "Rotate and Clip output paths must stay isolated");
+        });
+
+        Test("AppPaths.PruneOldLogs & AppState cross-page handoff events", () =>
+        {
+            var dir = Path.Combine(Path.GetTempPath(), "maruko-log-prune-" + Guid.NewGuid().ToString("N")[..8]);
+            Directory.CreateDirectory(dir);
+            try
+            {
+                var baseTime = DateTime.UtcNow.AddMinutes(-10);
+                for (int i = 0; i < 6; i++)
+                {
+                    var p = Path.Combine(dir, $"job-20260101-00000{i}-{i}.log");
+                    File.WriteAllText(p, $"log {i}");
+                    File.SetLastWriteTimeUtc(p, baseTime.AddMinutes(i));
+                }
+                AppPaths.PruneOldLogs(dir, maxFiles: 3);
+                var left = Directory.GetFiles(dir, "job-*.log").Select(Path.GetFileName).OrderBy(n => n).ToArray();
+                AssertEq(left.Length, 3);
+                Assert(left.Contains("job-20260101-000003-3.log") && left.Contains("job-20260101-000005-5.log"),
+                    "PruneOldLogs must retain newest 3 logs");
+            }
+            finally
+            {
+                try { Directory.Delete(dir, true); } catch { }
+            }
+
+            var st = new AppState();
+            string? gotAudio = null, gotMi = null;
+            int gotMuxCount = 0;
+            st.AudioInputRequested += p => gotAudio = p;
+            st.MediaInfoRequested += p => gotMi = p;
+            st.MuxFilesRequested += list => gotMuxCount = list.Count;
+            st.SendToAudio("a.flac");
+            st.SendToMediaInfo("m.mkv");
+            st.SendToMux(new[] { "v.mp4", "a.m4a" });
+            AssertEq(gotAudio, "a.flac");
+            AssertEq(gotMi, "m.mkv");
+            AssertEq(gotMuxCount, 2);
         });
 
         Console.WriteLine($"-------------------------------");

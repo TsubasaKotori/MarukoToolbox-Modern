@@ -23,6 +23,12 @@ public sealed class SettingsPage : UserControl
     private readonly PathRow _mkvmerge = new("...");
     private readonly PathRow _hbCli = new("...");
     private readonly PathRow _mediaInfo = new("...");
+    private readonly Button _ffmpegOpenBtn = Ui.IconBtn("\uE8B7", "打开所在目录", 32, 13);
+    private readonly Button _ffprobeOpenBtn = Ui.IconBtn("\uE8B7", "打开所在目录", 32, 13);
+    private readonly Button _playerOpenBtn = Ui.IconBtn("\uE8B7", "打开所在目录", 32, 13);
+    private readonly Button _mkvmergeOpenBtn = Ui.IconBtn("\uE8B7", "打开所在目录", 32, 13);
+    private readonly Button _hbCliOpenBtn = Ui.IconBtn("\uE8B7", "打开所在目录", 32, 13);
+    private readonly Button _mediaInfoOpenBtn = Ui.IconBtn("\uE8B7", "打开所在目录", 32, 13);
     private readonly TextBlock _ffmpegStatus = Ui.Hint("");
     private readonly ProgressBar _dlBar = new() { Minimum = 0, Maximum = 1, Height = 5, Visibility = Visibility.Collapsed };
 
@@ -39,6 +45,7 @@ public sealed class SettingsPage : UserControl
     private readonly TextBlock _info = Ui.Hint("");
 
     private bool _downloading;
+    private CancellationTokenSource? _dlCts;
     private bool _suppressAutoSave;
 
     public SettingsPage()
@@ -108,17 +115,34 @@ public sealed class SettingsPage : UserControl
             }, "拖放程序文件");
         }
 
+        _ffmpegOpenBtn.Click += (_, _) => RevealTool(Tools.Ffmpeg);
+        _ffprobeOpenBtn.Click += (_, _) => RevealTool(Tools.Ffprobe);
+        _playerOpenBtn.Click += (_, _) => RevealTool(Tools.Player);
+        _mkvmergeOpenBtn.Click += (_, _) => RevealTool(Tools.MkvMerge);
+        _hbCliOpenBtn.Click += (_, _) => RevealTool(Tools.HandBrakeCli);
+        _mediaInfoOpenBtn.Click += (_, _) => RevealTool(Tools.MediaInfoDll);
+
         var dlBtn = Tools.HasFfmpeg ? Ui.Btn("下载 FFmpeg", 128) : Ui.AccentBtn("下载 FFmpeg", 128);
-        dlBtn.Click += async (_, _) => await DownloadFfmpegAsync(dlBtn);
+        dlBtn.Click += async (_, _) => await ToggleDownloadFfmpegAsync(dlBtn);
 
         var rescanBtn = Ui.Btn("重新检测硬件", 116);
         rescanBtn.Click += async (_, _) =>
         {
             rescanBtn.IsEnabled = false;
-            _info.Text = L.T("正在后台探测硬件编码器…");
-            await Encoders.ScanAsync(force: true);
-            _info.Text = Encoders.HardwareSummary();
-            rescanBtn.IsEnabled = true;
+            ShowComponentStatus(L.T("正在后台探测硬件编码器…"));
+            try
+            {
+                await Encoders.ScanAsync(force: true);
+                var summary = Encoders.HardwareSummary();
+                _info.Text = summary;
+                ShowComponentStatus(summary);
+            }
+            catch (Exception ex)
+            {
+                _info.Text = L.T("失败") + ": " + ex.Message;
+                RefreshComponentStatus();
+            }
+            finally { rescanBtn.IsEnabled = true; }
         };
 
         var saveBtn = Ui.AccentBtn("保存设置", 104);
@@ -169,15 +193,17 @@ public sealed class SettingsPage : UserControl
             Ui.SettingsCard("\uE790", "外观", "浅色、深色或跟随系统", _theme));
 
         // ---- Section 2: Component Center ----
+        _ffmpegStatus.VerticalAlignment = VerticalAlignment.Center;
+        _ffmpegStatus.TextTrimming = TextTrimming.CharacterEllipsis;
         var compPanel = Ui.VStack(8,
             Ui.Row(8, (Ui.Auto(), dlBtn), (Ui.Auto(), rescanBtn), (Ui.Star(), _ffmpegStatus)),
             _dlBar,
-            Ui.Row(8, (Ui.Px(132), Ui.Label("ffmpeg.exe")), (Ui.Star(), _ffmpeg)),
-            Ui.Row(8, (Ui.Px(132), Ui.Label("ffprobe.exe")), (Ui.Star(), _ffprobe)),
-            Ui.Row(8, (Ui.Px(132), Ui.Label("预览播放器")), (Ui.Star(), _player)),
-            Ui.Row(8, (Ui.Px(132), Ui.Label("mkvmerge (可选)")), (Ui.Star(), _mkvmerge)),
-            Ui.Row(8, (Ui.Px(132), Ui.Label("HandBrakeCLI (可选)")), (Ui.Star(), _hbCli)),
-            Ui.Row(8, (Ui.Px(132), Ui.Label("MediaInfo.dll (可选)")), (Ui.Star(), _mediaInfo)));
+            CompRow("ffmpeg.exe", _ffmpeg, _ffmpegOpenBtn),
+            CompRow("ffprobe.exe", _ffprobe, _ffprobeOpenBtn),
+            CompRow("预览播放器", _player, _playerOpenBtn),
+            CompRow("mkvmerge (可选)", _mkvmerge, _mkvmergeOpenBtn),
+            CompRow("HandBrakeCLI (可选)", _hbCli, _hbCliOpenBtn),
+            CompRow("MediaInfo.dll (可选)", _mediaInfo, _mediaInfoOpenBtn));
 
         // ---- Section 3: Engine & Performance (flat SettingsCards) ----
         _customArgs.Width = 240;
@@ -211,6 +237,7 @@ public sealed class SettingsPage : UserControl
             Ui.VStack(6, footerRow, _info));
 
         RefreshComponentStatus();
+        Loaded += (_, _) => RefreshComponentStatus();
     }
 
     private void LoadFromSettings()
@@ -252,19 +279,88 @@ public sealed class SettingsPage : UserControl
         finally { _suppressAutoSave = false; }
     }
 
-    private void RefreshComponentStatus()
+    private static Grid CompRow(string label, PathRow row, Button openBtn) =>
+        Ui.Row(6, (Ui.Px(132), Ui.Label(label)), (Ui.Star(), row), (Ui.Auto(), openBtn));
+
+    private static void RevealTool(string path)
     {
-        _ffmpegStatus.Text = Tools.HasFfmpeg
-            ? $"FFmpeg {L.T("已就绪")} · {Tools.Ffmpeg}"
-            : L.T("未找到 ffmpeg，请在设置页一键下载或指定路径。");
+        if (!string.IsNullOrEmpty(path) && File.Exists(path))
+            Runner.RevealInExplorer(path);
     }
 
-    private async System.Threading.Tasks.Task DownloadFfmpegAsync(Button btn)
+    private void ShowComponentStatus(string text)
     {
-        if (_downloading) return;
+        _ffmpegStatus.Text = text;
+        _ffmpegStatus.Visibility = string.IsNullOrWhiteSpace(text) ? Visibility.Collapsed : Visibility.Visible;
+    }
+
+    private void RefreshComponentStatus()
+    {
+        var s = App.Settings;
+        ApplyComponentRow(_ffmpeg, _ffmpegOpenBtn, s.FfmpegPath, Tools.Ffmpeg);
+        ApplyComponentRow(_ffprobe, _ffprobeOpenBtn, s.FfprobePath, Tools.Ffprobe);
+        ApplyComponentRow(_player, _playerOpenBtn, s.PlayerPath, Tools.Player);
+        ApplyComponentRow(_mkvmerge, _mkvmergeOpenBtn, s.MkvMergePath, Tools.MkvMerge);
+        ApplyComponentRow(_hbCli, _hbCliOpenBtn, s.HandBrakePath, Tools.HandBrakeCli);
+        ApplyComponentRow(_mediaInfo, _mediaInfoOpenBtn, s.MediaInfoPath, Tools.MediaInfoDll);
+
+        // Keep top bar uncluttered when FFmpeg is ready; only show guidance if FFmpeg is missing or an action is running.
+        if (!_downloading)
+        {
+            ShowComponentStatus(Tools.HasFfmpeg
+                ? ""
+                : L.T("未找到 ffmpeg，请在设置页一键下载或指定路径。"));
+        }
+    }
+
+    private static void ApplyComponentRow(PathRow row, Button openBtn, string? configuredPath, string resolvedPath)
+    {
+        bool hasResolved = !string.IsNullOrEmpty(resolvedPath) && File.Exists(resolvedPath);
+        bool hasManual = !string.IsNullOrWhiteSpace(configuredPath);
+        bool manualInvalid = hasManual && !File.Exists(configuredPath!);
+
+        row.Box.PlaceholderText = hasResolved
+            ? L.F("自动探测：{0}", "Auto-detected: {0}", resolvedPath)
+            : L.T("未检测到（留空自动探测）");
+
+        string tip;
+        if (manualInvalid)
+        {
+            tip = hasResolved
+                ? L.F("指定路径不存在，已回退自动探测：{0}", "Configured path not found; using auto-detected: {0}", resolvedPath)
+                : L.T("指定路径不存在");
+        }
+        else if (hasResolved)
+        {
+            tip = resolvedPath;
+        }
+        else
+        {
+            tip = L.T("未检测到（留空自动探测）");
+        }
+        ToolTipService.SetToolTip(row.Box, tip);
+
+        openBtn.IsEnabled = hasResolved;
+        openBtn.Opacity = hasResolved ? 1.0 : 0.4;
+        ToolTipService.SetToolTip(openBtn, hasResolved ? L.F("打开所在目录：{0}", "Open folder: {0}", Path.GetDirectoryName(resolvedPath) ?? resolvedPath) : L.T("未检测到组件"));
+    }
+
+    private async System.Threading.Tasks.Task ToggleDownloadFfmpegAsync(Button btn)
+    {
+        if (_downloading)
+        {
+            try { _dlCts?.Cancel(); } catch { }
+            return;
+        }
         _downloading = true;
-        btn.IsEnabled = false;
+        _dlCts?.Dispose();
+        _dlCts = new CancellationTokenSource();
+        var ct = _dlCts.Token;
+
+        btn.Content = L.T("取消下载");
         _dlBar.Visibility = Visibility.Visible;
+        _dlBar.IsIndeterminate = true;
+        ShowComponentStatus(L.T("正在连接官方 FFmpeg 发布源…"));
         try
         {
             var exe = await ToolDownloader.DownloadFfmpegAsync(p =>
@@ -273,9 +369,12 @@ public sealed class SettingsPage : UserControl
                 {
                     _dlBar.IsIndeterminate = p.Fraction <= 0;
                     _dlBar.Value = p.Fraction;
-                    _ffmpegStatus.Text = p.Stage;
+                    var mb = p.TotalBytes is > 0
+                        ? $" ({p.BytesReceived / 1024.0 / 1024.0:0.0} / {p.TotalBytes.Value / 1024.0 / 1024.0:0.0} MB)"
+                        : "";
+                    ShowComponentStatus(p.Stage + mb);
                 });
-            }, CancellationToken.None);
+            }, ct);
 
             _ffmpeg.Text = exe;
             App.Settings.FfmpegPath = exe;
@@ -284,8 +383,11 @@ public sealed class SettingsPage : UserControl
             Tools.Refresh(App.Settings);
             _ = Encoders.ScanAsync(force: true);
             App.Window?.RefreshFfmpegBanner();
-            RefreshComponentStatus();
             _info.Text = L.T("FFmpeg 安装完成");
+        }
+        catch (OperationCanceledException)
+        {
+            _info.Text = L.T("已取消下载");
         }
         catch (Exception ex)
         {
@@ -294,8 +396,11 @@ public sealed class SettingsPage : UserControl
         finally
         {
             _downloading = false;
-            btn.IsEnabled = true;
+            _dlCts?.Dispose();
+            _dlCts = null;
+            btn.Content = L.T("下载 FFmpeg");
             _dlBar.Visibility = Visibility.Collapsed;
+            RefreshComponentStatus();
         }
     }
 
@@ -344,6 +449,7 @@ public sealed class SettingsPage : UserControl
         s.BatchRetryCount = Ui.IVal(_retry);
         s.CleanupTempOnExit = _cleanupTemp.IsOn;
         s.Save();
+        TaskQueue.Current.Pump();
 
         if (refreshTools)
         {

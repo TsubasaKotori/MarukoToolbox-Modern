@@ -17,6 +17,7 @@ public sealed class AudioPage : UserControl
 {
     private readonly PathRow _in = new("输入");
     private readonly PathRow _out = new("输出");
+    private readonly PathRow _batchOut = new("输出目录", 96);
     private readonly ComboBox _encoder = Ui.Combo(Cmd.AudioEncoders);
     private readonly ComboBox _bitrate = Ui.Combo("64", "96", "128", "160", "192", "256", "320");
     private readonly ComboBox _sampleRate = Ui.Combo("原样", "44100", "48000", "96000");
@@ -65,11 +66,20 @@ public sealed class AudioPage : UserControl
         if (_subscribed) return;
         _subscribed = true;
         _batch.CollectionChanged += OnBatchCollectionChanged;
+        AppState.Current.AudioInputRequested += OnExternalAudioInput;
     }
 
     private void OnLoaded(object sender, RoutedEventArgs e)
     {
         SubscribeEvents();
+        var pending = AppState.Current.AudioInput;
+        if (!string.IsNullOrWhiteSpace(pending) &&
+            !string.Equals(_in.Text, pending, StringComparison.OrdinalIgnoreCase) &&
+            File.Exists(pending))
+        {
+            if (_isBatchMode) SetMode(false, save: false);
+            SetInput(pending);
+        }
         UpdateBatchUi();
     }
 
@@ -78,7 +88,14 @@ public sealed class AudioPage : UserControl
         if (!_subscribed) return;
         _subscribed = false;
         _batch.CollectionChanged -= OnBatchCollectionChanged;
+        AppState.Current.AudioInputRequested -= OnExternalAudioInput;
     }
+
+    private void OnExternalAudioInput(string path) => DispatcherQueue.TryEnqueue(() =>
+    {
+        if (_isBatchMode) SetMode(false, save: false);
+        SetInput(path);
+    });
 
     private void OnBatchCollectionChanged(object? sender, NotifyCollectionChangedEventArgs e) => UpdateBatchUi();
 
@@ -335,8 +352,20 @@ public sealed class AudioPage : UserControl
         batchCol.Children.Add(clearBatchBtn);
 
         var batchGrid = Ui.Row(10, (Ui.Star(), listWithGrip), (Ui.Px(batchColW), batchCol));
-        var batchNote = Ui.Hint("新文件生成在源文件目录；编码一致时无损合并，不一致时自动转码拼接。");
-        _batchFilePanel = Ui.VStack(4, batchGrid, batchNote);
+        _batchOut.Text = s.AudioOutputDir;
+        _batchOut.Box.PlaceholderText = L.T("留空则输出到源文件同目录");
+        _batchOut.Button.Click += async (_, _) =>
+        {
+            var dir = await Pick.FolderAsync();
+            if (dir != null) { _batchOut.Text = dir; PersistDefaults(); }
+        };
+        _batchOut.Box.LostFocus += (_, _) =>
+        {
+            if (!string.Equals(_batchOut.Text.Trim(), App.Settings.AudioOutputDir, StringComparison.Ordinal))
+                PersistDefaults();
+        };
+        var batchNote = Ui.Hint("新文件生成在指定输出目录或源文件目录；编码一致时无损合并，不一致时自动转码拼接。");
+        _batchFilePanel = Ui.VStack(6, batchGrid, Ui.Row(8, (Ui.Px(lbl), Ui.Label("输出目录")), (Ui.Star(), _batchOut)), batchNote);
 
         var fileHost = new Grid();
         fileHost.Children.Add(_singleFilePanel);
@@ -509,10 +538,12 @@ public sealed class AudioPage : UserControl
 
     private void AddBatchFiles(IEnumerable<string> files)
     {
+        var list = files.Where(f => !string.IsNullOrWhiteSpace(f)).ToList();
+        var filtered = list.Where(f => Pick.IsAudioFile(f) || Pick.IsMediaFile(f)).ToList();
+        var candidates = filtered.Count > 0 ? filtered : list;
         bool added = false;
-        foreach (var f in files)
+        foreach (var f in candidates)
         {
-            if (string.IsNullOrWhiteSpace(f)) continue;
             if (_batch.Any(b => string.Equals(b, f, StringComparison.OrdinalIgnoreCase))) continue;
             _batch.Add(f);
             added = true;
@@ -612,7 +643,7 @@ public sealed class AudioPage : UserControl
             var ext = Cmd.AudioExtensionFor(Encoder);
             string inp = _isBatchMode ? (_batch.FirstOrDefault() ?? "input.mp4") : (string.IsNullOrWhiteSpace(_in.Text) ? "input.mp4" : _in.Text);
             string outp = _isBatchMode
-                ? Cmd.OutputIn(inp, "_audio", ext, "")
+                ? Cmd.OutputIn(inp, "_audio", ext, _batchOut.Text.Trim())
                 : (string.IsNullOrWhiteSpace(_out.Text) ? "output" + ext : _out.Text);
             var args = Cmd.AudioEncode(inp, outp, Encoder, Bitrate, _custom.Text, Loudnorm, SampleRate, Channels);
             _cmdPreviewBox.Text = Runner.FormatCommandLine(Tools.HasFfmpeg ? Tools.Ffmpeg : "ffmpeg", args);
@@ -628,6 +659,7 @@ public sealed class AudioPage : UserControl
         s.AudioLoudnorm = Loudnorm;
         s.AudioSampleRate = SampleRate;
         s.AudioChannels = Channels;
+        s.AudioOutputDir = _batchOut.Text.Trim();
         s.Save();
     }
 
@@ -684,10 +716,11 @@ public sealed class AudioPage : UserControl
         var sr = SampleRate;
         var ch = Channels;
 
+        var outDir = _batchOut.Text.Trim();
         for (int i = 0; i < files.Length; i++)
         {
             var file = files[i];
-            var output = Cmd.OutputIn(file, "_audio", ext, "");
+            var output = Cmd.OutputIn(file, "_audio", ext, outDir);
             var args = Cmd.AudioEncode(file, output, enc, br, custom, ln, sr, ch);
             var cmdStr = Runner.FormatCommandLine(Tools.HasFfmpeg ? Tools.Ffmpeg : "ffmpeg", args);
             TaskQueue.Current.Enqueue(
@@ -720,8 +753,9 @@ public sealed class AudioPage : UserControl
         var custom = _custom.Text;
         var ext = Cmd.AudioExtensionFor(enc);
         var firstExt = Path.GetExtension(first);
-        var outputLossless = Cmd.OutputIn(first, "_merged", string.IsNullOrEmpty(firstExt) ? ext : firstExt, "");
-        var outputReencode = Cmd.OutputIn(first, "_merged", ext, "");
+        var outDir = _batchOut.Text.Trim();
+        var outputLossless = Cmd.OutputIn(first, "_merged", string.IsNullOrEmpty(firstExt) ? ext : firstExt, outDir);
+        var outputReencode = Cmd.OutputIn(first, "_merged", ext, outDir);
 
         TaskQueue.Current.Enqueue(
             L.T("合并音频") + $" ({files.Length})",
@@ -750,14 +784,18 @@ public sealed class AudioPage : UserControl
                     ctx.Log(L.T("编码参数一致，使用无损拼接…"));
                     var listFile = AppPaths.NewTempFile("concat", ".txt");
                     Cmd.WriteConcatList(files, listFile);
-                    try { await ctx.RunFfmpegAsync(Cmd.Concat(listFile, outputLossless)).ConfigureAwait(false); }
+                    var args = Cmd.Concat(listFile, outputLossless);
+                    ctx.CommandPreviewChanged(Runner.FormatCommandLine(Tools.HasFfmpeg ? Tools.Ffmpeg : "ffmpeg", args));
+                    try { await ctx.RunFfmpegAsync(args).ConfigureAwait(false); }
                     finally { try { File.Delete(listFile); } catch { } }
                 }
                 else
                 {
                     ctx.OutputPathChanged(outputReencode);
                     ctx.Log(L.T("检测到不同音频格式或采样率，自动转码无缝拼接…"));
-                    await ctx.RunFfmpegAsync(Cmd.AudioConcatReencode(files, outputReencode, enc, br, custom)).ConfigureAwait(false);
+                    var args = Cmd.AudioConcatReencode(files, outputReencode, enc, br, custom);
+                    ctx.CommandPreviewChanged(Runner.FormatCommandLine(Tools.HasFfmpeg ? Tools.Ffmpeg : "ffmpeg", args));
+                    await ctx.RunFfmpegAsync(args).ConfigureAwait(false);
                 }
             },
             outputPath: outputLossless,

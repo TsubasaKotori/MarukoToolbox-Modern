@@ -626,28 +626,34 @@ public static class Cmd
         int vOut = 0, aOut = 0, sOut = 0;
         var metaArgs = new List<string>();
         bool hasSub = false;
+        bool hasDefaultVideo = tracks.Any(t => t.IsDefault && t.Kind.Equals("video", StringComparison.OrdinalIgnoreCase));
+        bool hasDefaultAudio = tracks.Any(t => t.IsDefault && t.Kind.Equals("audio", StringComparison.OrdinalIgnoreCase));
+        bool hasDefaultSub = tracks.Any(t => t.IsDefault && t.Kind.Equals("subtitle", StringComparison.OrdinalIgnoreCase));
 
         for (int i = 0; i < tracks.Count; i++)
         {
             var t = tracks[i];
             string spec;
             string outSel;
+            bool kindHasDefault = false;
             switch (t.Kind.ToLowerInvariant())
             {
                 case "video":
                     spec = $"{i}:v:{t.StreamIndex}";
                     outSel = $"v:{vOut++}";
+                    kindHasDefault = hasDefaultVideo;
                     break;
                 case "audio":
                     spec = $"{i}:a:{t.StreamIndex}";
                     outSel = $"a:{aOut++}";
+                    kindHasDefault = hasDefaultAudio;
                     break;
                 case "subtitle":
+                    // Works for both standalone .srt/.ass files and multi-stream MKV containers
                     spec = $"{i}:s:{t.StreamIndex}?";
-                    // External .srt/.ass files only have stream 0:0
-                    if (t.StreamIndex == 0) spec = $"{i}:0";
                     outSel = $"s:{sOut++}";
                     hasSub = true;
+                    kindHasDefault = hasDefaultSub;
                     break;
                 default:
                     spec = $"{i}:0";
@@ -662,6 +668,8 @@ public static class Cmd
                 metaArgs.AddRange(new[] { $"-metadata:s:{outSel}", "title=" + t.Title.Trim() });
             if (t.IsDefault)
                 metaArgs.AddRange(new[] { $"-disposition:{outSel}", "default" });
+            else if (kindHasDefault)
+                metaArgs.AddRange(new[] { $"-disposition:{outSel}", "0" });
         }
 
         a.AddRange(new[] { "-c", "copy" });
@@ -685,19 +693,52 @@ public static class Cmd
     }
 
     /// <summary>Builds a mkvmerge command when MKVToolNix is installed and target is MKV.</summary>
-    public static List<string> MkvMergeTracks(IReadOnlyList<MuxTrackInput> tracks, string output)
+    public static List<string> MkvMergeTracks(
+        IReadOnlyList<MuxTrackInput> tracks,
+        string output,
+        string? fps = null,
+        string? dar = null)
     {
         var a = new List<string> { "-o", output };
+        var fpsExpr = NormalizeFpsExpr(fps);
+        var validDar = !string.IsNullOrWhiteSpace(dar) && dar is not ("原样" or "auto" or "Keep") ? dar.Trim() : null;
+        bool hasDefaultVideo = tracks.Any(t => t.IsDefault && t.Kind.Equals("video", StringComparison.OrdinalIgnoreCase));
+        bool hasDefaultAudio = tracks.Any(t => t.IsDefault && t.Kind.Equals("audio", StringComparison.OrdinalIgnoreCase));
+        bool hasDefaultSub = tracks.Any(t => t.IsDefault && t.Kind.Equals("subtitle", StringComparison.OrdinalIgnoreCase));
+
         foreach (var t in tracks)
         {
+            var kind = t.Kind.ToLowerInvariant();
+            bool kindHasDefault = false;
+            switch (kind)
+            {
+                case "video":
+                    a.AddRange(new[] { "--no-audio", "--no-subtitles" });
+                    if (!string.IsNullOrEmpty(fpsExpr))
+                        a.AddRange(new[] { "--default-duration", $"-1:{fpsExpr}p" });
+                    if (!string.IsNullOrEmpty(validDar))
+                        a.AddRange(new[] { "--aspect-ratio", $"-1:{validDar}" });
+                    kindHasDefault = hasDefaultVideo;
+                    break;
+                case "audio":
+                    a.AddRange(new[] { "--no-video", "--no-subtitles" });
+                    kindHasDefault = hasDefaultAudio;
+                    break;
+                case "subtitle":
+                    a.AddRange(new[] { "--no-video", "--no-audio" });
+                    kindHasDefault = hasDefaultSub;
+                    break;
+            }
             if (!string.IsNullOrWhiteSpace(t.Language))
-                a.AddRange(new[] { "--language", $"0:{t.Language.Trim()}" });
+                a.AddRange(new[] { "--language", $"-1:{t.Language.Trim()}" });
             if (!string.IsNullOrWhiteSpace(t.Title))
-                a.AddRange(new[] { "--track-name", $"0:{t.Title.Trim()}" });
+                a.AddRange(new[] { "--track-name", $"-1:{t.Title.Trim()}" });
             if (Math.Abs(t.DelaySeconds) > 0.0005)
-                a.AddRange(new[] { "--sync", $"0:{(int)Math.Round(t.DelaySeconds * 1000)}" });
+                a.AddRange(new[] { "--sync", $"-1:{(int)Math.Round(t.DelaySeconds * 1000)}" });
             if (t.IsDefault)
-                a.AddRange(new[] { "--default-track-flag", "0:yes" });
+                a.AddRange(new[] { "--default-track-flag", "-1:yes" });
+            else if (kindHasDefault)
+                a.AddRange(new[] { "--default-track-flag", "-1:no" });
             a.Add(t.FilePath);
         }
         return a;
@@ -961,10 +1002,19 @@ public static class Cmd
         a.AddRange(BuildRateControlArgs(enc, "medium", "quality", crf, 2500));
         a.AddRange(new[] { "-c:a", "copy" });
         if (threads > 0) a.AddRange(new[] { "-threads", threads.ToString(CultureInfo.InvariantCulture) });
-        if (output.EndsWith(".mp4", StringComparison.OrdinalIgnoreCase))
+        if (output.EndsWith(".mp4", StringComparison.OrdinalIgnoreCase) ||
+            output.EndsWith(".mov", StringComparison.OrdinalIgnoreCase))
             a.AddRange(new[] { "-movflags", "+faststart" });
         a.Add(output);
         return a;
+    }
+
+    /// <summary>Returns true when the audio file extension is reliably stream-copyable into MP4.</summary>
+    public static bool CanCopyAudioIntoMp4(string? audioPath)
+    {
+        if (string.IsNullOrWhiteSpace(audioPath)) return true;
+        var ext = Path.GetExtension(audioPath).ToLowerInvariant();
+        return ext is ".aac" or ".m4a" or ".mp3" or ".mp4" or ".m4v" or ".ac3" or ".eac3";
     }
 
     /// <summary>Converts a video (or time segment) into high-quality palette-optimized GIF or Animated WebP.</summary>
