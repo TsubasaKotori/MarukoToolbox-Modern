@@ -502,5 +502,7 @@ public static class L
         ["拖放水印图片"] = "Drop watermark image",
         ["拖放音频或视频文件"] = "Drop audio or video file",
         ["拖放到此页"] = "Drop onto this page",
+        ["支持的文件"] = "Supported files",
+        ["所有文件 (*.*)"] = "All files (*.*)",
     };
 }
