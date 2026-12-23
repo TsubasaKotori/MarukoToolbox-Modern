@@ -91,10 +91,17 @@ public sealed class SettingsPage : UserControl
         _threads.ValueChanged += (_, _) => AutoSave();
         _retry.ValueChanged += (_, _) => AutoSave();
         _cleanupTemp.Toggled += (_, _) => AutoSave();
-        _customArgs.LostFocus += (_, _) => AutoSave();
+        _customArgs.LostFocus += (_, _) =>
+        {
+            if (!string.Equals(_customArgs.Text.Trim(), App.Settings.CustomFfmpegArgs, StringComparison.Ordinal))
+                AutoSave();
+        };
         foreach (var pr in new[] { _ffmpeg, _ffprobe, _player, _mkvmerge, _hbCli, _mediaInfo })
         {
-            pr.Box.LostFocus += (_, _) => AutoSave(refreshTools: true);
+            pr.Box.LostFocus += (_, _) =>
+            {
+                if (ToolPathsChanged()) AutoSave(refreshTools: true);
+            };
             Ui.AttachPathRowFileDrop(pr, files =>
             {
                 if (files.Count > 0) { pr.Text = files[0]; Save(refreshTools: true); }
@@ -290,6 +297,17 @@ public sealed class SettingsPage : UserControl
             btn.IsEnabled = true;
             _dlBar.Visibility = Visibility.Collapsed;
         }
+    }
+
+    private bool ToolPathsChanged()
+    {
+        var s = App.Settings;
+        return !string.Equals(NullIfBlank(_ffmpeg.Text), s.FfmpegPath, StringComparison.Ordinal)
+            || !string.Equals(NullIfBlank(_ffprobe.Text), s.FfprobePath, StringComparison.Ordinal)
+            || !string.Equals(NullIfBlank(_player.Text), s.PlayerPath, StringComparison.Ordinal)
+            || !string.Equals(NullIfBlank(_mkvmerge.Text), s.MkvMergePath, StringComparison.Ordinal)
+            || !string.Equals(NullIfBlank(_hbCli.Text), s.HandBrakePath, StringComparison.Ordinal)
+            || !string.Equals(NullIfBlank(_mediaInfo.Text), s.MediaInfoPath, StringComparison.Ordinal);
     }
 
     private void AutoSave(bool refreshTools = false)

@@ -66,16 +66,34 @@ public sealed class MuxPage : UserControl
     private UIElement? _muxOptionsCard;
     private UIElement? _batchOptionsCard;
     private Button? _startBtn;
+    private bool _subscribed;
 
     public MuxPage()
     {
         Build();
-        _batch.CollectionChanged += OnBatchCollectionChanged;
+        SubscribeEvents();
+        Loaded += OnLoaded;
         Unloaded += OnUnloaded;
+    }
+
+    private void SubscribeEvents()
+    {
+        if (_subscribed) return;
+        _subscribed = true;
+        _batch.CollectionChanged += OnBatchCollectionChanged;
+    }
+
+    private void OnLoaded(object sender, RoutedEventArgs e)
+    {
+        SubscribeEvents();
+        UpdateMkvMergeState();
+        UpdateBatchUi();
     }
 
     private void OnUnloaded(object sender, RoutedEventArgs e)
     {
+        if (!_subscribed) return;
+        _subscribed = false;
         _batch.CollectionChanged -= OnBatchCollectionChanged;
     }
 

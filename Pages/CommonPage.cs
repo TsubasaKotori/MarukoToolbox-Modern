@@ -463,10 +463,39 @@ public sealed class CommonPage : UserControl
 
         Content = Ui.Page(picGroup, clipGroup, rotGroup, gifGroup, shrinkGroup);
 
-        AppState.Current.ClipInputRequested += OnExternalClipInput;
-        Unloaded += (_, _) => AppState.Current.ClipInputRequested -= OnExternalClipInput;
+        SubscribeEvents();
+        Loaded += OnLoaded;
+        Unloaded += OnUnloaded;
 
         if (st.ClipMediaInfo != null) ApplyClipDuration(st.ClipMediaInfo.Duration);
+    }
+
+    private bool _subscribed;
+
+    private void SubscribeEvents()
+    {
+        if (_subscribed) return;
+        _subscribed = true;
+        AppState.Current.ClipInputRequested += OnExternalClipInput;
+    }
+
+    private void OnLoaded(object sender, RoutedEventArgs e)
+    {
+        SubscribeEvents();
+        var pending = AppState.Current.ClipInput;
+        if (!string.IsNullOrWhiteSpace(pending) &&
+            !string.Equals(_clipIn.Text, pending, StringComparison.OrdinalIgnoreCase) &&
+            File.Exists(pending))
+        {
+            _ = LoadClipInputAsync(pending);
+        }
+    }
+
+    private void OnUnloaded(object sender, RoutedEventArgs e)
+    {
+        if (!_subscribed) return;
+        _subscribed = false;
+        AppState.Current.ClipInputRequested -= OnExternalClipInput;
     }
 
     private void OnExternalClipInput(string path) => DispatcherQueue.TryEnqueue(() => _ = LoadClipInputAsync(path));

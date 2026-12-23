@@ -50,15 +50,33 @@ public sealed class AudioPage : UserControl
     private Button? _encodeBtn;
     private string _statusNote = "";
 
+    private bool _subscribed;
+
     public AudioPage()
     {
         Build();
-        _batch.CollectionChanged += OnBatchCollectionChanged;
+        SubscribeEvents();
+        Loaded += OnLoaded;
         Unloaded += OnUnloaded;
+    }
+
+    private void SubscribeEvents()
+    {
+        if (_subscribed) return;
+        _subscribed = true;
+        _batch.CollectionChanged += OnBatchCollectionChanged;
+    }
+
+    private void OnLoaded(object sender, RoutedEventArgs e)
+    {
+        SubscribeEvents();
+        UpdateBatchUi();
     }
 
     private void OnUnloaded(object sender, RoutedEventArgs e)
     {
+        if (!_subscribed) return;
+        _subscribed = false;
         _batch.CollectionChanged -= OnBatchCollectionChanged;
     }
 

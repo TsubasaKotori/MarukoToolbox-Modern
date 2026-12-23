@@ -377,10 +377,37 @@ internal static class Program
         {
             L.SetLanguage(L.English);
             AssertEq(L.T("任务队列"), "Task queue");
+            AssertEq(L.T("停止任务并退出"), "Cancel tasks & exit");
+            AssertEq(L.T("已复制"), "Copied");
+            AssertEq(L.T("多轨混流"), "Multi-track");
+            AssertEq(L.T("批量换封装"), "Batch remux");
+            AssertEq(L.T("设置已自动保存"), "Settings saved automatically");
+            AssertEq(L.T("输出文件不能与输入文件相同"), "Output path cannot be the same as the input file");
             AssertEq(L.F("音轨 {0}", "Audio {0}", 2), "Audio 2");
             L.SetLanguage(L.Chinese);
             AssertEq(L.T("任务队列"), "任务队列");
             AssertEq(L.F("音轨 {0}", "Audio {0}", 2), "音轨 2");
+        });
+
+        Test("AppSettings & AppState: MuxBatchMode persistence and Rotate state isolation", () =>
+        {
+            var settings = new AppSettings { MuxBatchMode = true, AudioBatchMode = true, VideoBatchMode = false };
+            var json = System.Text.Json.JsonSerializer.Serialize(settings);
+            var restored = System.Text.Json.JsonSerializer.Deserialize<AppSettings>(json)!;
+            Assert(restored.MuxBatchMode, "MuxBatchMode must round-trip through JSON");
+            Assert(restored.AudioBatchMode, "AudioBatchMode must round-trip through JSON");
+            Assert(!restored.VideoBatchMode, "VideoBatchMode must remain false");
+
+            var state = new AppState
+            {
+                ClipInput = "clip.mp4",
+                ClipOutput = "clip_clip.mp4",
+                RotateInput = "rot.mp4",
+                RotateOutput = "rot_rot.mp4",
+            };
+            AssertEq(state.ClipInput, "clip.mp4");
+            AssertEq(state.RotateInput, "rot.mp4");
+            Assert(state.ClipOutput != state.RotateOutput, "Rotate and Clip output paths must stay isolated");
         });
 
         Console.WriteLine($"-------------------------------");

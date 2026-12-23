@@ -154,22 +154,56 @@ public sealed class VideoPage : UserControl
     private string SelectedEncoderLabel => (_encoder.SelectedItem as ComboBoxItem)?.Tag as string ?? Encoders.Catalog[0].Label;
     private string SelectedContainer => (_container.SelectedItem as ComboBoxItem)?.Tag as string ?? "mp4";
 
+    private bool _subscribed;
+
     public VideoPage()
     {
         Build();
+        SubscribeEvents();
+        Loaded += OnLoaded;
+        Unloaded += OnUnloaded;
+    }
+
+    private void SubscribeEvents()
+    {
+        if (_subscribed) return;
+        _subscribed = true;
         Encoders.CapabilitiesUpdated += OnCapabilitiesUpdated;
         AppState.Current.VideoInputRequested += OnExternalVideoInput;
         AppState.Current.VideoFilterRequested += OnExternalVideoFilter;
         _batch.CollectionChanged += OnBatchCollectionChanged;
-        Unloaded += OnUnloaded;
+    }
+
+    private void OnLoaded(object sender, RoutedEventArgs e)
+    {
+        SubscribeEvents();
+        var st = AppState.Current;
+        if (!string.Equals(_extraFilterBox.Text, st.VideoExtraFilter, StringComparison.Ordinal))
+        {
+            _extraFilterBox.Text = st.VideoExtraFilter;
+            if (!string.IsNullOrWhiteSpace(st.VideoExtraFilter)) MarkCustomMode();
+        }
+        if (!string.IsNullOrWhiteSpace(st.VideoInput) &&
+            !string.Equals(_in.Text, st.VideoInput, StringComparison.OrdinalIgnoreCase))
+        {
+            if (_isBatchMode) SetMode(false, save: false);
+            SetInput(st.VideoInput);
+        }
+        RefreshEncoderList(keepCurrent: true);
+        EnsureValidCompatibilityAndRefresh();
+        UpdateBatchUi();
     }
 
     private void OnUnloaded(object sender, RoutedEventArgs e)
     {
-        Encoders.CapabilitiesUpdated -= OnCapabilitiesUpdated;
-        AppState.Current.VideoInputRequested -= OnExternalVideoInput;
-        AppState.Current.VideoFilterRequested -= OnExternalVideoFilter;
-        _batch.CollectionChanged -= OnBatchCollectionChanged;
+        if (_subscribed)
+        {
+            _subscribed = false;
+            Encoders.CapabilitiesUpdated -= OnCapabilitiesUpdated;
+            AppState.Current.VideoInputRequested -= OnExternalVideoInput;
+            AppState.Current.VideoFilterRequested -= OnExternalVideoFilter;
+            _batch.CollectionChanged -= OnBatchCollectionChanged;
+        }
         _probeCts?.Cancel();
         _probeCts?.Dispose();
         _probeCts = null;
@@ -1846,6 +1880,7 @@ public sealed class VideoPage : UserControl
             Ui.ShowError("请先选择视频");
             return;
         }
+        if (!Ui.CheckFfmpegAvailable()) return;
         if (sender is Button b) b.IsEnabled = false;
         try
         {
@@ -2084,11 +2119,7 @@ public sealed class VideoPage : UserControl
         if (_batch.Count == 0) { Ui.ShowError("批量列表是空的：先把视频拖进列表，或点「添加」。"); return; }
 
         bool useHandBrake = _engine.SelectedIndex == 1;
-        if (!useHandBrake && !Tools.HasFfmpeg)
-        {
-            Ui.ShowError(L.T("未找到 ffmpeg，请在设置页一键下载或指定路径。"));
-            return;
-        }
+        if (!useHandBrake && !Ui.CheckFfmpegAvailable()) return;
 
         var files = _batch.Where(File.Exists).ToArray();
         if (files.Length == 0) { Ui.ShowError("列表里的文件都不存在或已被移动。"); return; }

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.UI;
@@ -550,17 +551,31 @@ public static class Ui
         return true;
     }
 
+    private sealed class ButtonFlashState
+    {
+        public string OriginalText = "";
+        public Guid Token;
+    }
+
+    private static readonly ConditionalWeakTable<Button, ButtonFlashState> _flashStates = new();
+
     /// <summary>Briefly flashes feedback text (e.g. "已复制") on a button without losing its original label on rapid clicks.</summary>
     public static async void FlashButtonText(Button btn, string tempText, int durationMs = 1400)
     {
-        var original = btn.Tag is string saved ? saved : (btn.Content as string ?? "");
-        btn.Tag = original;
-        btn.Content = L.T(tempText);
-        var token = Guid.NewGuid();
-        btn.DataContext = token;
-        await Task.Delay(durationMs);
-        if (Equals(btn.DataContext, token))
-            btn.Content = original;
+        try
+        {
+            var state = _flashStates.GetValue(btn, b => new ButtonFlashState { OriginalText = b.Content as string ?? "" });
+            var token = Guid.NewGuid();
+            state.Token = token;
+            btn.Content = L.T(tempText);
+            await Task.Delay(durationMs);
+            if (_flashStates.TryGetValue(btn, out var cur) && cur.Token == token)
+            {
+                _flashStates.Remove(btn);
+                btn.Content = cur.OriginalText;
+            }
+        }
+        catch { }
     }
 
     /// <summary>Accepts files dragged from Explorer onto the given element.</summary>

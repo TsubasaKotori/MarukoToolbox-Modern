@@ -82,8 +82,25 @@ public sealed class HelpPage : UserControl
             Ui.Group("致谢与开源许可", Ui.VStack(8, creditsTb, Ui.HStack(8, homeBtn, openDataBtn))));
 
         RefreshDiagnostics();
+        SubscribeEvents();
+        Loaded += (_, _) => { SubscribeEvents(); RefreshDiagnostics(); };
+        Unloaded += (_, _) => UnsubscribeEvents();
+    }
+
+    private bool _subscribed;
+
+    private void SubscribeEvents()
+    {
+        if (_subscribed) return;
+        _subscribed = true;
         Encoders.CapabilitiesUpdated += OnCapsUpdated;
-        Unloaded += (_, _) => Encoders.CapabilitiesUpdated -= OnCapsUpdated;
+    }
+
+    private void UnsubscribeEvents()
+    {
+        if (!_subscribed) return;
+        _subscribed = false;
+        Encoders.CapabilitiesUpdated -= OnCapsUpdated;
     }
 
     private void OnCapsUpdated(object? sender, EventArgs e) => DispatcherQueue.TryEnqueue(RefreshDiagnostics);

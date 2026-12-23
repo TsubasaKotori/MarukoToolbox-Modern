@@ -84,7 +84,7 @@ public sealed class MediaInfoPage : UserControl
         clearBtn.CornerRadius = new CornerRadius(5);
         clearBtn.Click += (_, _) =>
         {
-            _probeCts?.Cancel();
+            CancelProbe();
             _current = "";
             _plain = "";
             _markdown = "";
@@ -141,7 +141,7 @@ public sealed class MediaInfoPage : UserControl
 
         Content = root;
         Ui.AttachFileDrop(this, files => { if (files.Count > 0) _ = ShowAsync(files[0]); });
-        Unloaded += (_, _) => { _probeCts?.Cancel(); _probeCts?.Dispose(); };
+        Unloaded += (_, _) => CancelProbe();
 
         if (AppState.Current.MediaInfoData is { } cached && File.Exists(cached.Path))
         {
@@ -176,11 +176,21 @@ public sealed class MediaInfoPage : UserControl
         SetButtonsEnabled(false);
     }
 
+    private void CancelProbe()
+    {
+        var cts = _probeCts;
+        _probeCts = null;
+        if (cts != null)
+        {
+            try { cts.Cancel(); } catch { }
+            cts.Dispose();
+        }
+    }
+
     public async Task ShowAsync(string file)
     {
         var ver = Interlocked.Increment(ref _requestVersion);
-        _probeCts?.Cancel();
-        _probeCts?.Dispose();
+        CancelProbe();
         _probeCts = new CancellationTokenSource();
         var ct = _probeCts.Token;
 

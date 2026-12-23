@@ -56,7 +56,7 @@ public sealed class ExtractPage : UserControl
         clearFileBtn.CornerRadius = new CornerRadius(5);
         clearFileBtn.Click += (_, _) =>
         {
-            _probeCts?.Cancel();
+            CancelProbe();
             _fileRow.Text = "";
             AppState.Current.ExtractInput = "";
             AppState.Current.ExtractMediaInfo = null;
@@ -96,25 +96,62 @@ public sealed class ExtractPage : UserControl
             Ui.Group("轨道抽取", Ui.VStack(8, _streamList, toolbar, _info),
                 "自动识别每条轨道的编码与语言并匹配正确扩展名（.aac/.flac/.opus/.ass/.srt/.sup/字体附件），无损直出到源目录。"));
 
-        AppState.Current.ExtractInputRequested += OnExternalInput;
-        Unloaded += (_, _) =>
-        {
-            AppState.Current.ExtractInputRequested -= OnExternalInput;
-            _probeCts?.Cancel();
-            _probeCts?.Dispose();
-        };
+        SubscribeEvents();
+        Loaded += OnLoaded;
+        Unloaded += OnUnloaded;
 
         if (st.ExtractMediaInfo != null) RenderStreams(st.ExtractMediaInfo);
         else if (!string.IsNullOrWhiteSpace(st.ExtractInput) && File.Exists(st.ExtractInput))
             _ = LoadAsync(st.ExtractInput);
     }
 
+    private bool _subscribed;
+
+    private void SubscribeEvents()
+    {
+        if (_subscribed) return;
+        _subscribed = true;
+        AppState.Current.ExtractInputRequested += OnExternalInput;
+    }
+
+    private void OnLoaded(object sender, RoutedEventArgs e)
+    {
+        SubscribeEvents();
+        var pending = AppState.Current.ExtractInput;
+        if (!string.IsNullOrWhiteSpace(pending) &&
+            !string.Equals(_fileRow.Text, pending, StringComparison.OrdinalIgnoreCase) &&
+            File.Exists(pending))
+        {
+            _ = LoadAsync(pending);
+        }
+    }
+
+    private void OnUnloaded(object sender, RoutedEventArgs e)
+    {
+        if (_subscribed)
+        {
+            _subscribed = false;
+            AppState.Current.ExtractInputRequested -= OnExternalInput;
+        }
+        CancelProbe();
+    }
+
+    private void CancelProbe()
+    {
+        var cts = _probeCts;
+        _probeCts = null;
+        if (cts != null)
+        {
+            try { cts.Cancel(); } catch { }
+            cts.Dispose();
+        }
+    }
+
     private void OnExternalInput(string path) => DispatcherQueue.TryEnqueue(() => _ = LoadAsync(path));
 
     private async Task LoadAsync(string path)
     {
-        _probeCts?.Cancel();
-        _probeCts?.Dispose();
+        CancelProbe();
         _probeCts = new CancellationTokenSource();
         var ct = _probeCts.Token;
 
