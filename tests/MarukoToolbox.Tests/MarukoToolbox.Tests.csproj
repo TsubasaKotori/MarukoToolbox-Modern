@@ -17,11 +17,12 @@
     <Compile Include="..\..\Core\Runner.cs" Link="Core\Runner.cs" />
     <Compile Include="..\..\Core\Tools.cs" Link="Core\Tools.cs" />
     <Compile Include="..\..\Core\Encoders.cs" Link="Core\Encoders.cs" />
+    <Compile Include="..\..\Core\HandBrake.cs" Link="Core\HandBrake.cs" />
     <Compile Include="..\..\Core\Ff.cs" Link="Core\Ff.cs" />
     <Compile Include="..\..\Core\Cmd.cs" Link="Core\Cmd.cs" />
     <Compile Include="..\..\Core\FilterBuilder.cs" Link="Core\FilterBuilder.cs" />
     <Compile Include="..\..\Core\Presets.cs" Link="Core\Presets.cs" />
-    <Compile Include="..\..\Core\HandBrake.cs" Link="Core\HandBrake.cs" />
+    <Compile Include="..\..\Core\ToolDownloader.cs" Link="Core\ToolDownloader.cs" />
     <Compile Include="..\..\Core\AppState.cs" Link="Core\AppState.cs" />
   </ItemGroup>
 </Project>

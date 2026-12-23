@@ -21,11 +21,6 @@ publish/
 *.orig
 *.rej
 
-# Local HandBrake CLI distribution: hb.dll and upstream doc/ are intentional
-tools/handbrake/HandBrakeCLI.exe
-tools/handbrake/HandBrakeCLI-*.zip
-tools/handbrake/*.zip
-
 # OS metadata
 .DS_Store
 Thumbs.db

@@ -397,6 +397,80 @@ internal static class Program
             AssertEq(HbCatalog.PreferredContainerFor("VP9"), "mkv");
         });
 
+        Test("AppSettings: component download defaults & HandBrake engine fields round-trip", () =>
+        {
+            var s = new AppSettings();
+            AssertEq(s.VideoEngine, "ffmpeg");
+            AssertEq(s.FfmpegDownloadSource, "gyan");
+            AssertEq(s.FfmpegMirrorUrl, "");
+            AssertEq(s.HbEncoder, "x264 (H.264) 8bit");
+
+            var json = System.Text.Json.JsonSerializer.Serialize(s);
+            var r = System.Text.Json.JsonSerializer.Deserialize<AppSettings>(json)!;
+            AssertEq(r.VideoEngine, "ffmpeg");
+            AssertEq(r.FfmpegDownloadSource, "gyan");
+            AssertEq(r.HbEncoder, "x264 (H.264) 8bit");
+        });
+
+        Test("ToolDownloader: FFmpeg source resolution & official component URLs", () =>
+        {
+            AssertEq(ToolDownloader.ResolveFfmpegUrl(null, null), ToolDownloader.FfmpegEssentialsUrl);
+            AssertEq(ToolDownloader.ResolveFfmpegUrl("gyan", null), ToolDownloader.FfmpegEssentialsUrl);
+            AssertEq(ToolDownloader.ResolveFfmpegUrl("BTBN", null), ToolDownloader.FfmpegBtbNUrl);
+            AssertEq(ToolDownloader.ResolveFfmpegUrl("custom", " https://mirror.example.com/ffmpeg.zip "), "https://mirror.example.com/ffmpeg.zip");
+
+            bool threw = false;
+            try { ToolDownloader.ResolveFfmpegUrl("custom", "ftp://mirror.example.com/ffmpeg.zip"); }
+            catch (InvalidOperationException) { threw = true; }
+            Assert(threw, "Non-http(s) custom mirror URLs must be rejected");
+            threw = false;
+            try { ToolDownloader.ResolveFfmpegUrl("custom", ""); }
+            catch (InvalidOperationException) { threw = true; }
+            Assert(threw, "Empty custom mirror URL must be rejected");
+
+            Assert(ToolDownloader.IsHttpUrl("https://a.example/x.zip"));
+            Assert(!ToolDownloader.IsHttpUrl("file:///C:/x.zip"));
+            Assert(!ToolDownloader.IsHttpUrl(null));
+
+            AssertEq(ToolDownloader.MkvToolNixUrl("104.0"),
+                "https://mkvtoolnix.download/windows/releases/104.0/mkvtoolnix-64-bit-104.0.7z");
+            AssertEq(ToolDownloader.MediaInfoZipUrl("26.12"),
+                "https://mediaarea.net/download/binary/libmediainfo0/26.12/MediaInfo_DLL_26.12_Windows_x64_WithoutInstaller.zip");
+            AssertEq(ToolDownloader.HandBrakeZipUrl("1.12.0"),
+                "https://github.com/HandBrake/HandBrake/releases/download/1.12.0/HandBrakeCLI-1.12.0-win-x86_64.zip");
+            Assert(ToolDownloader.IsPathInside(ToolDownloader.HandBrakeManagedDir,
+                Path.Combine(ToolDownloader.HandBrakeManagedDir, "HandBrakeCLI.exe")),
+                "Downloaded HandBrakeCLI must live inside its managed folder");
+        });
+
+        Test("ToolDownloader: managed folder containment and delete guard", () =>
+        {
+            Assert(ToolDownloader.IsPathInside(@"C:\App\tools\ffmpeg", @"C:\App\tools\ffmpeg\bin\ffmpeg.exe"));
+            Assert(ToolDownloader.IsPathInside(@"C:\App\tools\ffmpeg\", @"c:\app\tools\FFMPEG\bin\ffprobe.exe"));
+            Assert(ToolDownloader.IsPathInside(@"C:\App\tools\ffmpeg", @"C:\App\tools\ffmpeg\..\ffmpeg\bin\ffmpeg.exe"));
+            Assert(!ToolDownloader.IsPathInside(@"C:\App\tools\ffmpeg", @"C:\App\tools\ffmpeg2\bin\ffmpeg.exe"));
+            Assert(!ToolDownloader.IsPathInside(@"C:\App\tools\ffmpeg", @"C:\App\tools\ffmpeg"));
+            Assert(!ToolDownloader.IsPathInside(@"C:\App\tools\ffmpeg", @"C:\App\tools\ffmpeg\..\other\x.exe"));
+            Assert(!ToolDownloader.IsPathInside(@"C:\App\tools\ffmpeg", null));
+            Assert(!ToolDownloader.IsPathInside(@"C:\App\tools\ffmpeg", "   "));
+            Assert(!ToolDownloader.IsPathInside(null, @"C:\App\tools\ffmpeg\ffmpeg.exe"));
+
+            bool threw = false;
+            try { ToolDownloader.DeleteManagedFolder(Path.Combine(Path.GetTempPath(), "maruko-not-managed-" + Guid.NewGuid().ToString("N"))); }
+            catch (InvalidOperationException) { threw = true; }
+            Assert(threw, "DeleteManagedFolder must refuse folders outside the managed tools directory");
+
+            threw = false;
+            try { ToolDownloader.DeleteManagedFolder(Path.GetDirectoryName(ToolDownloader.FfmpegManagedDir)!); }
+            catch (InvalidOperationException) { threw = true; }
+            Assert(threw, "DeleteManagedFolder must refuse the managed root itself");
+
+            threw = false;
+            try { ToolDownloader.DeleteManagedFolder("ffmpeg"); }
+            catch (InvalidOperationException) { threw = true; }
+            Assert(threw, "DeleteManagedFolder must reject relative paths");
+        });
+
         Test("L: Bilingual T() and F() formatting", () =>
         {
             L.SetLanguage(L.English);

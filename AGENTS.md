@@ -7,7 +7,7 @@
 1. [README.md](README.md)：运行、构建、测试、目录结构与已知限制。
 2. [docs/架构与内存规范.md](docs/架构与内存规范.md)：资源分层、进程隔离、UI 线程、懒加载、列表虚拟化与 review checklist。
 3. [docs/架构体检报告.md](docs/架构体检报告.md)：2026-11-18 的历史体检快照，不要当作当前实测结论。
-4. [CREDITS.md](CREDITS.md) 与 [LICENSE](LICENSE)：原版致谢、第三方来源与 GPLv2 义务。
+4. [CREDITS.md](CREDITS.md) 与 [LICENSE](LICENSE)：原版致谢、第三方来源与 GPLv3 义务。
 5. [docs/版本与发布.md](docs/版本与发布.md)：0.x 早期预览的版本规则、pre-release 标记与稳定版条件。
 6. [docs/协作与安全.md](docs/协作与安全.md) 与 [SECURITY.md](SECURITY.md)：分支保护、协作者权限、Actions、漏洞私密报告与凭据处理。
 
@@ -16,16 +16,15 @@
 - 技术基线：x64 WinUI 3 桌面应用，`.NET 10`（`net10.0-windows10.0.19041.0`，最低 10.0.17763.0），Windows App SDK **2.6.5**（self-contained）。UI 采用轻量状态存储（`Core/AppState.cs` + `Core/Mvvm.cs`）配合 C# 视图构建与 `App.xaml` 原生 `ThemeResource` 样式，不依赖重型第三方 UI 框架。
 - 入口与窗口：`App.xaml(.cs)`、`MainWindow.xaml(.cs)`（主窗口与任务栏进度）、`TaskQueueWindow.cs`（按需弹出的独立压制/队列窗口）；页面在 `Pages/`；共享核心在 `Core/`；纯 .NET 单元测试在 `tests/MarukoToolbox.Tests/`。
 - **默认主核心（全 FFmpeg）**：所有页面默认通过独立进程 `ffmpeg` / `ffprobe` 执行（经 `Core/Runner.cs` 与 `Core/Cmd.cs`），支持软件编码（x264 / x265 / SVT-AV1 / VP9）及后台真机探活的硬件编码（NVENC / QSV / AMF），并通过 `-progress pipe:1` 获取精确进度。
-- **可选 HandBrake 引擎**：保留 `HandBrake.Interop/` 与 `tools/handbrake/hb.dll`（1.11.2），**严格懒加载**，仅在用户显式选择 HandBrake 引擎或运行 `--hbtest` / `--selftest` 时按需启用；若存在 `HandBrakeCLI.exe` 优先走进程外 CLI。硬件编码器始终走 FFmpeg 隔离分支。
-- `HandBrake.Interop/` 是随仓库携带的上游 C# interop 源码，`tools/handbrake/hb.dll` 是原样携带的 GPLv2 原生库。**除有明确上游依据的修复外，不要顺手重排、重格式化或大改这个目录**；改动第三方文件时保留原版权/许可证头，并更新致谢或说明。
+- **可选 HandBrakeCLI 引擎**：通过「设置 → 组件中心」按需下载官方 `HandBrakeCLI.exe`，在视频页把「压制引擎」切换为 HandBrake 后以**独立进程**运行（`Core/HbCore.cs` 只生成 CLI 参数）；`--hbtest` / `--selftest` 的 HandBrake 分支仅在检测到 HandBrakeCLI 时执行。仓库与发布包不再包含 `HandBrake.Interop/`、`hb.dll` 或任何 libhb P/Invoke；不要重新引入 HandBrake 进程内依赖或 libhb。硬件编码器始终走 FFmpeg 隔离分支。
+- **组件中心**：`Pages/ComponentsPanel.cs` 直接嵌入 `Pages/SettingsPage.cs` 的「组件中心」分区（左侧导航不再有独立的组件中心页面），承载外部组件的检测状态、路径指定、集成下载与官方下载站 / 镜像链接；未安装组件的主按钮为「下载」，已安装组件切换为「重新安装」。集成下载统一经 `Core/ToolDownloader.cs`（HTTPS 下载到 `AppPaths` 用户数据目录，解压前校验 zip-slip 并离线在后台线程执行）；FFmpeg 可选 gyan.dev、BtbN 或用户自定义镜像地址，MKVToolNix、MediaInfo 与 HandBrakeCLI 从官方发布地址下载。集成下载安装的组件在「⋯」菜单提供「删除」（确认后经 `ToolDownloader.DeleteManagedFolder` 删除 `AppPaths.ManagedToolsDir` 内的组件目录、清理对应设置并刷新状态），「清除自定义路径」仅对用户手动指定的路径显示；替换或删除 MediaInfo.dll 前先 `MediaInfoNative.Unload()`。组件二进制只在运行时下载，不进入仓库或发布包。
 
 ## 架构红线
 
-### 进程隔离与可选 libhb
+### 进程隔离
 
-- ffmpeg、ffprobe、mkvmerge、HandBrakeCLI、外部播放器必须通过 `Core/Runner.cs` 独立进程运行，使用 `ArgumentList` 传参并分离 stdout/stderr，禁止把 ffmpeg 改为进程内调用。
-- 不要在 `Core/HbCore.cs` 之外新增对 libhb 的直接 P/Invoke；**禁止**在启动路径预加载 `hb.dll`。所有 libhb 调用必须走 `HbCore.Gate` 串行化，取消调用 `hb.StopEncode()`，释放前保留约 400ms 收尾等待。
-- **硬件编码器不要走 libhb。** 任何 NVENC / QSV / AMF 编码都必须经 FFmpeg 独立进程执行。
+- ffmpeg、ffprobe、mkvmerge、mkvextract、HandBrakeCLI、外部播放器必须通过 `Core/Runner.cs` 独立进程运行，使用 `ArgumentList` 传参并分离 stdout/stderr，禁止把 ffmpeg 改为进程内调用。MediaInfo.dll 仅可按需动态加载，不得阻塞启动路径。
+- **任何 NVENC / QSV / AMF 编码都必须经 FFmpeg 独立进程执行**；不要引入 libhb / HandBrake 进程内编码或其他进程内编码库。
 - 不要删除 `--jobtest`、`--jobfail`、`--hbtest`、`--enc`、`--selftest` 等诊断入口；它们用于自动化验证管线。
 
 ### UI 线程、状态与生命周期
@@ -45,7 +44,7 @@
 - 构建与单元测试命令见 [README.md](README.md)。纯核心改动必须补充 `tests/MarukoToolbox.Tests` 单元测试并确保通过。
 - 修改工作流时保持最小权限：默认 `GITHUB_TOKEN` 只读，checkout 不保留凭据，Action 使用完整 commit SHA，不改回浮动标签。
 - `MarukoToolbox.csproj` 与 `Directory.Build.targets` 当前绑定了 **Windows SDK BuildTools 10.0.28000.2957** 的 `makepri.exe` 路径；升级时两处同步修改。`scripts/trim-publish.ps1` 的目标目录安全校验不可削弱。
-- `hb.dll` 来源于 HandBrake 上游，不要移到 Git LFS 或删除；`tools/handbrake/HandBrakeCLI.exe` 及临时包已加入 `.gitignore`，不要追踪。
+- 不要再提交 `hb.dll`、`HandBrakeCLI.exe` 或 `HandBrake.Interop/`（HandBrakeCLI 仅由组件中心在运行时下载）；第三方组件二进制（FFmpeg / MKVToolNix / MediaInfo / HandBrakeCLI / 播放器）不随仓库或发布包分发，下载缓存和临时包不进入版本库。
 - 不提交 `bin/`、`obj/`、`dist/`、`publish/`、`.dotnet/`、`.nuget-packages/`、`.vs/`、`*.log`、`*.user` 或任何私人路径/测试媒体。
 - 除非使用者明确要求，不要自行 `git commit`、`git push`、创建/修改远程仓库或添加协作者。
 

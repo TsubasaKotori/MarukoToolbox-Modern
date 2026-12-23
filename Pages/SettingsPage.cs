@@ -1,6 +1,5 @@
 using System;
 using System.IO;
-using System.Threading;
 using MarukoToolbox.Core;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
@@ -10,29 +9,14 @@ namespace MarukoToolbox.Pages;
 /// <summary>
 /// Modern Windows 11 SettingsCard-style Settings page.
 /// Every single control is genuinely wired (zero placeholder/dead switches).
-/// Includes Component Center with one-click FFmpeg download & live hardware re-scan.
+/// The 组件中心 section embeds the compact ComponentsPanel directly (status badges, paths, downloads).
 /// </summary>
 public sealed class SettingsPage : UserControl
 {
+    private readonly ComponentsPanel _components = new();
     private readonly ComboBox _lang = Ui.Combo(L.Chinese, L.English);
     private readonly ComboBox _theme = Ui.Combo("跟随系统", "浅色", "深色");
 
-    private readonly PathRow _ffmpeg = new("...");
-    private readonly PathRow _ffprobe = new("...");
-    private readonly PathRow _player = new("...");
-    private readonly PathRow _mkvmerge = new("...");
-    private readonly PathRow _hbCli = new("...");
-    private readonly PathRow _mediaInfo = new("...");
-    private readonly Button _ffmpegOpenBtn = Ui.IconBtn("\uE8B7", "打开所在目录", 32, 13);
-    private readonly Button _ffprobeOpenBtn = Ui.IconBtn("\uE8B7", "打开所在目录", 32, 13);
-    private readonly Button _playerOpenBtn = Ui.IconBtn("\uE8B7", "打开所在目录", 32, 13);
-    private readonly Button _mkvmergeOpenBtn = Ui.IconBtn("\uE8B7", "打开所在目录", 32, 13);
-    private readonly Button _hbCliOpenBtn = Ui.IconBtn("\uE8B7", "打开所在目录", 32, 13);
-    private readonly Button _mediaInfoOpenBtn = Ui.IconBtn("\uE8B7", "打开所在目录", 32, 13);
-    private readonly TextBlock _ffmpegStatus = Ui.Hint("");
-    private readonly ProgressBar _dlBar = new() { Minimum = 0, Maximum = 1, Height = 5, Visibility = Visibility.Collapsed };
-
-    private readonly ComboBox _engine = Ui.Combo("FFmpeg（默认）", "HandBrake（可选）");
     private readonly ComboBox _hwdec = Ui.Combo("auto", "none", "d3d11va", "cuda", "qsv");
     private readonly NumBox _concurrent = Ui.Num(1, 1, 4, 1, 80);
     private readonly ComboBox _priority = Ui.Combo("低", "普通", "较高");
@@ -44,17 +28,12 @@ public sealed class SettingsPage : UserControl
     private readonly ToggleSwitch _cleanupTemp = new() { OnContent = "", OffContent = "", MinWidth = 0, IsOn = true };
     private readonly TextBlock _info = Ui.Hint("");
 
-    private bool _downloading;
-    private CancellationTokenSource? _dlCts;
     private bool _suppressAutoSave;
 
     public SettingsPage()
     {
-        var s = App.Settings;
-
         _lang.Width = 148;
         _theme.Width = 148;
-        _engine.Width = 220;
         _hwdec.Width = 136;
         _priority.Width = 136;
         _postAction.Width = 220;
@@ -82,15 +61,7 @@ public sealed class SettingsPage : UserControl
             _info.Text = L.F("外观已切换：{0}", "Theme: {0}", L.T(picked));
         };
 
-        _ffmpeg.Button.Click += async (_, _) => { var p = await Pick.FileAsync(new[] { ".exe" }); if (p != null) { _ffmpeg.Text = p; Save(refreshTools: true); } };
-        _ffprobe.Button.Click += async (_, _) => { var p = await Pick.FileAsync(new[] { ".exe" }); if (p != null) { _ffprobe.Text = p; Save(refreshTools: true); } };
-        _player.Button.Click += async (_, _) => { var p = await Pick.FileAsync(new[] { ".exe" }); if (p != null) { _player.Text = p; Save(refreshTools: true); } };
-        _mkvmerge.Button.Click += async (_, _) => { var p = await Pick.FileAsync(new[] { ".exe" }); if (p != null) { _mkvmerge.Text = p; Save(refreshTools: true); } };
-        _hbCli.Button.Click += async (_, _) => { var p = await Pick.FileAsync(new[] { ".exe" }); if (p != null) { _hbCli.Text = p; Save(refreshTools: true); } };
-        _mediaInfo.Button.Click += async (_, _) => { var p = await Pick.FileAsync(new[] { ".dll" }); if (p != null) { _mediaInfo.Text = p; Save(refreshTools: true); } };
-
         // Immediate auto-save on every preference control so toggling a switch or dropdown takes effect right away
-        _engine.SelectionChanged += (_, _) => AutoSave();
         _hwdec.SelectionChanged += (_, _) => AutoSave();
         _priority.SelectionChanged += (_, _) => AutoSave();
         _postAction.SelectionChanged += (_, _) => AutoSave();
@@ -103,47 +74,6 @@ public sealed class SettingsPage : UserControl
             if (!string.Equals(_customArgs.Text.Trim(), App.Settings.CustomFfmpegArgs, StringComparison.Ordinal))
                 AutoSave();
         };
-        foreach (var pr in new[] { _ffmpeg, _ffprobe, _player, _mkvmerge, _hbCli, _mediaInfo })
-        {
-            pr.Box.LostFocus += (_, _) =>
-            {
-                if (ToolPathsChanged()) AutoSave(refreshTools: true);
-            };
-            Ui.AttachPathRowFileDrop(pr, files =>
-            {
-                if (files.Count > 0) { pr.Text = files[0]; Save(refreshTools: true); }
-            }, "拖放程序文件");
-        }
-
-        _ffmpegOpenBtn.Click += (_, _) => RevealTool(Tools.Ffmpeg);
-        _ffprobeOpenBtn.Click += (_, _) => RevealTool(Tools.Ffprobe);
-        _playerOpenBtn.Click += (_, _) => RevealTool(Tools.Player);
-        _mkvmergeOpenBtn.Click += (_, _) => RevealTool(Tools.MkvMerge);
-        _hbCliOpenBtn.Click += (_, _) => RevealTool(Tools.HandBrakeCli);
-        _mediaInfoOpenBtn.Click += (_, _) => RevealTool(Tools.MediaInfoDll);
-
-        var dlBtn = Tools.HasFfmpeg ? Ui.Btn("下载 FFmpeg", 128) : Ui.AccentBtn("下载 FFmpeg", 128);
-        dlBtn.Click += async (_, _) => await ToggleDownloadFfmpegAsync(dlBtn);
-
-        var rescanBtn = Ui.Btn("重新检测硬件", 116);
-        rescanBtn.Click += async (_, _) =>
-        {
-            rescanBtn.IsEnabled = false;
-            ShowComponentStatus(L.T("正在后台探测硬件编码器…"));
-            try
-            {
-                await Encoders.ScanAsync(force: true);
-                var summary = Encoders.HardwareSummary();
-                _info.Text = summary;
-                ShowComponentStatus(summary);
-            }
-            catch (Exception ex)
-            {
-                _info.Text = L.T("失败") + ": " + ex.Message;
-                RefreshComponentStatus();
-            }
-            finally { rescanBtn.IsEnabled = true; }
-        };
 
         var saveBtn = Ui.AccentBtn("保存设置", 104);
         saveBtn.Click += (_, _) => Save();
@@ -154,6 +84,7 @@ public sealed class SettingsPage : UserControl
             App.ResetSettings();
             App.Settings.Save();
             Tools.Refresh(App.Settings);
+            _components.ReloadFromSettings();
             LoadFromSettings();
             App.Window?.ApplyTheme();
             App.Window?.RefreshFfmpegBanner();
@@ -192,24 +123,15 @@ public sealed class SettingsPage : UserControl
             Ui.SettingsCard("\uE775", "界面语言", "切换后立即生效", _lang),
             Ui.SettingsCard("\uE790", "外观", "浅色、深色或跟随系统", _theme));
 
-        // ---- Section 2: Component Center ----
-        _ffmpegStatus.VerticalAlignment = VerticalAlignment.Center;
-        _ffmpegStatus.TextTrimming = TextTrimming.CharacterEllipsis;
-        var compPanel = Ui.VStack(8,
-            Ui.Row(8, (Ui.Auto(), dlBtn), (Ui.Auto(), rescanBtn), (Ui.Star(), _ffmpegStatus)),
-            _dlBar,
-            CompRow("ffmpeg.exe", _ffmpeg, _ffmpegOpenBtn),
-            CompRow("ffprobe.exe", _ffprobe, _ffprobeOpenBtn),
-            CompRow("预览播放器", _player, _playerOpenBtn),
-            CompRow("mkvmerge (可选)", _mkvmerge, _mkvmergeOpenBtn),
-            CompRow("HandBrakeCLI (可选)", _hbCli, _hbCliOpenBtn),
-            CompRow("MediaInfo.dll (可选)", _mediaInfo, _mediaInfoOpenBtn));
+        // ---- Section 2: Components (compact list embedded directly, no separate page) ----
+        var componentsSection = Ui.VStack(6,
+            Ui.SectionTitle("组件中心", "按需下载并保存到应用数据目录；每行的「⋯」菜单可指定本地文件、删除已下载组件或前往官方下载站。"),
+            _components);
 
         // ---- Section 3: Engine & Performance (flat SettingsCards) ----
         _customArgs.Width = 240;
         var perfSection = Ui.VStack(6,
             Ui.SectionTitle("引擎与性能"),
-            Ui.SettingsCard("\uE950", "默认视频引擎", "默认使用 FFmpeg 独立进程；HandBrake 按需加载", _engine),
             Ui.SettingsCard("\uE7F4", "硬件解码", "配合硬件编码使用的解码后端", _hwdec),
             Ui.SettingsCard("\uE9D9", "任务并发数", "同时运行的 FFmpeg 任务数（1–4）", _concurrent),
             Ui.SettingsCard("\uEC4A", "进程优先级", "控制编码进程的系统调度优先级", _priority),
@@ -231,13 +153,10 @@ public sealed class SettingsPage : UserControl
 
         Content = Ui.Page(
             appearanceSection,
-            Ui.Group("组件中心", compPanel, "留空路径则自动从工具目录与 PATH 探测；缺少 FFmpeg 可自动下载官方版本。"),
+            componentsSection,
             perfSection,
             queueSection,
             Ui.VStack(6, footerRow, _info));
-
-        RefreshComponentStatus();
-        Loaded += (_, _) => RefreshComponentStatus();
     }
 
     private void LoadFromSettings()
@@ -249,14 +168,6 @@ public sealed class SettingsPage : UserControl
             _lang.SelectedItem = s.Language == L.English ? L.English : L.Chinese;
             _theme.SelectedItem = _theme.Items.Contains(s.Theme) ? s.Theme : "跟随系统";
 
-            _ffmpeg.Text = s.FfmpegPath ?? "";
-            _ffprobe.Text = s.FfprobePath ?? "";
-            _player.Text = s.PlayerPath ?? "";
-            _mkvmerge.Text = s.MkvMergePath ?? "";
-            _hbCli.Text = s.HandBrakePath ?? "";
-            _mediaInfo.Text = s.MediaInfoPath ?? "";
-
-            _engine.SelectedIndex = s.VideoEngine == "handbrake" ? 1 : 0;
             var hwIdx = Array.IndexOf(new[] { "auto", "none", "d3d11va", "cuda", "qsv" }, s.HardwareDecode);
             _hwdec.SelectedIndex = hwIdx >= 0 ? hwIdx : 0;
             _concurrent.Value = s.MaxConcurrentJobs;
@@ -274,168 +185,33 @@ public sealed class SettingsPage : UserControl
             };
             _retry.Value = s.BatchRetryCount;
             _cleanupTemp.IsOn = s.CleanupTempOnExit;
-            RefreshComponentStatus();
         }
         finally { _suppressAutoSave = false; }
     }
 
-    private static Grid CompRow(string label, PathRow row, Button openBtn) =>
-        Ui.Row(6, (Ui.Px(132), Ui.Label(label)), (Ui.Star(), row), (Ui.Auto(), openBtn));
-
-    private static void RevealTool(string path)
+    /// <summary>Scrolls the settings page to the embedded components section (used by the missing-FFmpeg banner).</summary>
+    public void ScrollToComponents()
     {
-        if (!string.IsNullOrEmpty(path) && File.Exists(path))
-            Runner.RevealInExplorer(path);
-    }
-
-    private void ShowComponentStatus(string text)
-    {
-        _ffmpegStatus.Text = text;
-        _ffmpegStatus.Visibility = string.IsNullOrWhiteSpace(text) ? Visibility.Collapsed : Visibility.Visible;
-    }
-
-    private void RefreshComponentStatus()
-    {
-        var s = App.Settings;
-        ApplyComponentRow(_ffmpeg, _ffmpegOpenBtn, s.FfmpegPath, Tools.Ffmpeg);
-        ApplyComponentRow(_ffprobe, _ffprobeOpenBtn, s.FfprobePath, Tools.Ffprobe);
-        ApplyComponentRow(_player, _playerOpenBtn, s.PlayerPath, Tools.Player);
-        ApplyComponentRow(_mkvmerge, _mkvmergeOpenBtn, s.MkvMergePath, Tools.MkvMerge);
-        ApplyComponentRow(_hbCli, _hbCliOpenBtn, s.HandBrakePath, Tools.HandBrakeCli);
-        ApplyComponentRow(_mediaInfo, _mediaInfoOpenBtn, s.MediaInfoPath, Tools.MediaInfoDll);
-
-        // Keep top bar uncluttered when FFmpeg is ready; only show guidance if FFmpeg is missing or an action is running.
-        if (!_downloading)
-        {
-            ShowComponentStatus(Tools.HasFfmpeg
-                ? ""
-                : L.T("未找到 ffmpeg，请在设置页一键下载或指定路径。"));
-        }
-    }
-
-    private static void ApplyComponentRow(PathRow row, Button openBtn, string? configuredPath, string resolvedPath)
-    {
-        bool hasResolved = !string.IsNullOrEmpty(resolvedPath) && File.Exists(resolvedPath);
-        bool hasManual = !string.IsNullOrWhiteSpace(configuredPath);
-        bool manualInvalid = hasManual && !File.Exists(configuredPath!);
-
-        row.Box.PlaceholderText = hasResolved
-            ? L.F("自动探测：{0}", "Auto-detected: {0}", resolvedPath)
-            : L.T("未检测到（留空自动探测）");
-
-        string tip;
-        if (manualInvalid)
-        {
-            tip = hasResolved
-                ? L.F("指定路径不存在，已回退自动探测：{0}", "Configured path not found; using auto-detected: {0}", resolvedPath)
-                : L.T("指定路径不存在");
-        }
-        else if (hasResolved)
-        {
-            tip = resolvedPath;
-        }
-        else
-        {
-            tip = L.T("未检测到（留空自动探测）");
-        }
-        ToolTipService.SetToolTip(row.Box, tip);
-
-        openBtn.IsEnabled = hasResolved;
-        openBtn.Opacity = hasResolved ? 1.0 : 0.4;
-        var openTip = hasResolved
-            ? L.F("打开所在目录：{0}", "Open folder: {0}", Path.GetDirectoryName(resolvedPath) ?? resolvedPath)
-            : L.T("未检测到组件");
-        ToolTipService.SetToolTip(openBtn, openTip);
-        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(openBtn, openTip);
-    }
-
-    private async System.Threading.Tasks.Task ToggleDownloadFfmpegAsync(Button btn)
-    {
-        if (_downloading)
-        {
-            try { _dlCts?.Cancel(); } catch { }
-            return;
-        }
-        _downloading = true;
-        _dlCts?.Dispose();
-        _dlCts = new CancellationTokenSource();
-        var ct = _dlCts.Token;
-
-        btn.Content = L.T("取消下载");
-        _dlBar.Visibility = Visibility.Visible;
-        _dlBar.IsIndeterminate = true;
-        ShowComponentStatus(L.T("正在连接官方 FFmpeg 发布源…"));
         try
         {
-            var exe = await ToolDownloader.DownloadFfmpegAsync(p =>
-            {
-                DispatcherQueue.TryEnqueue(() =>
-                {
-                    _dlBar.IsIndeterminate = p.Fraction <= 0;
-                    _dlBar.Value = p.Fraction;
-                    var mb = p.TotalBytes is > 0
-                        ? $" ({p.BytesReceived / 1024.0 / 1024.0:0.0} / {p.TotalBytes.Value / 1024.0 / 1024.0:0.0} MB)"
-                        : "";
-                    ShowComponentStatus(p.Stage + mb);
-                });
-            }, ct);
-
-            _ffmpeg.Text = exe;
-            App.Settings.FfmpegPath = exe;
-            App.Settings.FfprobePath = null;
-            App.Settings.Save();
-            Tools.Refresh(App.Settings);
-            _ = Encoders.ScanAsync(force: true);
-            App.Window?.RefreshFfmpegBanner();
-            _info.Text = L.T("FFmpeg 安装完成");
+            _components.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = true, VerticalAlignmentRatio = 0.0 });
         }
-        catch (OperationCanceledException)
-        {
-            _info.Text = L.T("已取消下载");
-        }
-        catch (Exception ex)
-        {
-            _info.Text = L.T("失败") + ": " + ex.Message;
-        }
-        finally
-        {
-            _downloading = false;
-            _dlCts?.Dispose();
-            _dlCts = null;
-            btn.Content = L.T("下载 FFmpeg");
-            _dlBar.Visibility = Visibility.Collapsed;
-            RefreshComponentStatus();
-        }
+        catch { }
     }
 
-    private bool ToolPathsChanged()
-    {
-        var s = App.Settings;
-        return !string.Equals(NullIfBlank(_ffmpeg.Text), s.FfmpegPath, StringComparison.Ordinal)
-            || !string.Equals(NullIfBlank(_ffprobe.Text), s.FfprobePath, StringComparison.Ordinal)
-            || !string.Equals(NullIfBlank(_player.Text), s.PlayerPath, StringComparison.Ordinal)
-            || !string.Equals(NullIfBlank(_mkvmerge.Text), s.MkvMergePath, StringComparison.Ordinal)
-            || !string.Equals(NullIfBlank(_hbCli.Text), s.HandBrakePath, StringComparison.Ordinal)
-            || !string.Equals(NullIfBlank(_mediaInfo.Text), s.MediaInfoPath, StringComparison.Ordinal);
-    }
+    /// <summary>Re-reads tool paths and refreshes the embedded components list (e.g. after the banner download finished).</summary>
+    public void ReloadComponents() => _components.ReloadFromSettings();
 
-    private void AutoSave(bool refreshTools = false)
+    private void AutoSave()
     {
         if (_suppressAutoSave) return;
-        Save(refreshTools, quiet: true);
+        Save(quiet: true);
     }
 
-    private void Save(bool refreshTools = true, bool quiet = false)
+    private void Save(bool quiet = false)
     {
         var s = App.Settings;
-        s.FfmpegPath = NullIfBlank(_ffmpeg.Text);
-        s.FfprobePath = NullIfBlank(_ffprobe.Text);
-        s.PlayerPath = NullIfBlank(_player.Text);
-        s.MkvMergePath = NullIfBlank(_mkvmerge.Text);
-        s.HandBrakePath = NullIfBlank(_hbCli.Text);
-        s.MediaInfoPath = NullIfBlank(_mediaInfo.Text);
 
-        s.VideoEngine = _engine.SelectedIndex == 1 ? "handbrake" : "ffmpeg";
         s.HardwareDecode = _hwdec.SelectedItem as string ?? "auto";
         s.MaxConcurrentJobs = Math.Clamp(Ui.IVal(_concurrent), 1, 4);
         s.ProcessPriority = _priority.SelectedIndex switch { 0 => "low", 2 => "above_normal", _ => "normal" };
@@ -455,17 +231,8 @@ public sealed class SettingsPage : UserControl
         s.Save();
         TaskQueue.Current.Pump();
 
-        if (refreshTools)
-        {
-            Tools.Refresh(s);
-            _ = Encoders.ScanAsync(force: true);
-            App.Window?.RefreshFfmpegBanner();
-            RefreshComponentStatus();
-        }
         _info.Text = quiet
             ? L.T("设置已自动保存")
             : L.T("保存设置") + " · " + (Tools.HasFfmpeg ? Tools.Ffmpeg : L.T("未找到"));
     }
-
-    private static string? NullIfBlank(string? v) => string.IsNullOrWhiteSpace(v) ? null : v.Trim();
 }

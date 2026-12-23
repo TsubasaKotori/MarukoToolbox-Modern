@@ -18,7 +18,7 @@ namespace MarukoToolbox.Pages;
 
 /// <summary>
 /// Video transcoding page: FFmpeg primary engine (with real HW detection for NVENC/QSV/AMF)
-/// + optional HandBrake engine (HandBrakeCLI or lazy libhb), categorized presets with auto-custom tracking,
+/// + optional out-of-process HandBrakeCLI engine (downloaded on demand from the component center), categorized presets with auto-custom tracking,
 /// multi-track selection, target-size rate control, HDR->SDR, cropdetect, command preview, and batching.
 /// </summary>
 public sealed class VideoPage : UserControl
@@ -793,7 +793,7 @@ public sealed class VideoPage : UserControl
             presetCard,
             fileGroup,
             Ui.Group("视频编码", videoRows,
-                "FFmpeg 默认提供全平台硬件编码（NVENC/QSV/AMF）与完整滤镜能力；也可切换可选 HandBrake 引擎。\n" +
+                "FFmpeg 默认提供全平台硬件编码（NVENC/QSV/AMF）与完整滤镜能力；HandBrake 为可选引擎，需先在设置 → 组件中心下载 HandBrakeCLI（或手动指定路径）后切换使用。\n" +
                 "不兼容的编码器与容器会自动变灰并阻止误选，悬停可查看兼容提示；目标体积模式会自动根据片长反推精确视频码率。"),
             Ui.Group("音频处理", audioRows),
             Ui.Group("范围与字幕", rangeRows));
@@ -2080,6 +2080,11 @@ public sealed class VideoPage : UserControl
         if (!Ui.ValidateIoPaths(_in.Text, _out.Text, "视频", "输出")) return;
 
         bool useHandBrake = _engine.SelectedIndex == 1;
+        if (useHandBrake && !Tools.HasHandBrakeCli)
+        {
+            Ui.ShowError(L.T("未找到 HandBrakeCLI，请在设置 → 组件中心下载或指定路径。"));
+            return;
+        }
         if (!useHandBrake && !Ui.CheckFfmpegAvailable()) return;
 
         var job = BuildVideoJob(_in.Text, _out.Text, _sub.Text, _mediaInfo);
@@ -2131,16 +2136,6 @@ public sealed class VideoPage : UserControl
                     }
                     ctx.ExpectedSeconds = expectedSec;
                     ctx.ExpectedFrames = expectedFrames;
-                    if (!Tools.HasHandBrakeCli && HbCore.Available)
-                    {
-                        var titles = await HbCore.ScanAsync(hbSpec.Input, null, ctx.Token).ConfigureAwait(false);
-                        var t = titles.OrderByDescending(x => x.Seconds).FirstOrDefault();
-                        if (t != null)
-                        {
-                            hbSpec.TitleIndex = t.Index;
-                            hbSpec.SourceSubs.AddRange(t.Subs);
-                        }
-                    }
                     await ctx.RunHandBrakeAsync(hbSpec).ConfigureAwait(false);
                 },
                 fileName: Path.GetFileName(job.Input),
@@ -2172,6 +2167,11 @@ public sealed class VideoPage : UserControl
         if (_batch.Count == 0) { Ui.ShowError("批量列表是空的：先把视频拖进列表，或点「添加」。"); return; }
 
         bool useHandBrake = _engine.SelectedIndex == 1;
+        if (useHandBrake && !Tools.HasHandBrakeCli)
+        {
+            Ui.ShowError(L.T("未找到 HandBrakeCLI，请在设置 → 组件中心下载或指定路径。"));
+            return;
+        }
         if (!useHandBrake && !Ui.CheckFfmpegAvailable()) return;
 
         var files = _batch.Where(File.Exists).ToArray();
@@ -2231,16 +2231,6 @@ public sealed class VideoPage : UserControl
                         }
                         ctx.ExpectedSeconds = job.SourceDuration;
                         ctx.ExpectedFrames = mi?.Video is { Fps: > 0 } v ? mi.Duration * v.Fps : 0;
-                        if (!Tools.HasHandBrakeCli && HbCore.Available)
-                        {
-                            var titles = await HbCore.ScanAsync(file, null, ctx.Token).ConfigureAwait(false);
-                            var t = titles.OrderByDescending(x => x.Seconds).FirstOrDefault();
-                            if (t != null)
-                            {
-                                hbSpec.TitleIndex = t.Index;
-                                if (embedSub) hbSpec.SourceSubs.AddRange(t.Subs);
-                            }
-                        }
                         await ctx.RunHandBrakeAsync(hbSpec).ConfigureAwait(false);
                     },
                     fileName: Path.GetFileName(file),

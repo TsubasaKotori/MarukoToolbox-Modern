@@ -42,16 +42,20 @@ jobs:
         run: |
           $required = @(
             'dist\MarukoToolbox.exe',
-            'dist\hb.dll',
-            'dist\HandBrake.Interop.dll',
             'dist\resources.pri',
             'dist\LICENSE',
-            'dist\CREDITS.md',
-            'dist\licenses\HandBrake\COPYING'
+            'dist\CREDITS.md'
           )
           foreach ($file in $required) {
             if (-not (Test-Path -LiteralPath $file -PathType Leaf)) {
               throw "Publish output is missing: $file"
+            }
+          }
+          # HandBrake is an optional runtime-downloaded CLI; make sure no bundled libhb artifacts slip into the release.
+          $forbidden = @('dist\hb.dll', 'dist\HandBrake.Interop.dll', 'dist\licenses\HandBrake')
+          foreach ($path in $forbidden) {
+            if (Test-Path -LiteralPath $path) {
+              throw "HandBrake artifacts must not be published: $path"
             }
           }
           Get-ChildItem -Path dist -Recurse -File |

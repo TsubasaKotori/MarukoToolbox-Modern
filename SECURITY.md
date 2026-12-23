@@ -25,9 +25,10 @@ https://github.com/TsubasaKotori/MarukoToolbox-Modern/security/advisories/new
 
 - 本仓库的应用代码、构建脚本、工作流、依赖更新配置或发布产物；
 - 命令参数、路径处理、设置读写、文件输出或外部进程调用中的安全问题；
+- 组件中心的集成下载、镜像地址校验、压缩包解压路径处理或组件路径探测中的安全问题；
 - GitHub Actions、发布标签或仓库配置被意外弱化的风险。
 
-上游 [HandBrake](https://github.com/HandBrake/HandBrake)、[FFmpeg](https://ffmpeg.org/) 或 Windows App SDK 本身的漏洞，请同时或优先报告给对应上游；如果本项目的集成方式使问题影响被放大，也欢迎告诉我们。
+上游 [FFmpeg](https://ffmpeg.org/)、[MKVToolNix](https://mkvtoolnix.download/)、[MediaInfo](https://mediaarea.net/en/MediaInfo)、[HandBrake](https://handbrake.fr/) 或 Windows App SDK 本身的漏洞，请同时或优先报告给对应上游；如果本项目的集成方式（例如组件中心下载与解压）使问题影响被放大，也欢迎告诉我们。本项目不再包含或链接 HandBrake 的 `libhb`；可选 HandBrakeCLI 由组件中心从官方 GitHub Releases 按需下载并以独立进程运行。
 
 ## 不公开的内容
 

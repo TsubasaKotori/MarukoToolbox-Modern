@@ -533,7 +533,7 @@ public static class Ui
     public static bool CheckFfmpegAvailable()
     {
         if (Tools.HasFfmpeg) return true;
-        ShowError(L.T("未找到 ffmpeg，请在设置页一键下载或指定路径。"));
+        ShowError(L.T("未找到 ffmpeg，请在设置 → 组件中心下载或指定路径。"));
         return false;
     }
 

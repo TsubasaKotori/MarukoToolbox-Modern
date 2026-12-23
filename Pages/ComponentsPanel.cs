@@ -1,0 +1,667 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Threading;
+using System.Threading.Tasks;
+using MarukoToolbox.Core;
+using Microsoft.UI.Text;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+
+namespace MarukoToolbox.Pages;
+
+/// <summary>
+/// 组件中心（嵌入设置页）：用一张紧凑列表管理外部组件——状态徽章、路径与集成下载。
+/// 已安装的组件把主按钮切换为「重新安装」；未安装时显示「下载」。
+/// 低频操作（选择文件、删除已下载组件、打开目录、官方下载站 / 镜像链接）收进每行的「⋯」菜单；
+/// 「清除自定义路径」只对用户自己指定的路径显示，集成下载安装的组件改用「删除」真正移除文件。
+/// FFmpeg 的下载源（gyan.dev / BtbN / 自定义镜像）收进「下载 / 重新安装」按钮的下拉菜单，避免整页铺满表单。
+/// </summary>
+public sealed class ComponentsPanel : UserControl
+{
+    private enum Part { Ffmpeg, MkvToolNix, MediaInfo, HandBrake, Player }
+
+    private sealed class ComponentRow
+    {
+        public Part Kind;
+        public string Ext = ".exe";
+        public string Description = "";
+        public Grid Element = null!;
+        public TextBlock Subtitle = null!;
+        public Border BadgeHost = null!;
+        public TextBlock BadgeText = null!;
+        public Button? Download;
+        public Button More = null!;
+        public MenuFlyout Menu = null!;
+        public MenuFlyoutItem OpenFolder = null!;
+        public MenuFlyoutItem ClearPath = null!;
+        public MenuFlyoutItem Delete = null!;
+        public ProgressBar Progress = null!;
+    }
+
+    private readonly ComponentRow _ffmpeg;
+    private readonly ComponentRow _mkv;
+    private readonly ComponentRow _mediaInfo;
+    private readonly ComponentRow _handBrake;
+    private readonly ComponentRow _player;
+    private readonly ComponentRow[] _allRows;
+
+    private readonly MenuFlyout _ffmpegSourceMenu;
+    private readonly TextBlock _info = Ui.Hint("");
+
+    private bool _downloading;
+    private CancellationTokenSource? _dlCts;
+    private ComponentRow? _activeRow;
+
+    public ComponentsPanel()
+    {
+        _ffmpeg = CreateRow(Part.Ffmpeg, "\uE714", L.T("FFmpeg 套件"),
+            L.T("视频、音频、封装、滤镜等全部核心功能的执行引擎；集成包提供 ffmpeg.exe / ffprobe.exe / ffplay.exe。"),
+            ".exe", Ui.AccentBtn("下载", 88));
+        _mkv = CreateRow(Part.MkvToolNix, "\uE7B8", L.T("MKVToolNix"),
+            L.T("封装 / 抽取页的可选加速后端；集成包提供 mkvmerge.exe / mkvextract.exe 等工具。"),
+            ".exe", Ui.Btn("下载", 88));
+        _mediaInfo = CreateRow(Part.MediaInfo, "\uE946", L.T("MediaInfo"),
+            L.T("MediaInfo 页读取详细参数的本地库（MediaInfo.dll）；未安装时该页回退到 ffprobe。"),
+            ".dll", Ui.Btn("下载", 88));
+        _handBrake = CreateRow(Part.HandBrake, "\uE786", L.T("HandBrakeCLI（可选）"),
+            L.T("可选的 HandBrake 压制引擎（独立进程 HandBrakeCLI.exe）；下载后在视频页把「压制引擎」切换为 HandBrake 即可使用，不随安装包分发。"),
+            ".exe", Ui.Btn("下载", 88));
+        _player = CreateRow(Part.Player, "\uE768", L.T("预览播放器"),
+            L.T("用于预览 / 试看播放生成的结果（ffplay、mpv、PotPlayer、VLC 等）"),
+            ".exe", null);
+        _allRows = new[] { _ffmpeg, _mkv, _mediaInfo, _handBrake, _player };
+
+        foreach (var row in _allRows)
+        {
+            var r = row;
+            if (r.Download is { } dl) dl.Click += (_, _) => OnDownloadClick(r);
+            BuildRowMenu(r);
+            r.More.Flyout = r.Menu;
+        }
+
+        _ffmpegSourceMenu = BuildFfmpegSourceMenu();
+        _ffmpeg.Download!.Flyout = _ffmpegSourceMenu;
+
+        var list = new StackPanel();
+        for (int i = 0; i < _allRows.Length; i++)
+        {
+            if (i > 0) list.Children.Add(new Border { Style = S.AppStyle("DividerBorderStyle") });
+            list.Children.Add(_allRows[i].Element);
+        }
+
+        Content = Ui.VStack(6,
+            new Border { Style = S.AppStyle("CardBorderStyle"), Child = list },
+            _info);
+
+        Loaded += (_, _) =>
+        {
+            Tools.Refresh(App.Settings);
+            RefreshStatus();
+        };
+        RefreshStatus();
+    }
+
+    private static ComponentRow CreateRow(Part kind, string glyph, string title, string description, string ext, Button? download)
+    {
+        var row = new ComponentRow
+        {
+            Kind = kind,
+            Ext = ext,
+            Description = description,
+            Download = download,
+        };
+
+        (row.BadgeHost, row.BadgeText) = MakeBadge();
+
+        row.Subtitle = Ui.SpecText(description);
+        ToolTipService.SetToolTip(row.Subtitle, description);
+
+        row.Progress = new ProgressBar
+        {
+            Minimum = 0,
+            Maximum = 1,
+            Height = 4,
+            IsIndeterminate = true,
+            Visibility = Visibility.Collapsed,
+            Margin = new Thickness(0, 4, 0, 0),
+        };
+
+        var titleRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        titleRow.Children.Add(Ui.Label(title, 0, true));
+        titleRow.Children.Add(row.BadgeHost);
+
+        var textStack = new StackPanel { Spacing = 2, VerticalAlignment = VerticalAlignment.Center };
+        textStack.Children.Add(titleRow);
+        textStack.Children.Add(row.Subtitle);
+        textStack.Children.Add(row.Progress);
+
+        var actions = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 6,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        if (download != null) actions.Children.Add(download);
+
+        row.Menu = new MenuFlyout();
+        row.More = Ui.IconBtn("\uE712", "更多操作", 32, 14);
+        actions.Children.Add(row.More);
+
+        var g = new Grid { ColumnSpacing = 12, Padding = new Thickness(0, 8, 0, 8) };
+        g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(22) });
+        g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+        var icon = Ui.Icon(glyph, 18, 0.85);
+        icon.VerticalAlignment = VerticalAlignment.Center;
+        Grid.SetColumn(icon, 0);
+        g.Children.Add(icon);
+
+        Grid.SetColumn(textStack, 1);
+        g.Children.Add(textStack);
+
+        Grid.SetColumn(actions, 2);
+        g.Children.Add(actions);
+
+        row.Element = g;
+        return row;
+    }
+
+    private static (Border Host, TextBlock Text) MakeBadge()
+    {
+        var text = Ui.Tabular(new TextBlock
+        {
+            FontSize = 11.5,
+            FontFamily = S.UiFont,
+            FontWeight = FontWeights.SemiBold,
+            VerticalAlignment = VerticalAlignment.Center,
+        });
+        var host = new Border
+        {
+            Style = S.AppStyle("BadgeBorderStyle"),
+            VerticalAlignment = VerticalAlignment.Center,
+            Child = text,
+        };
+        return (host, text);
+    }
+
+    private static void SetBadge(ComponentRow row, string text, bool accent)
+    {
+        row.BadgeText.Text = text;
+        row.BadgeText.Style = accent ? S.AppStyle("AccentTextStyle") : null;
+    }
+
+    private static MenuFlyoutItem MenuItem(string text, string? glyph, Action action)
+    {
+        var item = new MenuFlyoutItem { Text = text };
+        if (!string.IsNullOrEmpty(glyph))
+            item.Icon = new FontIcon { Glyph = glyph, FontSize = 14 };
+        item.Click += (_, _) => action();
+        return item;
+    }
+
+    private static (string Text, string Url)[] Links(Part kind) => kind switch
+    {
+        Part.Ffmpeg => new[]
+        {
+            ("FFmpeg 官网", ToolDownloader.FfmpegOfficialSite),
+            ("gyan.dev 下载站", ToolDownloader.FfmpegGyanSite),
+            ("BtbN GitHub Releases", ToolDownloader.FfmpegBtbNSite),
+        },
+        Part.MkvToolNix => new[]
+        {
+            ("官方下载站", ToolDownloader.MkvToolNixSite),
+            ("历史版本", ToolDownloader.MkvToolNixOlderSite),
+            ("源码（Codeberg）", ToolDownloader.MkvToolNixSourceSite),
+        },
+        Part.MediaInfo => new[]
+        {
+            ("MediaInfo 官网", ToolDownloader.MediaInfoSite),
+            ("MediaInfo 下载页", ToolDownloader.MediaInfoDownloadPage),
+            ("源码（GitHub）", ToolDownloader.MediaInfoSourceSite),
+        },
+        Part.HandBrake => new[]
+        {
+            ("HandBrake 官网", ToolDownloader.HandBrakeSite),
+            ("GitHub Releases", ToolDownloader.HandBrakeReleaseSite),
+            ("源码（GitHub）", ToolDownloader.HandBrakeSourceSite),
+        },
+        _ => new[]
+        {
+            ("mpv 官网", ToolDownloader.MpvSite),
+            ("mpv Windows 构建", ToolDownloader.MpvWindowsSite),
+            ("PotPlayer 官网", ToolDownloader.PotPlayerSite),
+            ("VLC 官网", ToolDownloader.VlcSite),
+        },
+    };
+
+    private void BuildRowMenu(ComponentRow row)
+    {
+        var menu = row.Menu;
+
+        menu.Items.Add(MenuItem(L.T("选择文件…"), "\uE8E5", () => _ = PickPathAsync(row)));
+        row.OpenFolder = MenuItem(L.T("打开所在目录"), "\uE8B7", () => RevealPath(row));
+        menu.Items.Add(row.OpenFolder);
+        row.ClearPath = MenuItem(L.T("清除自定义路径"), "\uE711", () => SetManualPath(row, null));
+        menu.Items.Add(row.ClearPath);
+        row.Delete = MenuItem(L.T("删除"), "\uE74D", () => _ = DeleteManagedAsync(row));
+        menu.Items.Add(row.Delete);
+        menu.Items.Add(new MenuFlyoutSeparator());
+
+        foreach (var (text, url) in Links(row.Kind))
+        {
+            var u = url;
+            menu.Items.Add(MenuItem(L.T(text), "\uE774", () => Runner.OpenWithShell(u)));
+        }
+    }
+
+    private MenuFlyout BuildFfmpegSourceMenu()
+    {
+        var menu = new MenuFlyout();
+        menu.Items.Add(MenuItem(L.T("gyan.dev · release essentials（推荐）"), "\uE896",
+            () => _ = DownloadFfmpegFromAsync(ToolDownloader.FfmpegSourceGyan, null)));
+        menu.Items.Add(MenuItem(L.T("BtbN GitHub · GPL 全功能构建"), "\uE896",
+            () => _ = DownloadFfmpegFromAsync(ToolDownloader.FfmpegSourceBtbN, null)));
+        menu.Items.Add(new MenuFlyoutSeparator());
+        menu.Items.Add(MenuItem(L.T("自定义镜像地址…"), "\uE70F", () => _ = CustomMirrorAsync()));
+        return menu;
+    }
+
+    /// <summary>Re-reads tool paths and refreshes the row badges, e.g. after a download started elsewhere finished.</summary>
+    public void ReloadFromSettings()
+    {
+        Tools.Refresh(App.Settings);
+        RefreshStatus();
+    }
+
+    private void SetInfo(string text)
+    {
+        _info.Text = text;
+        _info.Visibility = string.IsNullOrEmpty(text) ? Visibility.Collapsed : Visibility.Visible;
+    }
+
+    private async Task PickPathAsync(ComponentRow row)
+    {
+        var p = await Pick.FileAsync(new[] { row.Ext });
+        if (string.IsNullOrWhiteSpace(p)) return;
+        SetManualPath(row, p);
+    }
+
+    private void SetManualPath(ComponentRow row, string? path)
+    {
+        var s = App.Settings;
+        var v = NullIfBlank(path);
+        switch (row.Kind)
+        {
+            case Part.Ffmpeg:
+                if (string.Equals(v, s.FfmpegPath, StringComparison.OrdinalIgnoreCase)) return;
+                s.FfmpegPath = v;
+                s.FfprobePath = null; // ffprobe follows the ffmpeg folder automatically
+                break;
+            case Part.MkvToolNix:
+                if (string.Equals(v, s.MkvMergePath, StringComparison.OrdinalIgnoreCase)) return;
+                s.MkvMergePath = v;
+                s.MkvExtractPath = null;
+                break;
+            case Part.MediaInfo:
+                if (string.Equals(v, s.MediaInfoPath, StringComparison.OrdinalIgnoreCase)) return;
+                s.MediaInfoPath = v;
+                break;
+            case Part.HandBrake:
+                if (string.Equals(v, s.HandBrakePath, StringComparison.OrdinalIgnoreCase)) return;
+                s.HandBrakePath = v;
+                break;
+            default:
+                if (string.Equals(v, s.PlayerPath, StringComparison.OrdinalIgnoreCase)) return;
+                s.PlayerPath = v;
+                break;
+        }
+
+        s.Save();
+        Tools.Refresh(s);
+        App.Window?.RefreshFfmpegBanner();
+        RefreshStatus();
+    }
+
+    private static string? ResolvedPath(ComponentRow row) => row.Kind switch
+    {
+        Part.Ffmpeg => Tools.HasFfmpeg ? Tools.Ffmpeg : null,
+        Part.MkvToolNix => Tools.HasMkvMerge ? Tools.MkvMerge : null,
+        Part.MediaInfo => Tools.HasMediaInfoDll ? Tools.MediaInfoDll : null,
+        Part.HandBrake => Tools.HasHandBrakeCli ? Tools.HandBrakeCli : null,
+        _ => Tools.HasPlayer ? Tools.Player : null,
+    };
+
+    /// <summary>Folder the integrated downloader installs this component into (null when there is none, e.g. the preview player).</summary>
+    private static string? ManagedDirOf(Part kind) => kind switch
+    {
+        Part.Ffmpeg => ToolDownloader.FfmpegManagedDir,
+        Part.MkvToolNix => ToolDownloader.MkvToolNixManagedDir,
+        Part.MediaInfo => ToolDownloader.MediaInfoManagedDir,
+        Part.HandBrake => ToolDownloader.HandBrakeManagedDir,
+        _ => null,
+    };
+
+    private static string DisplayName(Part kind) => kind switch
+    {
+        Part.Ffmpeg => L.T("FFmpeg 套件"),
+        Part.MkvToolNix => L.T("MKVToolNix"),
+        Part.MediaInfo => L.T("MediaInfo"),
+        Part.HandBrake => L.T("HandBrakeCLI"),
+        _ => L.T("预览播放器"),
+    };
+
+    private static void RevealPath(ComponentRow row)
+    {
+        var path = ResolvedPath(row);
+        if (!string.IsNullOrEmpty(path) && File.Exists(path)) Runner.RevealInExplorer(path);
+    }
+
+    private void RefreshStatus()
+    {
+        var s = App.Settings;
+
+        bool ffmpegOk = Tools.HasFfmpeg && Tools.HasFfprobe;
+        SetBadge(_ffmpeg, ffmpegOk ? L.T("已安装") : Tools.HasFfmpeg ? L.T("缺少 ffprobe") : L.T("未安装"), ffmpegOk);
+        ApplyRow(_ffmpeg, s.FfmpegPath, ResolvedPath(_ffmpeg));
+        UpdateActionButton(_ffmpeg, Tools.HasFfmpeg, accentWhenMissing: true);
+
+        if (Tools.HasMkvMerge && Tools.HasMkvExtract) SetBadge(_mkv, L.T("已安装"), true);
+        else if (Tools.HasMkvMerge) SetBadge(_mkv, L.T("部分可用"), false);
+        else SetBadge(_mkv, L.T("未安装"), false);
+        ApplyRow(_mkv, s.MkvMergePath, ResolvedPath(_mkv));
+        UpdateActionButton(_mkv, Tools.HasMkvMerge, accentWhenMissing: false);
+
+        SetBadge(_mediaInfo, Tools.HasMediaInfoDll ? L.T("已安装") : L.T("未安装"), Tools.HasMediaInfoDll);
+        ApplyRow(_mediaInfo, s.MediaInfoPath, ResolvedPath(_mediaInfo));
+        UpdateActionButton(_mediaInfo, Tools.HasMediaInfoDll, accentWhenMissing: false);
+
+        SetBadge(_handBrake, Tools.HasHandBrakeCli ? L.T("已安装") : L.T("未安装"), Tools.HasHandBrakeCli);
+        ApplyRow(_handBrake, s.HandBrakePath, ResolvedPath(_handBrake));
+        UpdateActionButton(_handBrake, Tools.HasHandBrakeCli, accentWhenMissing: false);
+
+        SetBadge(_player, Tools.HasPlayer ? L.T("已检测") : L.T("未设置"), Tools.HasPlayer);
+        ApplyRow(_player, s.PlayerPath, ResolvedPath(_player));
+    }
+
+    /// <summary>已安装的组件显示「重新安装」，未安装显示「下载」；只有缺失的 FFmpeg 用强调样式。</summary>
+    private void UpdateActionButton(ComponentRow row, bool installed, bool accentWhenMissing)
+    {
+        var btn = row.Download;
+        if (btn == null) return;
+        if (_downloading && ReferenceEquals(row, _activeRow)) return; // 下载中由 RunDownloadAsync 显示「取消下载」
+
+        // 不能把 Style 赋成 null：显式 null 会覆盖 WinUI 的隐式 Button 样式，按钮会退化成直角灰框。
+        // 两个命名样式都来自 XamlControlsResources，与默认按钮（BasedOn DefaultButtonStyle）外观一致。
+        if (S.AppStyle(!installed && accentWhenMissing ? "AccentButtonStyle" : "DefaultButtonStyle") is { } style)
+            btn.Style = style;
+        btn.Content = installed ? L.T("重新安装") : L.T("下载");
+    }
+
+    private static void ApplyRow(ComponentRow row, string? configured, string? resolved)
+    {
+        var manual = NullIfBlank(configured);
+        bool manualMissing = manual != null && !File.Exists(manual);
+        bool hasResolved = !string.IsNullOrEmpty(resolved) && File.Exists(resolved);
+
+        string subtitle;
+        string tip;
+        if (manualMissing)
+        {
+            if (hasResolved)
+            {
+                subtitle = L.F("指定路径不存在，已回退自动探测：{0}", "Configured path not found; using auto-detected: {0}", resolved!);
+                tip = row.Description + "\n" + resolved;
+            }
+            else
+            {
+                subtitle = L.F("指定路径不存在：{0}", "Configured path not found: {0}", manual!);
+                tip = subtitle;
+            }
+        }
+        else if (hasResolved)
+        {
+            subtitle = resolved!;
+            tip = row.Description + "\n" + resolved;
+        }
+        else
+        {
+            subtitle = row.Description;
+            tip = row.Description;
+        }
+
+        row.Subtitle.Text = subtitle;
+        ToolTipService.SetToolTip(row.Subtitle, tip);
+        row.OpenFolder.IsEnabled = hasResolved;
+
+        // A path written by the integrated downloader is not a user-chosen custom path:
+        // clearing it would only fall back to the very same downloaded copy, so offer「删除」instead.
+        var managedDir = ManagedDirOf(row.Kind);
+        bool manualIsManaged = managedDir != null && ToolDownloader.IsPathInside(managedDir, manual);
+        bool hasManaged = managedDir != null && Directory.Exists(managedDir);
+        row.ClearPath.Visibility = manual != null && !manualIsManaged ? Visibility.Visible : Visibility.Collapsed;
+        row.Delete.Visibility = hasManaged ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    /// <summary>Deletes the copy installed by the integrated downloader (after confirmation) and refreshes every dependent state.</summary>
+    private async Task DeleteManagedAsync(ComponentRow row)
+    {
+        if (_downloading) return;
+        var dir = ManagedDirOf(row.Kind);
+        if (dir == null || !Directory.Exists(dir)) return;
+
+        var name = DisplayName(row.Kind);
+        bool ok = await Ui.ShowConfirmAsync(
+            L.F("删除 {0}？", "Delete {0}?", name),
+            L.F("将删除集成下载的组件文件及其所在目录：\n{0}\n\n你自己安装或指定的文件不受影响。",
+                "This deletes the component files downloaded by the app and their folder:\n{0}\n\nFiles you installed or picked yourself are not touched.", dir),
+            L.T("删除"), L.T("取消"));
+        if (!ok) return;
+
+        try
+        {
+            await Task.Run(() =>
+            {
+                // The DLL stays loaded (and locked) after a read; release it before deleting the file.
+                if (row.Kind == Part.MediaInfo) MediaInfoNative.Unload();
+                ToolDownloader.DeleteManagedFolder(dir);
+            });
+
+            var s = App.Settings;
+            switch (row.Kind)
+            {
+                case Part.Ffmpeg:
+                    if (ToolDownloader.IsPathInside(dir, s.FfmpegPath)) s.FfmpegPath = null;
+                    if (ToolDownloader.IsPathInside(dir, s.FfprobePath)) s.FfprobePath = null;
+                    if (ToolDownloader.IsPathInside(dir, s.PlayerPath)) s.PlayerPath = null;
+                    break;
+                case Part.MkvToolNix:
+                    if (ToolDownloader.IsPathInside(dir, s.MkvMergePath)) s.MkvMergePath = null;
+                    if (ToolDownloader.IsPathInside(dir, s.MkvExtractPath)) s.MkvExtractPath = null;
+                    break;
+                case Part.MediaInfo:
+                    if (ToolDownloader.IsPathInside(dir, s.MediaInfoPath)) s.MediaInfoPath = null;
+                    break;
+                case Part.HandBrake:
+                    if (ToolDownloader.IsPathInside(dir, s.HandBrakePath)) s.HandBrakePath = null;
+                    break;
+            }
+            s.Save();
+            Tools.Refresh(s);
+            App.Window?.RefreshFfmpegBanner();
+            if (row.Kind == Part.Ffmpeg) _ = Encoders.ScanAsync(force: true);
+            SetInfo(L.F("已删除 {0}", "Removed {0}", name));
+        }
+        catch (Exception ex)
+        {
+            SetInfo(L.T("删除失败：") + ex.Message);
+            Ui.ShowError(L.F("删除失败：{0}\n\n请先停止正在使用该组件的任务（压制、预览等），或关闭占用文件的程序后重试。",
+                "Delete failed: {0}\n\nStop any task that is using this component (encode, preview, …) or close the program holding the file, then try again.", ex.Message));
+        }
+        finally
+        {
+            Tools.Refresh(App.Settings);
+            RefreshStatus();
+        }
+    }
+
+    private void SetBusyState(ComponentRow? active)
+    {
+        foreach (var r in _allRows)
+        {
+            if (r.Download != null) r.Download.IsEnabled = active == null || ReferenceEquals(r, active);
+            r.More.IsEnabled = active == null;
+        }
+    }
+
+    private void OnDownloadClick(ComponentRow row)
+    {
+        if (_downloading)
+        {
+            if (ReferenceEquals(row, _activeRow))
+            {
+                try { _dlCts?.Cancel(); } catch { /* ignore */ }
+            }
+            return;
+        }
+
+        // FFmpeg: the source menu opens automatically via Button.Flyout.
+        if (row.Kind == Part.Ffmpeg) return;
+
+        _ = RunDownloadAsync(row);
+    }
+
+    private async Task DownloadFfmpegFromAsync(string source, string? customUrl)
+    {
+        if (_downloading) return;
+
+        var s = App.Settings;
+        bool changed = s.FfmpegDownloadSource != source || (customUrl != null && s.FfmpegMirrorUrl != customUrl);
+        s.FfmpegDownloadSource = source;
+        if (customUrl != null) s.FfmpegMirrorUrl = customUrl;
+        if (changed) s.Save();
+
+        await RunDownloadAsync(_ffmpeg, source, customUrl);
+    }
+
+    private async Task CustomMirrorAsync()
+    {
+        if (_downloading) return;
+        var url = await Ui.ShowPromptAsync(L.T("自定义镜像地址"), "https://example.com/ffmpeg-release-essentials.zip",
+            App.Settings.FfmpegMirrorUrl ?? "");
+        if (url == null) return;
+        if (!ToolDownloader.IsHttpUrl(url))
+        {
+            Ui.ShowError(L.T("下载地址无效（仅支持 http / https）。"));
+            return;
+        }
+        await DownloadFfmpegFromAsync(ToolDownloader.FfmpegSourceCustom, url);
+    }
+
+    private async Task RunDownloadAsync(ComponentRow row, string? source = null, string? customUrl = null)
+    {
+        if (_downloading) return;
+        var btn = row.Download;
+        if (btn == null) return;
+
+        _downloading = true;
+        _activeRow = row;
+        _dlCts?.Dispose();
+        _dlCts = new CancellationTokenSource();
+        var ct = _dlCts.Token;
+
+        btn.Content = L.T("取消下载");
+        if (ReferenceEquals(row, _ffmpeg)) btn.Flyout = null; // active button becomes a plain cancel button
+        SetBusyState(row);
+
+        row.Progress.IsIndeterminate = true;
+        row.Progress.Value = 0;
+        row.Progress.Visibility = Visibility.Visible;
+        row.Subtitle.Text = L.T("正在准备下载…");
+        SetInfo("");
+
+        void OnProgress(ToolDownloader.DownloadProgress p)
+        {
+            DispatcherQueue.TryEnqueue(() =>
+            {
+                if (!ReferenceEquals(_activeRow, row)) return;
+                row.Progress.IsIndeterminate = p.Fraction <= 0;
+                row.Progress.Value = p.Fraction;
+                var mb = p.TotalBytes is > 0
+                    ? $" ({p.BytesReceived / 1024.0 / 1024.0:0.0} / {p.TotalBytes.Value / 1024.0 / 1024.0:0.0} MB)"
+                    : "";
+                row.Subtitle.Text = p.Stage + mb;
+            });
+        }
+
+        try
+        {
+            switch (row.Kind)
+            {
+                case Part.Ffmpeg:
+                {
+                    var exe = await ToolDownloader.DownloadFfmpegAsync(OnProgress, ct, source, customUrl);
+                    App.Settings.FfmpegPath = exe;
+                    App.Settings.FfprobePath = null;
+                    break;
+                }
+                case Part.MkvToolNix:
+                {
+                    var exe = await ToolDownloader.DownloadMkvToolNixAsync(OnProgress, ct);
+                    App.Settings.MkvMergePath = exe;
+                    App.Settings.MkvExtractPath = null;
+                    break;
+                }
+                case Part.MediaInfo:
+                {
+                    var dll = await ToolDownloader.DownloadMediaInfoAsync(OnProgress, ct);
+                    App.Settings.MediaInfoPath = dll;
+                    break;
+                }
+                case Part.HandBrake:
+                {
+                    var exe = await ToolDownloader.DownloadHandBrakeAsync(OnProgress, ct);
+                    App.Settings.HandBrakePath = exe;
+                    break;
+                }
+                default:
+                    break;
+            }
+
+            App.Settings.Save();
+            Tools.Refresh(App.Settings);
+            App.Window?.RefreshFfmpegBanner();
+            if (row.Kind == Part.Ffmpeg) _ = Encoders.ScanAsync(force: true);
+            SetInfo(row.Kind switch
+            {
+                Part.Ffmpeg => L.T("FFmpeg 安装完成"),
+                Part.MkvToolNix => L.T("MKVToolNix 安装完成"),
+                Part.MediaInfo => L.T("MediaInfo 安装完成"),
+                Part.HandBrake => L.T("HandBrake 安装完成"),
+                _ => "",
+            });
+        }
+        catch (OperationCanceledException)
+        {
+            SetInfo(L.T("已取消下载"));
+        }
+        catch (Exception ex)
+        {
+            SetInfo(L.T("失败") + ": " + ex.Message);
+        }
+        finally
+        {
+            _downloading = false;
+            _activeRow = null;
+            _dlCts?.Dispose();
+            _dlCts = null;
+            if (ReferenceEquals(row, _ffmpeg)) btn.Flyout = _ffmpegSourceMenu;
+            row.Progress.Visibility = Visibility.Collapsed;
+            SetBusyState(null);
+            RefreshStatus();
+        }
+    }
+
+    private static string? NullIfBlank(string? v) => string.IsNullOrWhiteSpace(v) ? null : v.Trim();
+}

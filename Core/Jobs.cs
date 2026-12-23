@@ -85,7 +85,7 @@ public sealed class JobContext
     public async Task RunFfmpegAsync(IReadOnlyList<string> args)
     {
         if (!Tools.HasFfmpeg)
-            throw new InvalidOperationException(L.T("未找到 ffmpeg，请在设置页一键下载或指定路径。"));
+            throw new InvalidOperationException(L.T("未找到 ffmpeg，请在设置 → 组件中心下载或指定路径。"));
 
         var withProgress = Cmd.WithProgressPipe(args);
         Log("$ " + Runner.FormatCommandLine(Tools.Ffmpeg, args));
@@ -226,7 +226,7 @@ public sealed class JobContext
     /// <summary>
     /// Runs an encode via the optional HandBrake engine:
     /// - Hardware encoders ALWAYS route to FFmpeg (architectural red line: driver failures must never crash UI).
-    /// - Prefers out-of-process HandBrakeCLI.exe when installed; otherwise lazily invokes in-process libhb.
+    /// - Uses the out-of-process HandBrakeCLI.exe downloaded on demand from the component center (no libhb / hb.dll).
     /// - Automatically falls back to FFmpeg on non-cancellation engine failure.
     /// </summary>
     public async Task RunHandBrakeAsync(HbSpec spec)
@@ -254,34 +254,9 @@ public sealed class JobContext
                     Log(L.F("HandBrakeCLI 未能完成（{0}），尝试回退…", "HandBrakeCLI failed ({0}), falling back…", Short(ex.Message)));
                 }
             }
-
-            if (HbCore.Available)
+            else
             {
-                try { if (File.Exists(spec.Output)) File.Delete(spec.Output); } catch { }
-                try
-                {
-                    await HbCore.EncodeAsync(spec, info =>
-                    {
-                        Progress(info.Fraction);
-                        Detailed(info);
-                    }, line =>
-                    {
-                        Remember(line);
-                        Log(line);
-                    }, Token).ConfigureAwait(false);
-
-                    if (!File.Exists(spec.Output) || new FileInfo(spec.Output).Length == 0)
-                        throw new InvalidOperationException(L.T("没有生成输出文件。"));
-                    return;
-                }
-                catch (OperationCanceledException) when (Token.IsCancellationRequested) { throw; }
-                catch (Exception ex)
-                {
-                    engineError = ex;
-                    Remember("libhb: " + ex.Message);
-                    Log(L.F("HandBrake 引擎未能完成（{0}），已自动改用 FFmpeg 重试…",
-                        "HandBrake failed ({0}), retrying with FFmpeg…", Short(ex.Message)));
-                }
+                Log(L.T("未找到 HandBrakeCLI，将改用 FFmpeg 引擎。"));
             }
         }
 
