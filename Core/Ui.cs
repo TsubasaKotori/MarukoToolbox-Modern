@@ -614,16 +614,62 @@ public static class Ui
         try
         {
             var items = await e.DataView.GetStorageItemsAsync();
-            var files = new List<string>();
+            var directFiles = new List<string>();
+            var folders = new List<string>();
             foreach (var item in items)
-                if (item is Windows.Storage.StorageFile f && !string.IsNullOrEmpty(f.Path)) files.Add(f.Path);
-            if (files.Count > 0) onFiles(files);
+            {
+                if (item is Windows.Storage.StorageFile f && !string.IsNullOrEmpty(f.Path))
+                    directFiles.Add(f.Path);
+                else if (item is Windows.Storage.StorageFolder dir && !string.IsNullOrEmpty(dir.Path))
+                    folders.Add(dir.Path);
+            }
+
+            if (folders.Count > 0)
+            {
+                var expanded = await Task.Run(() => ExpandDroppedFolders(folders, maxFiles: 500, maxDepth: 3));
+                directFiles.AddRange(expanded);
+            }
+
+            if (directFiles.Count > 0) onFiles(directFiles);
         }
         catch { }
         finally
         {
             deferral.Complete();
         }
+    }
+
+    private static List<string> ExpandDroppedFolders(IReadOnlyList<string> folders, int maxFiles, int maxDepth)
+    {
+        var results = new List<string>();
+        void Walk(string dir, int depth)
+        {
+            if (results.Count >= maxFiles || depth > maxDepth) return;
+            try
+            {
+                var files = System.IO.Directory.GetFiles(dir);
+                Array.Sort(files, StringComparer.OrdinalIgnoreCase);
+                foreach (var f in files)
+                {
+                    results.Add(f);
+                    if (results.Count >= maxFiles) return;
+                }
+                if (depth < maxDepth)
+                {
+                    var subDirs = System.IO.Directory.GetDirectories(dir);
+                    Array.Sort(subDirs, StringComparer.OrdinalIgnoreCase);
+                    foreach (var sd in subDirs)
+                    {
+                        Walk(sd, depth + 1);
+                        if (results.Count >= maxFiles) return;
+                    }
+                }
+            }
+            catch { }
+        }
+
+        foreach (var folder in folders) Walk(folder, 0);
+        return results;
     }
 }
 

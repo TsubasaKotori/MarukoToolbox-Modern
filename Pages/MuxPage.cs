@@ -50,6 +50,7 @@ public sealed class MuxPage : UserControl
 
     private readonly ComboBox _audioPolicy = Ui.Combo("复制音频流", "转为 AAC");
     private readonly ComboBox _batchFormat = Ui.Combo(Cmd.RemuxContainers);
+    private readonly PathRow _batchOut = new("输出目录", 96);
 
     private readonly TextBlock _summary = Ui.Hint("");
     private readonly TextBox _cmdPreviewBox = Ui.MultiText(76);
@@ -81,6 +82,7 @@ public sealed class MuxPage : UserControl
         if (_subscribed) return;
         _subscribed = true;
         _batch.CollectionChanged += OnBatchCollectionChanged;
+        AppState.Current.MuxFilesRequested += OnExternalMuxFiles;
     }
 
     private void OnLoaded(object sender, RoutedEventArgs e)
@@ -95,7 +97,14 @@ public sealed class MuxPage : UserControl
         if (!_subscribed) return;
         _subscribed = false;
         _batch.CollectionChanged -= OnBatchCollectionChanged;
+        AppState.Current.MuxFilesRequested -= OnExternalMuxFiles;
     }
+
+    private void OnExternalMuxFiles(IReadOnlyList<string> files) => DispatcherQueue.TryEnqueue(() =>
+    {
+        if (_isBatchMode) AddBatchFiles(files);
+        else foreach (var f in files) AddTrackByPath(f);
+    });
 
     private void OnBatchCollectionChanged(object? sender, NotifyCollectionChangedEventArgs e) => UpdateBatchUi();
 
@@ -338,11 +347,36 @@ public sealed class MuxPage : UserControl
         // ---- Batch Remux Options Card ----
         _audioPolicy.SelectionChanged += (_, _) => { _statusNote = ""; UpdateSummary(); };
         _batchFormat.SelectionChanged += (_, _) => { _statusNote = ""; UpdateSummary(); };
-        var batchOptionsPanel = Ui.Row(8,
-            (Ui.Px(lbl), Ui.Label("音频策略")), (Ui.Px(148), _audioPolicy),
-            (Ui.Px(16), new Border()),
-            (Ui.Px(lbl), Ui.Label("输出格式")), (Ui.Px(110), _batchFormat),
-            (Ui.Star(), new Border()));
+        _batchOut.Text = s.MuxOutputDir;
+        _batchOut.Box.PlaceholderText = L.T("留空则输出到源文件同目录");
+        _batchOut.Button.Click += async (_, _) =>
+        {
+            var dir = await Pick.FolderAsync();
+            if (dir != null)
+            {
+                _batchOut.Text = dir;
+                App.Settings.MuxOutputDir = dir;
+                App.Settings.Save();
+                UpdateSummary();
+            }
+        };
+        _batchOut.Box.LostFocus += (_, _) =>
+        {
+            var v = _batchOut.Text.Trim();
+            if (!string.Equals(v, App.Settings.MuxOutputDir, StringComparison.Ordinal))
+            {
+                App.Settings.MuxOutputDir = v;
+                App.Settings.Save();
+                UpdateSummary();
+            }
+        };
+        var batchOptionsPanel = Ui.VStack(8,
+            Ui.Row(8,
+                (Ui.Px(lbl), Ui.Label("音频策略")), (Ui.Px(148), _audioPolicy),
+                (Ui.Px(16), new Border()),
+                (Ui.Px(lbl), Ui.Label("输出格式")), (Ui.Px(110), _batchFormat),
+                (Ui.Star(), new Border())),
+            Ui.Row(8, (Ui.Px(lbl), Ui.Label("输出目录")), (Ui.Star(), _batchOut)));
         _batchOptionsCard = Ui.Group("批量封装转换", batchOptionsPanel, "批量无损转换容器格式（MP4/MKV/MOV/WebM/TS/FLV）；可选将不兼容音频转为 AAC。");
 
         // ---- Whole-page drop ----
@@ -581,10 +615,12 @@ public sealed class MuxPage : UserControl
 
     private void AddBatchFiles(IEnumerable<string> files)
     {
+        var list = files.Where(f => !string.IsNullOrWhiteSpace(f)).ToList();
+        var mediaOnly = list.Where(Pick.IsMediaFile).ToList();
+        var candidates = mediaOnly.Count > 0 ? mediaOnly : list;
         bool added = false;
-        foreach (var f in files)
+        foreach (var f in candidates)
         {
-            if (string.IsNullOrWhiteSpace(f)) continue;
             if (_batch.Any(b => string.Equals(b, f, StringComparison.OrdinalIgnoreCase))) continue;
             _batch.Add(f);
             added = true;
@@ -654,7 +690,7 @@ public sealed class MuxPage : UserControl
             {
                 var file = _batch.FirstOrDefault() ?? "input.mkv";
                 var fmt = _batchFormat.SelectedItem as string ?? "mp4";
-                var outp = Cmd.OutputIn(file, "_" + fmt, "." + fmt, "");
+                var outp = Cmd.OutputIn(file, "_" + fmt, "." + fmt, _batchOut.Text.Trim());
                 var args = Cmd.Convert(file, outp, fmt, _audioPolicy.SelectedIndex == 1, 160, App.Settings.Threads);
                 _cmdPreviewBox.Text = Runner.FormatCommandLine(Tools.HasFfmpeg ? Tools.Ffmpeg : "ffmpeg", args);
             }
@@ -668,7 +704,7 @@ public sealed class MuxPage : UserControl
                 bool useMkvMerge = fmt == "mkv" && _preferMkvMerge.IsChecked == true && Tools.HasMkvMerge;
                 if (useMkvMerge)
                 {
-                    var args = Cmd.MkvMergeTracks(inputs, outp);
+                    var args = Cmd.MkvMergeTracks(inputs, outp, _fps.SelectedItem as string, _dar.SelectedItem as string);
                     _cmdPreviewBox.Text = Runner.FormatCommandLine(Tools.MkvMerge, args);
                 }
                 else
@@ -724,7 +760,7 @@ public sealed class MuxPage : UserControl
 
         if (useMkvMerge)
         {
-            var args = Cmd.MkvMergeTracks(inputs, output);
+            var args = Cmd.MkvMergeTracks(inputs, output, fps, dar);
             TaskQueue.Current.Enqueue(
                 L.T("封装") + " (mkvmerge) · " + Path.GetFileName(output),
                 async ctx => await ctx.RunExternalAsync(Tools.MkvMerge, args).ConfigureAwait(false),
@@ -764,11 +800,14 @@ public sealed class MuxPage : UserControl
 
         var format = _batchFormat.SelectedItem as string ?? "mp4";
         var toAac = _audioPolicy.SelectedIndex == 1;
+        var outDir = _batchOut.Text.Trim();
+        App.Settings.MuxOutputDir = outDir;
+        App.Settings.Save();
 
         for (int i = 0; i < files.Length; i++)
         {
             var file = files[i];
-            var output = Cmd.OutputIn(file, "_" + format, "." + format, "");
+            var output = Cmd.OutputIn(file, "_" + format, "." + format, outDir);
             var args = Cmd.Convert(file, output, format, toAac, 160, App.Settings.Threads);
             TaskQueue.Current.Enqueue(
                 $"{Path.GetFileName(file)} → .{format} ({i + 1}/{files.Length})",

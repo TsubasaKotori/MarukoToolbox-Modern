@@ -100,4 +100,25 @@ public static class AppPaths
         }
         catch { }
     }
+
+    /// <summary>Keeps at most <paramref name="maxFiles"/> newest job log files in <see cref="LogsDir"/>.</summary>
+    public static void PruneOldLogs(int maxFiles = 100) => PruneOldLogs(LogsDir, maxFiles);
+
+    /// <summary>Keeps at most <paramref name="maxFiles"/> newest job-*.log files in <paramref name="dir"/>.</summary>
+    public static void PruneOldLogs(string dir, int maxFiles = 100)
+    {
+        if (maxFiles < 1 || string.IsNullOrEmpty(dir)) return;
+        try
+        {
+            if (!Directory.Exists(dir)) return;
+            var files = new DirectoryInfo(dir).GetFiles("job-*.log");
+            if (files.Length <= maxFiles) return;
+            Array.Sort(files, (a, b) => b.LastWriteTimeUtc.CompareTo(a.LastWriteTimeUtc));
+            for (int i = maxFiles; i < files.Length; i++)
+            {
+                try { files[i].Delete(); } catch { }
+            }
+        }
+        catch { }
+    }
 }

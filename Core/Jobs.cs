@@ -47,6 +47,7 @@ public sealed class JobContext
     public Action<JobProgress> Detailed = _ => { };
     public Action<string> Title = _ => { };
     public Action<string> OutputPathChanged = _ => { };
+    public Action<string> CommandPreviewChanged = _ => { };
     public CancellationToken Token { get; internal set; }
     internal ProcessController Controller { get; } = new();
 
@@ -169,20 +170,57 @@ public sealed class JobContext
     /// <summary>Runs a multi-stage FFmpeg video job with combined progress across passes.</summary>
     public async Task RunVideoJobAsync(Cmd.VideoJob job)
     {
-        var stages = Cmd.VideoStages(job);
-        for (int i = 0; i < stages.Count; i++)
+        string? ownedPassLog = null;
+        if (string.IsNullOrEmpty(job.PassLogFile))
         {
-            StageOffset = (double)i / stages.Count;
-            StageScale = 1.0 / stages.Count;
-            if (stages.Count > 1)
-                Log(L.F("=== 阶段 {0}/{1} ===", "=== Pass {0}/{1} ===", i + 1, stages.Count));
-            await RunFfmpegAsync(stages[i]).ConfigureAwait(false);
+            ownedPassLog = AppPaths.NewTempFile("passlog", ".log");
+            job.PassLogFile = ownedPassLog;
         }
-        StageOffset = 0;
-        StageScale = 1.0;
+        try
+        {
+            var stages = Cmd.VideoStages(job);
+            if (stages.Count > 0)
+                CommandPreviewChanged(Runner.FormatCommandLine(Tools.HasFfmpeg ? Tools.Ffmpeg : "ffmpeg", stages[0]));
 
-        if (!File.Exists(job.Output) || new FileInfo(job.Output).Length == 0)
-            throw new InvalidOperationException(L.T("没有生成输出文件。"));
+            for (int i = 0; i < stages.Count; i++)
+            {
+                StageOffset = (double)i / stages.Count;
+                StageScale = 1.0 / stages.Count;
+                if (stages.Count > 1)
+                    Log(L.F("=== 阶段 {0}/{1} ===", "=== Pass {0}/{1} ===", i + 1, stages.Count));
+                await RunFfmpegAsync(stages[i]).ConfigureAwait(false);
+            }
+            StageOffset = 0;
+            StageScale = 1.0;
+
+            if (!File.Exists(job.Output) || new FileInfo(job.Output).Length == 0)
+                throw new InvalidOperationException(L.T("没有生成输出文件。"));
+        }
+        finally
+        {
+            StageOffset = 0;
+            StageScale = 1.0;
+            if (ownedPassLog != null)
+            {
+                job.PassLogFile = null;
+                CleanupPassLogs(ownedPassLog);
+            }
+        }
+    }
+
+    private static void CleanupPassLogs(string passLogPrefix)
+    {
+        try
+        {
+            var dir = Path.GetDirectoryName(passLogPrefix);
+            var name = Path.GetFileName(passLogPrefix);
+            if (string.IsNullOrEmpty(dir) || string.IsNullOrEmpty(name) || !Directory.Exists(dir)) return;
+            foreach (var f in Directory.GetFiles(dir, name + "*"))
+            {
+                try { File.Delete(f); } catch { }
+            }
+        }
+        catch { }
     }
 
     /// <summary>
@@ -258,24 +296,37 @@ public sealed class JobContext
         }
     }
 
-    /// <summary>Converts an <see cref="HbSpec"/> cleanly into a unified <see cref="Cmd.VideoJob"/> without losing rate/FPS/subtitle semantics.</summary>
+    /// <summary>Converts an <see cref="HbSpec"/> cleanly into a unified <see cref="Cmd.VideoJob"/> without losing rate/FPS/filter/subtitle semantics.</summary>
     public static Cmd.VideoJob ToVideoJob(HbSpec spec)
     {
         var enc = Encoders.Resolve(spec.Encoder);
+        var rateMode = !string.IsNullOrWhiteSpace(spec.RateMode)
+            ? spec.RateMode
+            : spec.MultiPass ? "twopass" : spec.Bitrate > 0 ? "bitrate" : "quality";
         return new Cmd.VideoJob
         {
             Input = spec.Input,
             Output = spec.Output,
             Container = spec.Container,
             Encoder = enc.Id,
-            RateMode = spec.MultiPass ? "twopass" : spec.Bitrate > 0 ? "bitrate" : "quality",
+            RateMode = rateMode,
             Quality = spec.Quality > 0 ? spec.Quality : 23,
             Bitrate = spec.Bitrate > 0 ? spec.Bitrate : 2500,
+            TargetSizeMb = spec.TargetSizeMb > 0 ? spec.TargetSizeMb : 25,
+            SourceDuration = spec.SourceDuration,
+            SourceFps = spec.SourceFps,
             Speed = string.IsNullOrWhiteSpace(spec.Speed) ? "medium" : spec.Speed,
+            HardwareDecode = string.IsNullOrWhiteSpace(spec.HardwareDecode)
+                ? (TaskQueue.SettingsProvider?.Invoke().HardwareDecode ?? "auto")
+                : spec.HardwareDecode,
             KeepResolution = spec.KeepResolution,
             Width = spec.Width,
             Height = spec.Height,
             TargetFps = spec.FpsText,
+            Crop = spec.Crop,
+            HdrToSdr = spec.HdrToSdr,
+            ExtraFilter = spec.ExtraFilter,
+            ExtraVideoParams = spec.ExtraVideoParams ?? "",
             AudioMode = spec.AudioMode switch
             {
                 0 => "copy",
@@ -289,6 +340,8 @@ public sealed class JobContext
             SubtitleMode = spec.SubtitleMode,
             SubtitleFile = spec.SubtitleFile,
             SubtitleTrackIndex = spec.SubtitleTrackIndex,
+            StartSeconds = spec.StartSeconds,
+            EndSeconds = spec.EndSeconds,
             StartFrame = spec.StartFrame,
             FrameCount = spec.FrameCount,
             Deinterlace = spec.Deinterlace,
@@ -329,13 +382,14 @@ public sealed class QueueItem : ObservableObject
     private string _statusText = "";
     private string _errorMessage = "";
     private string _title = "";
+    private string _commandPreview = "";
 
     public string Id { get; } = Guid.NewGuid().ToString("N")[..8];
     public string Title { get => _title; set => SetProperty(ref _title, value); }
     public string FileName { get; init; } = "";
     public string OutputPath { get; set; } = "";
     public string EngineTag { get; init; } = "FFmpeg";
-    public string CommandPreview { get; init; } = "";
+    public string CommandPreview { get => _commandPreview; set => SetProperty(ref _commandPreview, value); }
     public string LogPath { get; internal set; } = "";
     public int MaxRetries { get; init; }
     public DateTime CreatedAt { get; } = DateTime.Now;
@@ -427,6 +481,7 @@ public sealed class TaskQueue : ObservableObject
     private readonly object _gate = new();
     private readonly List<QueueItem> _running = new();
     private QueueItem? _selected;
+    private bool _prunedLogs;
 
     public ObservableCollection<QueueItem> Items { get; } = new();
 
@@ -611,7 +666,7 @@ public sealed class TaskQueue : ObservableObject
         });
     }
 
-    private void Pump()
+    public void Pump()
     {
         int maxConcurrent = Math.Clamp(SettingsProvider?.Invoke().MaxConcurrentJobs ?? 1, 1, 4);
         List<QueueItem> toStart = new();
@@ -619,7 +674,7 @@ public sealed class TaskQueue : ObservableObject
         lock (_gate)
         {
             if (_running.Count >= maxConcurrent) return;
-            var pending = Items.Where(i => i.Status == JobStatus.Pending).ToList();
+            var pending = Items.Where(i => i.Status == JobStatus.Pending && !_running.Contains(i)).ToList();
             foreach (var item in pending)
             {
                 if (_running.Count >= maxConcurrent) break;
@@ -634,10 +689,19 @@ public sealed class TaskQueue : ObservableObject
 
     private async Task ExecuteItemAsync(QueueItem item)
     {
+        if (!_prunedLogs)
+        {
+            _prunedLogs = true;
+            _ = Task.Run(() => AppPaths.PruneOldLogs(100));
+        }
+
         var cts = new CancellationTokenSource();
         item.Cts = cts;
         var ctx = new JobContext { Token = cts.Token };
         item.Controller = ctx.Controller;
+
+        string trackedOutputPath = item.OutputPath;
+        bool outputExistedBefore = !string.IsNullOrEmpty(trackedOutputPath) && File.Exists(trackedOutputPath);
 
         var logPath = Path.Combine(AppPaths.LogsDir, $"job-{DateTime.Now:yyyyMMdd-HHmmss-fff}-{item.Id}.log");
         item.LogPath = logPath;
@@ -663,7 +727,13 @@ public sealed class TaskQueue : ObservableObject
 
         ctx.Log = WriteLog;
         ctx.Title = t => OnUi(() => { item.Title = t; NotifySummary(); });
-        ctx.OutputPathChanged = p => OnUi(() => { item.OutputPath = p; NotifySummary(); });
+        ctx.OutputPathChanged = p =>
+        {
+            trackedOutputPath = p ?? "";
+            outputExistedBefore = !string.IsNullOrEmpty(trackedOutputPath) && File.Exists(trackedOutputPath);
+            OnUi(() => { item.OutputPath = trackedOutputPath; NotifySummary(); });
+        };
+        ctx.CommandPreviewChanged = cmd => OnUi(() => { item.CommandPreview = cmd ?? ""; NotifySummary(); });
 
         var lastUiTick = Environment.TickCount64;
         void ReportProgress(JobProgress info)
@@ -749,6 +819,18 @@ public sealed class TaskQueue : ObservableObject
         {
             item.FinishedAt = DateTime.Now;
             var elapsed = item.FinishedAt.Value - (item.StartedAt ?? DateTime.Now);
+
+            if (finalStatus == JobStatus.Cancelled && !outputExistedBefore &&
+                !string.IsNullOrEmpty(trackedOutputPath) && File.Exists(trackedOutputPath))
+            {
+                try
+                {
+                    File.Delete(trackedOutputPath);
+                    WriteLog(L.F("已清理未完成的输出文件：{0}", "Removed incomplete output file: {0}", trackedOutputPath));
+                }
+                catch { }
+            }
+
             lock (writeGate)
             {
                 try { writer?.Dispose(); } catch { }
@@ -784,11 +866,18 @@ public sealed class TaskQueue : ObservableObject
 
                 bool allDone;
                 lock (_gate) allDone = _running.Count == 0 && Items.All(i => !i.IsActive);
-                if (allDone && finalStatus == JobStatus.Completed)
+                if (allDone && CompletedCount > 0 && finalStatus != JobStatus.Cancelled)
                 {
                     var action = SettingsProvider?.Invoke().PostJobAction ?? "none";
-                    if (action != "none")
-                        AllJobsCompleted?.Invoke(action, item.OutputPath);
+                    if (action is "shutdown" or "sleep" && FailedCount > 0)
+                    {
+                        item.AppendLogLine(L.T("队列中存在失败任务，已跳过自动关机/休眠。"));
+                    }
+                    else if (action != "none")
+                    {
+                        var lastOkOutput = Items.LastOrDefault(i => i.Status == JobStatus.Completed && !string.IsNullOrEmpty(i.OutputPath))?.OutputPath ?? item.OutputPath;
+                        AllJobsCompleted?.Invoke(action, lastOkOutput);
+                    }
                 }
             });
         }

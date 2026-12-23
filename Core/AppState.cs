@@ -73,8 +73,11 @@ public sealed class AppState : ObservableObject
     // Cross-page handoff events so an already-constructed target page updates cleanly
     public event Action<string>? VideoInputRequested;
     public event Action<string>? VideoFilterRequested;
+    public event Action<string>? AudioInputRequested;
     public event Action<string>? ExtractInputRequested;
     public event Action<string>? ClipInputRequested;
+    public event Action<IReadOnlyList<string>>? MuxFilesRequested;
+    public event Action<string>? MediaInfoRequested;
 
     public void SendToVideo(string filePath)
     {
@@ -89,6 +92,12 @@ public sealed class AppState : ObservableObject
         VideoFilterRequested?.Invoke(filterExpr);
     }
 
+    public void SendToAudio(string filePath)
+    {
+        AudioInput = filePath;
+        AudioInputRequested?.Invoke(filePath);
+    }
+
     public void SendToExtract(string filePath)
     {
         ExtractInput = filePath;
@@ -99,6 +108,18 @@ public sealed class AppState : ObservableObject
     {
         ClipInput = filePath;
         ClipInputRequested?.Invoke(filePath);
+    }
+
+    public void SendToMux(IReadOnlyList<string> files)
+    {
+        if (files.Count == 0) return;
+        MuxFilesRequested?.Invoke(files);
+    }
+
+    public void SendToMediaInfo(string filePath)
+    {
+        MediaInfoPath = filePath;
+        MediaInfoRequested?.Invoke(filePath);
     }
 }
 

@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using MarukoToolbox.Core;
 using Microsoft.UI.Text;
@@ -471,6 +472,7 @@ public sealed class CommonPage : UserControl
     }
 
     private bool _subscribed;
+    private CancellationTokenSource? _previewCts;
 
     private void SubscribeEvents()
     {
@@ -493,9 +495,23 @@ public sealed class CommonPage : UserControl
 
     private void OnUnloaded(object sender, RoutedEventArgs e)
     {
-        if (!_subscribed) return;
-        _subscribed = false;
-        AppState.Current.ClipInputRequested -= OnExternalClipInput;
+        if (_subscribed)
+        {
+            _subscribed = false;
+            AppState.Current.ClipInputRequested -= OnExternalClipInput;
+        }
+        CancelPreview();
+    }
+
+    private void CancelPreview()
+    {
+        var cts = _previewCts;
+        _previewCts = null;
+        if (cts != null)
+        {
+            try { cts.Cancel(); } catch { }
+            cts.Dispose();
+        }
     }
 
     private void OnExternalClipInput(string path) => DispatcherQueue.TryEnqueue(() => _ = LoadClipInputAsync(path));
@@ -584,8 +600,15 @@ public sealed class CommonPage : UserControl
             _ => (0, 0),
         };
         var maxSec = Ui.Val(_picSeconds);
+        bool copyAudio = _picCopyAudio.IsChecked == true;
+        bool forcedTranscode = false;
+        if (copyAudio && _picOut.Text.EndsWith(".mp4", StringComparison.OrdinalIgnoreCase) && !Cmd.CanCopyAudioIntoMp4(_picAudio.Text))
+        {
+            copyAudio = false;
+            forcedTranscode = true;
+        }
         var args = Cmd.OnePic(_pic.Text, _picAudio.Text, _picOut.Text, Ui.IVal(_picFps), Ui.Val(_picCrf),
-            Ui.IVal(_picKbps), _picCopyAudio.IsChecked == true, maxSec, "x264", fitW, fitH);
+            Ui.IVal(_picKbps), copyAudio, maxSec, "x264", fitW, fitH);
         var output = _picOut.Text;
         var audio = _picAudio.Text;
 
@@ -600,7 +623,9 @@ public sealed class CommonPage : UserControl
             outputPath: output,
             commandPreview: Runner.FormatCommandLine(Tools.HasFfmpeg ? Tools.Ffmpeg : "ffmpeg", args),
             openWindow: true);
-        _picInfo.Text = L.T("已加入任务队列");
+        _picInfo.Text = forcedTranscode
+            ? L.T("所选音频格式不支持直接封装进 MP4，已自动转为 AAC 并加入队列")
+            : L.T("已加入任务队列");
     }
 
     private async void OnLoadClipPreview(object sender, RoutedEventArgs e)
@@ -612,14 +637,22 @@ public sealed class CommonPage : UserControl
         }
         if (!Ui.CheckFfmpegAvailable()) return;
 
+        CancelPreview();
+        _previewCts = new CancellationTokenSource();
+        var ct = _previewCts.Token;
+
         if (sender is Button b) b.IsEnabled = false;
         _clipInfo.Text = L.T("正在提取预览帧…");
         try
         {
             var sSec = Math.Max(0, Runner.ParseHms(_clipStart.Text));
             var eSec = Math.Max(sSec, Runner.ParseHms(_clipEnd.Text));
-            var p1 = await Ff.ExtractFrameAsync(_clipIn.Text, sSec, 360);
-            var p2 = await Ff.ExtractFrameAsync(_clipIn.Text, Math.Max(0, eSec - 0.1), 360);
+            var t1 = Ff.ExtractFrameAsync(_clipIn.Text, sSec, 360, ct: ct);
+            var t2 = Ff.ExtractFrameAsync(_clipIn.Text, Math.Max(0, eSec - 0.1), 360, ct: ct);
+            var results = await Task.WhenAll(t1, t2);
+            if (ct.IsCancellationRequested) return;
+            var p1 = results[0];
+            var p2 = results[1];
             if (p1 != null) _previewStartImg.Source = new BitmapImage(new Uri(p1));
             if (p2 != null) _previewEndImg.Source = new BitmapImage(new Uri(p2));
             bool ok = p1 != null || p2 != null;
@@ -628,6 +661,8 @@ public sealed class CommonPage : UserControl
                 ? L.T("预览已更新")
                 : L.T("预览帧提取失败，请确认视频可读且 ffmpeg 可用");
         }
+        catch (OperationCanceledException) { }
+        catch (Exception ex) { _clipInfo.Text = L.T("失败") + ": " + ex.Message; }
         finally
         {
             if (sender is Button b2) b2.IsEnabled = true;
@@ -684,7 +719,11 @@ public sealed class CommonPage : UserControl
             outputPath: output,
             commandPreview: Runner.FormatCommandLine(Tools.HasFfmpeg ? Tools.Ffmpeg : "ffmpeg", args),
             openWindow: true);
-        _rotInfo.Text = L.T("已加入任务队列");
+        var outExt = Path.GetExtension(output).ToLowerInvariant();
+        bool isFlip = mode is "水平翻转" or "垂直翻转";
+        _rotInfo.Text = lossless && !isFlip && outExt is not (".mp4" or ".mov")
+            ? L.T("已加入任务队列（非 MP4/MOV 容器的无损旋转标记因播放器兼容性而异）")
+            : L.T("已加入任务队列");
     }
 
     private void OnExportGif(object sender, RoutedEventArgs e)
@@ -729,6 +768,16 @@ public sealed class CommonPage : UserControl
                 var mi = await Ff.ProbeAsync(input, ctx.Token).ConfigureAwait(false);
                 var dur = mi?.Duration ?? 0;
                 if (dur <= 0) throw new InvalidOperationException(L.T("无法读取视频时长，请确认 ffprobe 可用。"));
+                bool hasAudio = mi?.Audios.Count > 0;
+                int audioKbps = targetMb <= 15 ? 96 : 128;
+                double rawTotalKbps = targetMb * 8192.0 * 0.97 / dur;
+                double rawVideoKbps = rawTotalKbps - (hasAudio ? audioKbps : 0);
+                if (rawVideoKbps < 100)
+                {
+                    ctx.Log(L.F("提示：视频较长或目标体积过小（估算码率 {0:0} kbps），已按最低 100 kbps 压制，成品可能略大于目标体积。",
+                        "Notice: video is too long for target size (estimated {0:0} kbps); clamped to 100 kbps minimum so output may exceed target.",
+                        Math.Max(0, rawVideoKbps)));
+                }
                 var job = new Cmd.VideoJob
                 {
                     Input = input,
@@ -739,8 +788,8 @@ public sealed class CommonPage : UserControl
                     TargetSizeMb = targetMb,
                     SourceDuration = dur,
                     Speed = "medium",
-                    AudioMode = "aac",
-                    AudioBitrate = targetMb <= 15 ? 96 : 128,
+                    AudioMode = hasAudio ? "aac" : "none",
+                    AudioBitrate = audioKbps,
                     Threads = App.Settings.Threads,
                 };
                 ctx.ExpectedSeconds = dur;

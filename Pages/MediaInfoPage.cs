@@ -141,7 +141,9 @@ public sealed class MediaInfoPage : UserControl
 
         Content = root;
         Ui.AttachFileDrop(this, files => { if (files.Count > 0) _ = ShowAsync(files[0]); });
-        Unloaded += (_, _) => CancelProbe();
+        SubscribeEvents();
+        Loaded += OnLoaded;
+        Unloaded += OnUnloaded;
 
         if (AppState.Current.MediaInfoData is { } cached && File.Exists(cached.Path))
         {
@@ -156,6 +158,39 @@ public sealed class MediaInfoPage : UserControl
             ShowEmpty();
         }
     }
+
+    private bool _subscribed;
+
+    private void SubscribeEvents()
+    {
+        if (_subscribed) return;
+        _subscribed = true;
+        AppState.Current.MediaInfoRequested += OnExternalMediaInfo;
+    }
+
+    private void OnLoaded(object sender, RoutedEventArgs e)
+    {
+        SubscribeEvents();
+        var pending = AppState.Current.MediaInfoPath;
+        if (!string.IsNullOrWhiteSpace(pending) &&
+            !string.Equals(_current, pending, StringComparison.OrdinalIgnoreCase) &&
+            File.Exists(pending))
+        {
+            _ = ShowAsync(pending);
+        }
+    }
+
+    private void OnUnloaded(object sender, RoutedEventArgs e)
+    {
+        if (_subscribed)
+        {
+            _subscribed = false;
+            AppState.Current.MediaInfoRequested -= OnExternalMediaInfo;
+        }
+        CancelProbe();
+    }
+
+    private void OnExternalMediaInfo(string path) => DispatcherQueue.TryEnqueue(() => _ = ShowAsync(path));
 
     private void SetButtonsEnabled(bool enabled)
     {

@@ -2,6 +2,8 @@ using System;
 using System.IO;
 using System.Linq;
 using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
 using MarukoToolbox.Core;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
@@ -243,6 +245,21 @@ public sealed class AvsPage : UserControl
             _script.Text = st.FilterCustomScript;
         else
             RefreshGeneratedScript();
+
+        Unloaded += (_, _) => CancelPreview();
+    }
+
+    private CancellationTokenSource? _previewCts;
+
+    private void CancelPreview()
+    {
+        var cts = _previewCts;
+        _previewCts = null;
+        if (cts != null)
+        {
+            try { cts.Cancel(); } catch { }
+            cts.Dispose();
+        }
     }
 
     private FilterSpec CaptureSpec()
@@ -298,6 +315,10 @@ public sealed class AvsPage : UserControl
             return;
         }
         if (!Ui.CheckFfmpegAvailable()) return;
+        CancelPreview();
+        _previewCts = new CancellationTokenSource();
+        var ct = _previewCts.Token;
+
         if (sender is Button b) b.IsEnabled = false;
         _info.Text = L.T("正在生成预览…");
         try
@@ -307,13 +328,19 @@ public sealed class AvsPage : UserControl
                 ? _script.Text.Trim()
                 : FilterBuilder.BuildFfmpegFilter(fs);
 
-            var pBefore = await Ff.ExtractFrameAsync(fs.VideoPath, sec, 420);
-            var pAfter = await Ff.ExtractFrameAsync(fs.VideoPath, sec, 420, vf);
+            var tBefore = Ff.ExtractFrameAsync(fs.VideoPath, sec, 420, ct: ct);
+            var tAfter = Ff.ExtractFrameAsync(fs.VideoPath, sec, 420, vf, ct, fs.WatermarkPath, fs.WatermarkPosition);
+            var results = await Task.WhenAll(tBefore, tAfter);
+            if (ct.IsCancellationRequested) return;
+            var pBefore = results[0];
+            var pAfter = results[1];
             if (pBefore != null) _beforeImg.Source = new BitmapImage(new Uri(pBefore));
             if (pAfter != null) _afterImg.Source = new BitmapImage(new Uri(pAfter));
             _previewGrid.Visibility = (pBefore != null || pAfter != null) ? Visibility.Visible : Visibility.Collapsed;
             _info.Text = pAfter != null ? L.T("预览已更新") : L.T("预览生成失败，请检查滤镜语法");
         }
+        catch (OperationCanceledException) { }
+        catch (Exception ex) { _info.Text = L.T("失败") + ": " + ex.Message; }
         finally
         {
             if (sender is Button b2) b2.IsEnabled = true;
@@ -381,7 +408,9 @@ public sealed class AvsPage : UserControl
             ? _script.Text.Trim()
             : FilterBuilder.BuildFfmpegFilter(fs);
         AppState.Current.SendFilterToVideo(vf, fs.VideoPath);
-        _info.Text = L.T("已发送到视频页");
+        _info.Text = !string.IsNullOrWhiteSpace(fs.WatermarkPath)
+            ? L.T("已发送滤镜链到视频页（图片水印需在滤镜页直接压制）")
+            : L.T("已发送到视频页");
         App.Window?.SelectTab("video");
     }
 

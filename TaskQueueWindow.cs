@@ -978,11 +978,19 @@ public sealed class TaskQueueWindow : Window
         }
         if (batch != null) FlushBatch(batch);
 
-        // Keep Open Log enabled as soon as the disk log file exists
-        if (_logSubscribedItem is { LogPath.Length: > 0 })
+        // Keep Open Log / Copy Command enabled as soon as dynamic values populate
+        if (_logSubscribedItem != null)
         {
-            if (_isMultiMode) _multiOpenLogBtn.IsEnabled = true;
-            else _singleOpenLogBtn.IsEnabled = true;
+            if (!string.IsNullOrEmpty(_logSubscribedItem.LogPath))
+            {
+                if (_isMultiMode) _multiOpenLogBtn.IsEnabled = true;
+                else _singleOpenLogBtn.IsEnabled = true;
+            }
+            if (!string.IsNullOrEmpty(_logSubscribedItem.CommandPreview))
+            {
+                if (_isMultiMode) _multiCopyCmdBtn.IsEnabled = true;
+                else _singleCopyCmdBtn.IsEnabled = true;
+            }
         }
     }
 
