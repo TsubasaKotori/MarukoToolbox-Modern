@@ -8,6 +8,7 @@ using Microsoft.UI.Text;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Documents;
+using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using Windows.ApplicationModel.DataTransfer;
 using Windows.UI;
@@ -247,18 +248,21 @@ public static class Ui
         };
     }
 
+    /// <summary>Creates a styled ComboBox that ignores mouse-wheel selection switching when closed.</summary>
+    public static ComboBox CreateCombo() => new NoWheelComboBox
+    {
+        FontSize = S.FontSize,
+        FontFamily = S.UiFont,
+        MinWidth = 0,
+        Height = CtlH,
+        MinHeight = CtlH,
+        HorizontalAlignment = HorizontalAlignment.Stretch,
+        VerticalAlignment = VerticalAlignment.Center,
+    };
+
     public static ComboBox Combo(params string[] items)
     {
-        var cb = new ComboBox
-        {
-            FontSize = S.FontSize,
-            FontFamily = S.UiFont,
-            MinWidth = 0,
-            Height = CtlH,
-            MinHeight = CtlH,
-            HorizontalAlignment = HorizontalAlignment.Stretch,
-            VerticalAlignment = VerticalAlignment.Center,
-        };
+        var cb = CreateCombo();
         cb.ItemTemplate = TranslatedItemTemplate();
         foreach (var i in items) cb.Items.Add(i);
         if (cb.Items.Count > 0) cb.SelectedIndex = 0;
@@ -697,5 +701,25 @@ public sealed class PathRow : Grid
     {
         get => Box.Text;
         set => Box.Text = value;
+    }
+}
+
+/// <summary>
+/// A ComboBox that ignores mouse-wheel input while closed so scrolling the page
+/// (or accidentally bumping the wheel after selecting an option) never switches selection.
+/// </summary>
+public sealed class NoWheelComboBox : ComboBox
+{
+    protected override void OnPointerWheelChanged(PointerRoutedEventArgs e)
+    {
+        if (IsDropDownOpen)
+        {
+            base.OnPointerWheelChanged(e);
+            return;
+        }
+
+        // Intentionally skip base.OnPointerWheelChanged(e) without marking e.Handled = true:
+        // prevents WinUI 3's closed-ComboBox wheel selection cycling while allowing the event
+        // to bubble up to the parent ScrollViewer for normal page scrolling.
     }
 }
