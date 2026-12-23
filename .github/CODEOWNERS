@@ -3,7 +3,6 @@
 /.github/ @TsubasaKotori @bisshadow
 /scripts/ @TsubasaKotori @bisshadow
 /tools/ @TsubasaKotori @bisshadow
-/Core/HbCore.cs @TsubasaKotori @bisshadow
 /Core/Jobs.cs @TsubasaKotori @bisshadow
 /Core/Runner.cs @TsubasaKotori @bisshadow
 /Directory.Build.targets @TsubasaKotori @bisshadow

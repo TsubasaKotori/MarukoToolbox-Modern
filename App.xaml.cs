@@ -43,9 +43,9 @@ public partial class App : Application
         TaskQueue.SettingsProvider = () => Settings;
 
         Core.L.SetLanguage(Settings.Language);
-        // Fast filesystem-only tool lookup; ZERO child processes and ZERO hb.dll loading on startup!
+        // Fast filesystem-only tool lookup; ZERO child processes on startup!
         Tools.Refresh(Settings);
-        Trace($"ctor: tools ok ffmpeg={Tools.HasFfmpeg} ffprobe={Tools.HasFfprobe} hbDllPresent={HbCore.Available} (lazy)");
+        Trace($"ctor: tools ok ffmpeg={Tools.HasFfmpeg} ffprobe={Tools.HasFfprobe} handbrakeCli={Tools.HasHandBrakeCli}");
 
         AppDomain.CurrentDomain.UnhandledException += (_, e) => LogCrash(e.ExceptionObject as Exception);
         UnhandledException += (_, e) => { LogCrash(e.Exception); };
@@ -116,7 +116,7 @@ public partial class App : Application
             });
         }
 
-        // Diagnostic hook: exercise the optional lazy libhb encode path
+        // Diagnostic hook: exercise the optional out-of-process HandBrakeCLI encode path
         if (Array.IndexOf(argv, "--hbtest") >= 0)
             _ = RunHbTestAsync();
 
@@ -157,13 +157,11 @@ public partial class App : Application
                     "-c:a", "aac", "-shortest", src
                 }).ConfigureAwait(false);
             }
-            var titles = await HbCore.ScanAsync(src, ctx.Log, ctx.Token).ConfigureAwait(false);
-            var title = titles.OrderByDescending(t => t.Seconds).FirstOrDefault();
             var spec = new HbSpec
             {
                 Input = src,
                 Output = dst,
-                TitleIndex = title?.Index ?? 1,
+                TitleIndex = 1,
                 Encoder = "x264",
                 Speed = "ultrafast",
                 Quality = 28,
@@ -172,7 +170,7 @@ public partial class App : Application
                 AudioMode = 1,
                 AudioBitrate = 96,
             };
-            ctx.ExpectedSeconds = title?.Seconds ?? 2;
+            ctx.ExpectedSeconds = 2;
             await ctx.RunHandBrakeAsync(spec).ConfigureAwait(false);
         });
     }
@@ -211,7 +209,7 @@ public partial class App : Application
         catch (Exception ex) { Trace("enc: exception " + ex.GetType().Name); }
     }
 
-    /// <summary>Comprehensive end-to-end pipeline self-test (--selftest) covering unified FFmpeg core + optional lazy libhb.</summary>
+    /// <summary>Comprehensive end-to-end pipeline self-test (--selftest) covering the unified FFmpeg core + optional HandBrakeCLI engine.</summary>
     private static async Task RunSelfTestAsync()
     {
         var dir = Path.Combine(DataDir, "selftest");
@@ -403,8 +401,8 @@ public partial class App : Application
                 var filtOut = Path.Combine(dir, "out_filter.mp4");
                 await Step("filter-workshop", FilterBuilder.BuildFfmpegEncodeArgs(fSpec, filtOut, null, "x264", 30), filtOut);
 
-                // 9) Optional HandBrake lazy engine check
-                if (HbCore.Available)
+                // 9) Optional HandBrakeCLI engine check (only when the component was downloaded / configured)
+                if (Tools.HasHandBrakeCli)
                 {
                     var hbOut = Path.Combine(dir, "out_hb.mp4");
                     var hbSpec = new HbSpec
@@ -421,10 +419,7 @@ public partial class App : Application
                     };
                     try
                     {
-                        var titles = await HbCore.ScanAsync(src, null, CancellationToken.None);
-                        Say($"hb-optional scan: {titles.Count} title(s), first={titles.FirstOrDefault()?.Summary}");
-                        hbSpec.TitleIndex = titles.OrderByDescending(t => t.Seconds).FirstOrDefault()?.Index ?? 1;
-                        await HbCore.EncodeAsync(hbSpec, _ => { }, null, CancellationToken.None);
+                        await Step("handbrake-cli", HbCore.BuildCliArgs(hbSpec), hbOut, Tools.HandBrakeCli);
                         var size = new FileInfo(hbOut).Length;
                         Say($"hb-optional encode: ok, {size} bytes");
                         if (size <= 0) { Say("FAIL: handbrake output empty"); failed++; }
@@ -437,7 +432,7 @@ public partial class App : Application
                 }
                 else
                 {
-                    Say("hb-optional: skipped (hb.dll not present)");
+                    Say("hb-optional: skipped (HandBrakeCLI not installed)");
                 }
             }
         }

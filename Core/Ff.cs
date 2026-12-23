@@ -516,6 +516,7 @@ public static class MediaInfoNative
     private delegate IntPtr MiInformDelegate(IntPtr handle, IntPtr reserved);
 
     private static IntPtr _lib;
+    private static string? _libPath;
     private static readonly object LoadGate = new();
 
     public static string? TryReadInform(string dllPath, string mediaFile)
@@ -525,37 +526,65 @@ public static class MediaInfoNative
         {
             lock (LoadGate)
             {
-                if (_lib == IntPtr.Zero && !NativeLibrary.TryLoad(dllPath, out _lib))
+                if (!string.Equals(_libPath, dllPath, StringComparison.OrdinalIgnoreCase))
+                {
+                    ReleaseLocked();
+                    if (!NativeLibrary.TryLoad(dllPath, out _lib))
+                    {
+                        _lib = IntPtr.Zero;
+                        return null;
+                    }
+                    _libPath = dllPath;
+                }
+
+                if (!NativeLibrary.TryGetExport(_lib, "MediaInfo_New", out var pNew) ||
+                    !NativeLibrary.TryGetExport(_lib, "MediaInfo_Delete", out var pDel) ||
+                    !NativeLibrary.TryGetExport(_lib, "MediaInfo_Open", out var pOpen) ||
+                    !NativeLibrary.TryGetExport(_lib, "MediaInfo_Close", out var pClose) ||
+                    !NativeLibrary.TryGetExport(_lib, "MediaInfo_Inform", out var pInform))
                     return null;
-            }
 
-            if (!NativeLibrary.TryGetExport(_lib, "MediaInfo_New", out var pNew) ||
-                !NativeLibrary.TryGetExport(_lib, "MediaInfo_Delete", out var pDel) ||
-                !NativeLibrary.TryGetExport(_lib, "MediaInfo_Open", out var pOpen) ||
-                !NativeLibrary.TryGetExport(_lib, "MediaInfo_Close", out var pClose) ||
-                !NativeLibrary.TryGetExport(_lib, "MediaInfo_Inform", out var pInform))
-                return null;
+                var miNew = Marshal.GetDelegateForFunctionPointer<MiNewDelegate>(pNew);
+                var miDel = Marshal.GetDelegateForFunctionPointer<MiDeleteDelegate>(pDel);
+                var miOpen = Marshal.GetDelegateForFunctionPointer<MiOpenDelegate>(pOpen);
+                var miClose = Marshal.GetDelegateForFunctionPointer<MiCloseDelegate>(pClose);
+                var miInform = Marshal.GetDelegateForFunctionPointer<MiInformDelegate>(pInform);
 
-            var miNew = Marshal.GetDelegateForFunctionPointer<MiNewDelegate>(pNew);
-            var miDel = Marshal.GetDelegateForFunctionPointer<MiDeleteDelegate>(pDel);
-            var miOpen = Marshal.GetDelegateForFunctionPointer<MiOpenDelegate>(pOpen);
-            var miClose = Marshal.GetDelegateForFunctionPointer<MiCloseDelegate>(pClose);
-            var miInform = Marshal.GetDelegateForFunctionPointer<MiInformDelegate>(pInform);
-
-            var handle = miNew();
-            if (handle == IntPtr.Zero) return null;
-            try
-            {
-                if (miOpen(handle, mediaFile) == IntPtr.Zero) return null;
-                var txtPtr = miInform(handle, IntPtr.Zero);
-                return txtPtr != IntPtr.Zero ? Marshal.PtrToStringUni(txtPtr) : null;
-            }
-            finally
-            {
-                try { miClose(handle); } catch { }
-                try { miDel(handle); } catch { }
+                var handle = miNew();
+                if (handle == IntPtr.Zero) return null;
+                try
+                {
+                    if (miOpen(handle, mediaFile) == IntPtr.Zero) return null;
+                    var txtPtr = miInform(handle, IntPtr.Zero);
+                    return txtPtr != IntPtr.Zero ? Marshal.PtrToStringUni(txtPtr) : null;
+                }
+                finally
+                {
+                    try { miClose(handle); } catch { }
+                    try { miDel(handle); } catch { }
+                }
             }
         }
         catch { return null; }
+    }
+
+    /// <summary>
+    /// Releases the loaded MediaInfo.dll so the file can be replaced or deleted (the DLL stays locked
+    /// for the lifetime of the process otherwise). The next TryReadInform call loads it again.
+    /// </summary>
+    public static void Unload()
+    {
+        lock (LoadGate)
+        {
+            ReleaseLocked();
+            _libPath = null;
+        }
+    }
+
+    private static void ReleaseLocked()
+    {
+        if (_lib == IntPtr.Zero) return;
+        try { NativeLibrary.Free(_lib); } catch { }
+        _lib = IntPtr.Zero;
     }
 }

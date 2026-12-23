@@ -11,7 +11,3 @@
 *.dll binary
 *.exe binary
 *.zip binary
-
-# Upstream HandBrake files are intentionally not reformatted (existing trailing spaces stay as shipped).
-HandBrake.Interop/** whitespace=-trailing-space,-blank-at-eof
-tools/handbrake/doc/** whitespace=-trailing-space,-blank-at-eof

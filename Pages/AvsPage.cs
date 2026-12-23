@@ -355,7 +355,7 @@ public sealed class AvsPage : UserControl
             if (string.IsNullOrWhiteSpace(fs.VideoPath) || !File.Exists(fs.VideoPath)) { Ui.ShowError("请先选择视频"); return; }
             var ffplay = Path.Combine(Path.GetDirectoryName(Tools.Ffmpeg) ?? "", "ffplay.exe");
             var player = File.Exists(ffplay) ? ffplay : Tools.Player;
-            if (string.IsNullOrEmpty(player)) { Ui.ShowError("未找到预览播放器，请在设置页指定 ffplay 或 mpv"); return; }
+            if (string.IsNullOrEmpty(player)) { Ui.ShowError(L.T("未找到预览播放器，请在设置 → 组件中心指定 ffplay 或 mpv")); return; }
             var vf = !string.IsNullOrWhiteSpace(_script.Text) ? _script.Text.Trim() : FilterBuilder.BuildFfmpegFilter(fs);
             try
             {
@@ -371,7 +371,7 @@ public sealed class AvsPage : UserControl
         // Script file preview (VapourSynth / AviSynth+): write isolated temp file & pass PATH (not raw text!)
         if (string.IsNullOrEmpty(Tools.Player))
         {
-            Ui.ShowError("未找到预览播放器，请在设置页指定（如 mpv / PotPlayer）。");
+            Ui.ShowError(L.T("未找到预览播放器，请在设置 → 组件中心指定（如 mpv / PotPlayer）。"));
             return;
         }
         var ext = _modeBox.SelectedIndex == 1 ? ".vpy" : ".avs";

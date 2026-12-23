@@ -296,12 +296,21 @@ public sealed partial class MainWindow : Window
         }
 
         var dlBtn = Ui.PrimaryBtn("一键下载 FFmpeg", 148);
-        var setBtn = Ui.Btn("前往设置", 96);
+        var setBtn = Ui.Btn("组件中心", 100);
         var prog = new ProgressBar { Minimum = 0, Maximum = 1, Height = 4, Visibility = Visibility.Collapsed, Margin = new Thickness(0, 4, 0, 0) };
         var dlStatus = Ui.Hint("");
         dlStatus.Visibility = Visibility.Collapsed;
 
-        setBtn.Click += (_, _) => SelectTab("settings");
+        setBtn.Click += (_, _) =>
+        {
+            SelectTab("settings");
+            // The settings page may have just been created by the selection change; scroll after layout.
+            DispatcherQueue.TryEnqueue(() =>
+            {
+                if (_pages.TryGetValue("settings", out var p) && p is Pages.SettingsPage settingsPage)
+                    settingsPage.ScrollToComponents();
+            });
+        };
         dlBtn.Click += async (_, _) =>
         {
             if (_downloadingFfmpeg)
@@ -331,13 +340,15 @@ public sealed partial class MainWindow : Window
                             : "";
                         dlStatus.Text = p.Stage + mb;
                     });
-                }, ct);
+                }, ct, App.Settings.FfmpegDownloadSource, App.Settings.FfmpegMirrorUrl);
 
                 App.Settings.FfmpegPath = exe;
                 App.Settings.FfprobePath = null;
                 App.Settings.Save();
                 Tools.Refresh(App.Settings);
                 _ = Encoders.ScanAsync(force: true);
+                if (_pages.TryGetValue("settings", out var settingsHost) && settingsHost is Pages.SettingsPage settingsPage)
+                    settingsPage.ReloadComponents();
                 RefreshFfmpegBanner();
             }
             catch (OperationCanceledException)

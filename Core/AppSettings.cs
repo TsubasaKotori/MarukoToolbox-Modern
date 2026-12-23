@@ -21,6 +21,12 @@ public sealed class AppSettings
     public string? MkvExtractPath { get; set; }
     public string? MediaInfoPath { get; set; }
 
+    // ---- 组件中心：FFmpeg 集成下载来源 ----
+    /// <summary>FFmpeg 集成下载来源："gyan" | "btbn" | "custom"。</summary>
+    public string FfmpegDownloadSource { get; set; } = "gyan";
+    /// <summary>自定义 FFmpeg 下载镜像地址（http/https，zip）。</summary>
+    public string FfmpegMirrorUrl { get; set; } = "";
+
     // ---- 引擎与性能 ----
     /// <summary>视频主引擎："ffmpeg"（默认）| "handbrake"（可选）。</summary>
     public string VideoEngine { get; set; } = "ffmpeg";
@@ -28,7 +34,7 @@ public sealed class AppSettings
     /// <summary>硬件解码模式："auto" | "none" | "d3d11va" | "cuda" | "qsv"。</summary>
     public string HardwareDecode { get; set; } = "auto";
 
-    /// <summary>任务并发数（1–4；HandBrake libhb 始终串行）。</summary>
+    /// <summary>任务并发数（1–4）。</summary>
     public int MaxConcurrentJobs { get; set; } = 1;
 
     /// <summary>外部编码进程优先级："low" | "normal" | "above_normal"。</summary>
@@ -135,6 +141,8 @@ public sealed class AppSettings
     public void Normalize()
     {
         VideoEngine = VideoEngine is "handbrake" ? "handbrake" : "ffmpeg";
+        if (string.IsNullOrWhiteSpace(FfmpegDownloadSource)) FfmpegDownloadSource = "gyan";
+        FfmpegMirrorUrl ??= "";
         MaxConcurrentJobs = Math.Clamp(MaxConcurrentJobs, 1, 4);
         BatchRetryCount = Math.Clamp(BatchRetryCount, 0, 10);
         Threads = Math.Clamp(Threads, 0, 256);
