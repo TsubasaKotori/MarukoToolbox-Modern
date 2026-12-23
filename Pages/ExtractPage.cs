@@ -39,10 +39,35 @@ public sealed class ExtractPage : UserControl
             var p = await Pick.FileAsync(Pick.MediaFilters.Concat(Pick.AudioFilters));
             if (p != null) await LoadAsync(p);
         };
+        Ui.AttachPathRowFileDrop(_fileRow, files =>
+        {
+            if (files.Count > 0) _ = LoadAsync(files[0]);
+        }, "拖放媒体文件");
         Ui.AttachFileDrop(this, files =>
         {
             if (files.Count > 0) _ = LoadAsync(files[0]);
         });
+
+        var clearFileBtn = Ui.Btn("清空", double.NaN);
+        clearFileBtn.MinWidth = 0;
+        clearFileBtn.Height = 28;
+        clearFileBtn.MinHeight = 28;
+        clearFileBtn.Padding = new Thickness(10, 0, 10, 0);
+        clearFileBtn.CornerRadius = new CornerRadius(5);
+        clearFileBtn.Click += (_, _) =>
+        {
+            CancelProbe();
+            _fileRow.Text = "";
+            AppState.Current.ExtractInput = "";
+            AppState.Current.ExtractMediaInfo = null;
+            _mi = null;
+            _streamList.Items.Clear();
+            _rows.Clear();
+            _extractBtn.IsEnabled = false;
+            _chaptersBtn.Visibility = Visibility.Collapsed;
+            _summary.Text = L.T("拖入任意视频/音频文件，自动列出所有视频、音频、字幕与附件轨道");
+            _info.Text = "";
+        };
 
         var selAll = Ui.Btn("全选", 72);
         var selAud = Ui.Btn("仅音频", 84);
@@ -67,29 +92,66 @@ public sealed class ExtractPage : UserControl
             (Ui.Auto(), _extractBtn));
 
         Content = Ui.Page(
-            Ui.Group("文件", Ui.VStack(6, _fileRow, _summary)),
+            Ui.Group("文件", Ui.VStack(6, _fileRow, _summary), null, clearFileBtn),
             Ui.Group("轨道抽取", Ui.VStack(8, _streamList, toolbar, _info),
                 "自动识别每条轨道的编码与语言并匹配正确扩展名（.aac/.flac/.opus/.ass/.srt/.sup/字体附件），无损直出到源目录。"));
 
-        AppState.Current.ExtractInputRequested += OnExternalInput;
-        Unloaded += (_, _) =>
-        {
-            AppState.Current.ExtractInputRequested -= OnExternalInput;
-            _probeCts?.Cancel();
-            _probeCts?.Dispose();
-        };
+        SubscribeEvents();
+        Loaded += OnLoaded;
+        Unloaded += OnUnloaded;
 
         if (st.ExtractMediaInfo != null) RenderStreams(st.ExtractMediaInfo);
         else if (!string.IsNullOrWhiteSpace(st.ExtractInput) && File.Exists(st.ExtractInput))
             _ = LoadAsync(st.ExtractInput);
     }
 
+    private bool _subscribed;
+
+    private void SubscribeEvents()
+    {
+        if (_subscribed) return;
+        _subscribed = true;
+        AppState.Current.ExtractInputRequested += OnExternalInput;
+    }
+
+    private void OnLoaded(object sender, RoutedEventArgs e)
+    {
+        SubscribeEvents();
+        var pending = AppState.Current.ExtractInput;
+        if (!string.IsNullOrWhiteSpace(pending) &&
+            !string.Equals(_fileRow.Text, pending, StringComparison.OrdinalIgnoreCase) &&
+            File.Exists(pending))
+        {
+            _ = LoadAsync(pending);
+        }
+    }
+
+    private void OnUnloaded(object sender, RoutedEventArgs e)
+    {
+        if (_subscribed)
+        {
+            _subscribed = false;
+            AppState.Current.ExtractInputRequested -= OnExternalInput;
+        }
+        CancelProbe();
+    }
+
+    private void CancelProbe()
+    {
+        var cts = _probeCts;
+        _probeCts = null;
+        if (cts != null)
+        {
+            try { cts.Cancel(); } catch { }
+            cts.Dispose();
+        }
+    }
+
     private void OnExternalInput(string path) => DispatcherQueue.TryEnqueue(() => _ = LoadAsync(path));
 
     private async Task LoadAsync(string path)
     {
-        _probeCts?.Cancel();
-        _probeCts?.Dispose();
+        CancelProbe();
         _probeCts = new CancellationTokenSource();
         var ct = _probeCts.Token;
 
@@ -153,6 +215,7 @@ public sealed class ExtractPage : UserControl
         if (_mi == null || !File.Exists(_mi.Path)) { Ui.ShowError("请先选择视频"); return; }
         var selected = _rows.Where(r => r.Box.IsChecked == true).Select(r => r.Stream).ToList();
         if (selected.Count == 0) { Ui.ShowError("请至少勾选一条要抽取的轨道"); return; }
+        if (!Ui.CheckFfmpegAvailable()) return;
 
         var src = _mi.Path;
         var dir = Path.GetDirectoryName(src) ?? "";

@@ -46,6 +46,7 @@ public sealed class JobContext
     public Action<double> Progress = _ => { };
     public Action<JobProgress> Detailed = _ => { };
     public Action<string> Title = _ => { };
+    public Action<string> OutputPathChanged = _ => { };
     public CancellationToken Token { get; internal set; }
     internal ProcessController Controller { get; } = new();
 
@@ -332,7 +333,7 @@ public sealed class QueueItem : ObservableObject
     public string Id { get; } = Guid.NewGuid().ToString("N")[..8];
     public string Title { get => _title; set => SetProperty(ref _title, value); }
     public string FileName { get; init; } = "";
-    public string OutputPath { get; init; } = "";
+    public string OutputPath { get; set; } = "";
     public string EngineTag { get; init; } = "FFmpeg";
     public string CommandPreview { get; init; } = "";
     public string LogPath { get; internal set; } = "";
@@ -662,6 +663,7 @@ public sealed class TaskQueue : ObservableObject
 
         ctx.Log = WriteLog;
         ctx.Title = t => OnUi(() => { item.Title = t; NotifySummary(); });
+        ctx.OutputPathChanged = p => OnUi(() => { item.OutputPath = p; NotifySummary(); });
 
         var lastUiTick = Environment.TickCount64;
         void ReportProgress(JobProgress info)

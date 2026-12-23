@@ -192,6 +192,7 @@ public sealed class TaskQueueWindow : Window
         Activated += OnWindowActivated;
 
         SyncModeAndContent(focusItem: TaskQueue.Current.SelectedItem ?? TaskQueue.Current.Items.FirstOrDefault());
+        InitializeWindowBounds();
     }
 
     private void BuildLayout()
@@ -230,7 +231,7 @@ public sealed class TaskQueueWindow : Window
         _singleHeader.Children.Add(_singleError);
 
         // ---- Single-task footer ----
-        _singleCopyCmdBtn.Click += (_, _) => CopyCommand(_singleBoundItem);
+        _singleCopyCmdBtn.Click += (_, _) => CopyCommand(_singleCopyCmdBtn, _singleBoundItem);
         _singleOpenLogBtn.Click += (_, _) => OpenLog(_singleBoundItem);
         _singleOpenDirBtn.Click += (_, _) => { if (_singleBoundItem != null) Runner.RevealInExplorer(_singleBoundItem.OutputPath); };
         _singlePauseBtn.Click += (_, _) => { if (_singleBoundItem != null) TaskQueue.Current.TogglePause(_singleBoundItem); };
@@ -277,7 +278,7 @@ public sealed class TaskQueueWindow : Window
         _multiQueueHost.Children.Add(_queueListView);
 
         // ---- Multi-task log header ----
-        _multiCopyCmdBtn.Click += (_, _) => CopyCommand(_logSubscribedItem);
+        _multiCopyCmdBtn.Click += (_, _) => CopyCommand(_multiCopyCmdBtn, _logSubscribedItem);
         _multiOpenLogBtn.Click += (_, _) => OpenLog(_logSubscribedItem);
         _logHeaderText.VerticalAlignment = VerticalAlignment.Center;
         _logHeaderText.TextTrimming = TextTrimming.CharacterEllipsis;
@@ -395,13 +396,21 @@ public sealed class TaskQueueWindow : Window
         try { Close(); } catch { }
     }
 
-    private void RestoreAndBringToFront()
+    public void RestoreAndBringToFront()
     {
+        if (_closed) return;
         try
         {
+            if (_hwnd == IntPtr.Zero)
+                _hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
+
             if (AppWindow.Presenter is OverlappedPresenter op && op.State == OverlappedPresenterState.Minimized)
                 op.Restore();
+
             Activate();
+            AppWindow.MoveInZOrderAtTop();
+            if (_hwnd != IntPtr.Zero)
+                SetForegroundWindow(_hwnd);
         }
         catch { }
     }
@@ -410,7 +419,7 @@ public sealed class TaskQueueWindow : Window
     // Window sizing & centering relative to MainWindow
     // =========================================================================
 
-    private void OnWindowActivated(object sender, WindowActivatedEventArgs args)
+    private void InitializeWindowBounds()
     {
         if (_sizedOnce || _closed) return;
         _sizedOnce = true;
@@ -418,9 +427,31 @@ public sealed class TaskQueueWindow : Window
 
         bool multi = TaskQueue.Current.Items.Count > 1;
         _sizedForMulti = multi;
-        ApplyMinimumSize();
-        SizeAndCenter(multi ? MultiLogicalWidth : SingleLogicalWidth, multi ? MultiLogicalHeight : SingleLogicalHeight);
+        var scale = GetTargetScale();
+        ApplyMinimumSize(scale);
+        SizeAndCenter(multi ? MultiLogicalWidth : SingleLogicalWidth, multi ? MultiLogicalHeight : SingleLogicalHeight, scale);
+    }
+
+    private void OnWindowActivated(object sender, WindowActivatedEventArgs args)
+    {
+        if (_closed) return;
+        if (!_sizedOnce) InitializeWindowBounds();
         UpdateTaskbarProgress();
+    }
+
+    private double GetTargetScale()
+    {
+        try
+        {
+            var ownerHwnd = WinRT.Interop.WindowNative.GetWindowHandle(_owner);
+            if (ownerHwnd != IntPtr.Zero)
+            {
+                uint ownerDpi = GetDpiForWindow(ownerHwnd);
+                if (ownerDpi > 0) return ownerDpi / 96.0;
+            }
+        }
+        catch { }
+        return GetWindowScale();
     }
 
     private double GetWindowScale()
@@ -435,24 +466,24 @@ public sealed class TaskQueueWindow : Window
         return _root.XamlRoot?.RasterizationScale is > 0 and var r ? r : 1.0;
     }
 
-    private void ApplyMinimumSize()
+    private void ApplyMinimumSize(double? scaleOverride = null)
     {
         try
         {
             if (AppWindow.Presenter is not OverlappedPresenter op) return;
             op.IsResizable = true;
-            var scale = GetWindowScale();
+            var scale = scaleOverride ?? GetWindowScale();
             op.PreferredMinimumWidth = (int)Math.Round(MinLogicalWidth * scale);
             op.PreferredMinimumHeight = (int)Math.Round(MinLogicalHeight * scale);
         }
         catch { }
     }
 
-    private void SizeAndCenter(int logicalW, int logicalH)
+    private void SizeAndCenter(int logicalW, int logicalH, double? scaleOverride = null)
     {
         try
         {
-            var scale = GetWindowScale();
+            var scale = scaleOverride ?? GetWindowScale();
             var work = DisplayArea.GetFromWindowId(_owner.AppWindow.Id, DisplayAreaFallback.Primary).WorkArea;
             int w = Math.Min((int)Math.Round(logicalW * scale), Math.Max(360, work.Width - 32));
             int h = Math.Min((int)Math.Round(logicalH * scale), Math.Max(300, work.Height - 32));
@@ -474,9 +505,7 @@ public sealed class TaskQueueWindow : Window
             x = Math.Clamp(x, work.X, work.X + Math.Max(0, work.Width - w));
             y = Math.Clamp(y, work.Y, work.Y + Math.Max(0, work.Height - h));
 
-            AppWindow.Move(new PointInt32(x, y));
-            AppWindow.Resize(new SizeInt32(w, h));
-            if (!AppWindow.IsVisible) AppWindow.Show();
+            AppWindow.MoveAndResize(new RectInt32(x, y, w, h));
         }
         catch (Exception ex) { App.Trace("TaskQueueWindow sizing failed: " + ex.Message); }
     }
@@ -921,7 +950,7 @@ public sealed class TaskQueueWindow : Window
         _multiCopyCmdBtn.IsEnabled = !string.IsNullOrEmpty(item.CommandPreview);
         _multiOpenLogBtn.IsEnabled = !string.IsNullOrEmpty(item.LogPath);
 
-        FlushBatch(item.SnapshotLogs());
+        FlushBatch(item.SnapshotLogs(), forceScrollToEnd: true);
     }
 
     private void OnSelectedLogAppended(string line)
@@ -957,9 +986,11 @@ public sealed class TaskQueueWindow : Window
         }
     }
 
-    private void FlushBatch(IReadOnlyList<string> batch)
+    private void FlushBatch(IReadOnlyList<string> batch, bool forceScrollToEnd = false)
     {
         if (batch.Count == 0 || _closed) return;
+
+        bool shouldAutoScroll = forceScrollToEnd || IsLogNearBottom();
 
         var grouped = new StringBuilder();
         int currentKind = -1; // 0=normal, 1=warn, 2=error
@@ -1000,10 +1031,30 @@ public sealed class TaskQueueWindow : Window
         }
         EmitGroup();
 
-        if (lastAdded != null)
+        if (lastAdded != null && shouldAutoScroll)
         {
             try { _logListView.ScrollIntoView(lastAdded); } catch { }
         }
+    }
+
+    private bool IsLogNearBottom()
+    {
+        var sv = FindDescendant<ScrollViewer>(_logListView);
+        if (sv == null || sv.ScrollableHeight <= 1) return true;
+        return sv.VerticalOffset >= sv.ScrollableHeight - 48;
+    }
+
+    private static T? FindDescendant<T>(DependencyObject root) where T : DependencyObject
+    {
+        int count = VisualTreeHelper.GetChildrenCount(root);
+        for (int i = 0; i < count; i++)
+        {
+            var child = VisualTreeHelper.GetChild(root, i);
+            if (child is T match) return match;
+            var nested = FindDescendant<T>(child);
+            if (nested != null) return nested;
+        }
+        return null;
     }
 
     private static int ClassifyLogLine(string line)
@@ -1028,10 +1079,13 @@ public sealed class TaskQueueWindow : Window
     // Actions & Safe close confirmation
     // =========================================================================
 
-    private static void CopyCommand(QueueItem? item)
+    private static void CopyCommand(Button btn, QueueItem? item)
     {
         if (item is { CommandPreview.Length: > 0 })
+        {
             Ui.CopyToClipboard(item.CommandPreview);
+            Ui.FlashButtonText(btn, "已复制");
+        }
     }
 
     private static void OpenLog(QueueItem? item)
@@ -1164,4 +1218,8 @@ public sealed class TaskQueueWindow : Window
 
     [DllImport("user32.dll")]
     private static extern uint GetDpiForWindow(IntPtr hwnd);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool SetForegroundWindow(IntPtr hWnd);
 }

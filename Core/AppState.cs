@@ -43,6 +43,8 @@ public sealed class AppState : ObservableObject
     public string ClipStart { get; set; } = "00:00:00";
     public string ClipEnd { get; set; } = "00:00:20";
     public MediaInfo? ClipMediaInfo { get; set; }
+    public string RotateInput { get; set; } = "";
+    public string RotateOutput { get; set; } = "";
     public string GifInput { get; set; } = "";
     public string GifOutput { get; set; } = "";
     public string ShrinkInput { get; set; } = "";

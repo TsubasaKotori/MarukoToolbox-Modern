@@ -70,29 +70,50 @@ public sealed class MediaInfoPage : UserControl
         _sendVideoBtn.Click += (_, _) => { if (!string.IsNullOrEmpty(_current)) { AppState.Current.SendToVideo(_current); App.Window?.SelectTab("video"); } };
         _sendExtractBtn.Click += (_, _) => { if (!string.IsNullOrEmpty(_current)) { AppState.Current.SendToExtract(_current); App.Window?.SelectTab("extract"); } };
         _sendClipBtn.Click += (_, _) => { if (!string.IsNullOrEmpty(_current)) { AppState.Current.SendToClip(_current); App.Window?.SelectTab("common"); } };
-        _copyBtn.Click += (_, _) => Ui.CopyToClipboard(_plain);
-        _copyMdBtn.Click += (_, _) => Ui.CopyToClipboard(_markdown);
+        _copyBtn.Click += (_, _) => { Ui.CopyToClipboard(_plain); Ui.FlashButtonText(_copyBtn, "已复制"); };
+        _copyMdBtn.Click += (_, _) => { Ui.CopyToClipboard(_markdown); Ui.FlashButtonText(_copyMdBtn, "已复制"); };
         _playBtn.Click += (_, _) => Play();
+
+        Ui.AttachPathRowFileDrop(_fileRow, files => { if (files.Count > 0) _ = ShowAsync(files[0]); }, "拖放媒体文件");
+
+        var clearBtn = Ui.Btn("清空", double.NaN);
+        clearBtn.MinWidth = 0;
+        clearBtn.Height = 28;
+        clearBtn.MinHeight = 28;
+        clearBtn.Padding = new Thickness(10, 0, 10, 0);
+        clearBtn.CornerRadius = new CornerRadius(5);
+        clearBtn.Click += (_, _) =>
+        {
+            CancelProbe();
+            _current = "";
+            _plain = "";
+            _markdown = "";
+            AppState.Current.MediaInfoPath = "";
+            AppState.Current.MediaInfoData = null;
+            _settingText = true;
+            _fileRow.Text = "";
+            _settingText = false;
+            _sections.Children.Clear();
+            ShowEmpty();
+        };
 
         var root = new Grid { Padding = new Thickness(20, 14, 20, 20), RowSpacing = 12 };
         root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         root.RowDefinitions.Add(new RowDefinition { Height = Ui.Star() });
 
-        var fileGroup = Ui.Group("文件", Ui.VStack(6, _fileRow, _badgeRow));
+        var fileGroup = Ui.Group("文件", Ui.VStack(6, _fileRow, _badgeRow), null, clearBtn);
 
         var treeHost = new Grid();
         treeHost.Children.Add(_scroll);
         treeHost.Children.Add(_empty);
 
-        var bottomBar = new Grid { ColumnSpacing = 8, Margin = new Thickness(0, 6, 0, 0) };
-        bottomBar.ColumnDefinitions.Add(new ColumnDefinition { Width = Ui.Star() });
-        bottomBar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        var leftBtns = Ui.HStack(6, _sendVideoBtn, _sendExtractBtn, _sendClipBtn);
-        var rightBtns = Ui.HStack(6, _copyBtn, _copyMdBtn, _playBtn);
-        Grid.SetColumn(leftBtns, 0);
-        Grid.SetColumn(rightBtns, 1);
-        bottomBar.Children.Add(leftBtns);
-        bottomBar.Children.Add(rightBtns);
+        var bottomBar = Ui.VStack(6,
+            Ui.HStack(6, _sendVideoBtn, _sendExtractBtn, _sendClipBtn),
+            Ui.Row(8,
+                (Ui.Auto(), Ui.HStack(6, _copyBtn, _copyMdBtn)),
+                (Ui.Star(), new Border()),
+                (Ui.Auto(), _playBtn)));
+        bottomBar.Margin = new Thickness(0, 6, 0, 0);
 
         var infoBody = new Grid { RowSpacing = 6 };
         infoBody.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
@@ -120,7 +141,7 @@ public sealed class MediaInfoPage : UserControl
 
         Content = root;
         Ui.AttachFileDrop(this, files => { if (files.Count > 0) _ = ShowAsync(files[0]); });
-        Unloaded += (_, _) => { _probeCts?.Cancel(); _probeCts?.Dispose(); };
+        Unloaded += (_, _) => CancelProbe();
 
         if (AppState.Current.MediaInfoData is { } cached && File.Exists(cached.Path))
         {
@@ -155,11 +176,21 @@ public sealed class MediaInfoPage : UserControl
         SetButtonsEnabled(false);
     }
 
+    private void CancelProbe()
+    {
+        var cts = _probeCts;
+        _probeCts = null;
+        if (cts != null)
+        {
+            try { cts.Cancel(); } catch { }
+            cts.Dispose();
+        }
+    }
+
     public async Task ShowAsync(string file)
     {
         var ver = Interlocked.Increment(ref _requestVersion);
-        _probeCts?.Cancel();
-        _probeCts?.Dispose();
+        CancelProbe();
         _probeCts = new CancellationTokenSource();
         var ct = _probeCts.Token;
 

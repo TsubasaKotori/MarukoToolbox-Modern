@@ -154,22 +154,56 @@ public sealed class VideoPage : UserControl
     private string SelectedEncoderLabel => (_encoder.SelectedItem as ComboBoxItem)?.Tag as string ?? Encoders.Catalog[0].Label;
     private string SelectedContainer => (_container.SelectedItem as ComboBoxItem)?.Tag as string ?? "mp4";
 
+    private bool _subscribed;
+
     public VideoPage()
     {
         Build();
+        SubscribeEvents();
+        Loaded += OnLoaded;
+        Unloaded += OnUnloaded;
+    }
+
+    private void SubscribeEvents()
+    {
+        if (_subscribed) return;
+        _subscribed = true;
         Encoders.CapabilitiesUpdated += OnCapabilitiesUpdated;
         AppState.Current.VideoInputRequested += OnExternalVideoInput;
         AppState.Current.VideoFilterRequested += OnExternalVideoFilter;
         _batch.CollectionChanged += OnBatchCollectionChanged;
-        Unloaded += OnUnloaded;
+    }
+
+    private void OnLoaded(object sender, RoutedEventArgs e)
+    {
+        SubscribeEvents();
+        var st = AppState.Current;
+        if (!string.Equals(_extraFilterBox.Text, st.VideoExtraFilter, StringComparison.Ordinal))
+        {
+            _extraFilterBox.Text = st.VideoExtraFilter;
+            if (!string.IsNullOrWhiteSpace(st.VideoExtraFilter)) MarkCustomMode();
+        }
+        if (!string.IsNullOrWhiteSpace(st.VideoInput) &&
+            !string.Equals(_in.Text, st.VideoInput, StringComparison.OrdinalIgnoreCase))
+        {
+            if (_isBatchMode) SetMode(false, save: false);
+            SetInput(st.VideoInput);
+        }
+        RefreshEncoderList(keepCurrent: true);
+        EnsureValidCompatibilityAndRefresh();
+        UpdateBatchUi();
     }
 
     private void OnUnloaded(object sender, RoutedEventArgs e)
     {
-        Encoders.CapabilitiesUpdated -= OnCapabilitiesUpdated;
-        AppState.Current.VideoInputRequested -= OnExternalVideoInput;
-        AppState.Current.VideoFilterRequested -= OnExternalVideoFilter;
-        _batch.CollectionChanged -= OnBatchCollectionChanged;
+        if (_subscribed)
+        {
+            _subscribed = false;
+            Encoders.CapabilitiesUpdated -= OnCapabilitiesUpdated;
+            AppState.Current.VideoInputRequested -= OnExternalVideoInput;
+            AppState.Current.VideoFilterRequested -= OnExternalVideoFilter;
+            _batch.CollectionChanged -= OnBatchCollectionChanged;
+        }
         _probeCts?.Cancel();
         _probeCts?.Dispose();
         _probeCts = null;
@@ -479,6 +513,23 @@ public sealed class VideoPage : UserControl
         _batchRows.ItemsSource = _batch;
         _batchRows.ItemTemplate = new BatchRowFactory(this);
 
+        Ui.AttachPathRowFileDrop(_in, files =>
+        {
+            if (files.Count == 0) return;
+            if (files.Count > 1)
+            {
+                SetMode(true, save: true);
+                AddBatchFiles(files);
+                return;
+            }
+            SetInput(files[0]);
+        }, "拖放视频文件");
+        Ui.AttachPathRowFileDrop(_sub, files =>
+        {
+            var sub = files.FirstOrDefault(f => Pick.MatchesExtension(f, Pick.SubFilters));
+            if (sub != null) _sub.Text = sub;
+        }, "拖放字幕文件");
+
         var listFrame = new Border
         {
             Style = S.AppStyle("ListSurfaceBorderStyle"),
@@ -666,7 +717,12 @@ public sealed class VideoPage : UserControl
             (Ui.Auto(), Ui.Label("字幕轨")), (Ui.Star(), _subTrack)));
         rangeRows.Children.Add(Ui.Row(8,
             (Ui.Px(lbl), Ui.Label("画质与滤镜")),
-            (Ui.Star(), Ui.HStack(12, _hdrToSdr, _deinterlace, _cropBox, detectCropBtn))));
+            (Ui.Star(), Ui.HStack(14, _hdrToSdr, _deinterlace))));
+        rangeRows.Children.Add(Ui.Row(8,
+            (Ui.Px(lbl), Ui.Label("裁剪")),
+            (Ui.Px(180), _cropBox),
+            (Ui.Auto(), detectCropBtn),
+            (Ui.Star(), new Border())));
         rangeRows.Children.Add(Ui.Row(8,
             (Ui.Px(lbl), Ui.Label("-vf 滤镜")),
             (Ui.Star(), _extraFilterBox)));
@@ -701,6 +757,7 @@ public sealed class VideoPage : UserControl
         {
             UpdateCommandPreview();
             Ui.CopyToClipboard(_cmdPreviewBox.Text);
+            Ui.FlashButtonText(copyCmdBtn, "已复制");
         };
 
         _summary.VerticalAlignment = VerticalAlignment.Center;
@@ -1179,12 +1236,15 @@ public sealed class VideoPage : UserControl
                 if (!p.BuiltIn)
                 {
                     var delBtn = Ui.IconBtn("\uE74D", "删除预设", 28, 12);
-                    delBtn.Click += (_, _) =>
+                    delBtn.Click += async (_, _) =>
                     {
+                        _presetFlyout.Hide();
+                        if (!await Ui.ShowConfirmAsync("删除预设", L.F("确定删除自定义预设「{0}」吗？", "Delete custom preset “{0}”?", p.Name), "删除", "取消"))
+                            return;
                         if (Presets.DeleteCustom(p.Name))
                         {
+                            _presets = Presets.LoadAll();
                             if (selected) MarkCustomMode(clearLastApplied: true);
-                            PopulatePresetFlyout();
                         }
                     };
                     var wrap = new Grid { ColumnSpacing = 4 };
@@ -1445,9 +1505,11 @@ public sealed class VideoPage : UserControl
         UpdatePresetBarVisuals();
     }
 
-    private void OnDeletePreset(object sender, RoutedEventArgs e)
+    private async void OnDeletePreset(object sender, RoutedEventArgs e)
     {
         if (_activePreset is not { BuiltIn: false } p) return;
+        if (!await Ui.ShowConfirmAsync("删除预设", L.F("确定删除自定义预设「{0}」吗？", "Delete custom preset “{0}”?", p.Name), "删除", "取消"))
+            return;
         if (Presets.DeleteCustom(p.Name))
         {
             _presets = Presets.LoadAll();
@@ -1781,10 +1843,15 @@ public sealed class VideoPage : UserControl
             _srcRatio = v.Height > 0 ? (double)v.Width / v.Height : 0;
             if (v.Width > 0 && v.Height > 0)
             {
-                _syncResolution = true;
-                _width.Value = v.Width;
-                _height.Value = v.Height;
-                _syncResolution = false;
+                // Only populate width/height from source video when "Keep resolution" is enabled;
+                // never silently overwrite a user's explicit target size (e.g. 1080p downscale preset).
+                if (_keep.IsChecked == true)
+                {
+                    _syncResolution = true;
+                    _width.Value = v.Width;
+                    _height.Value = v.Height;
+                    _syncResolution = false;
+                }
                 if (_lockRatio.IsChecked == true) _lockedRatio = _srcRatio;
                 UpdateLockLabel();
             }
@@ -1813,6 +1880,7 @@ public sealed class VideoPage : UserControl
             Ui.ShowError("请先选择视频");
             return;
         }
+        if (!Ui.CheckFfmpegAvailable()) return;
         if (sender is Button b) b.IsEnabled = false;
         try
         {
@@ -1970,21 +2038,10 @@ public sealed class VideoPage : UserControl
 
     private async Task OnEncodeAsync()
     {
-        if (Ui.WarnIfInvalid(_in.Text, "视频")) return;
-        if (!File.Exists(_in.Text)) { Ui.ShowError(L.T("找不到程序：") + _in.Text); return; }
-        if (Ui.WarnIfInvalid(_out.Text, "输出")) return;
-        if (string.Equals(Path.GetFullPath(_in.Text), Path.GetFullPath(_out.Text), StringComparison.OrdinalIgnoreCase))
-        {
-            Ui.ShowError("输出文件不能与输入文件相同");
-            return;
-        }
+        if (!Ui.ValidateIoPaths(_in.Text, _out.Text, "视频", "输出")) return;
 
         bool useHandBrake = _engine.SelectedIndex == 1;
-        if (!useHandBrake && !Tools.HasFfmpeg)
-        {
-            Ui.ShowError(L.T("未找到 ffmpeg，请在设置页一键下载或指定路径。"));
-            return;
-        }
+        if (!useHandBrake && !Ui.CheckFfmpegAvailable()) return;
 
         var job = BuildVideoJob(_in.Text, _out.Text, _sub.Text, _mediaInfo);
         var check = Cmd.ValidateCompatibility(job.Encoder, job.Container, _audioMode.SelectedItem as string ?? "", job.SubtitleMode, job.SubtitleFile);
@@ -2062,11 +2119,7 @@ public sealed class VideoPage : UserControl
         if (_batch.Count == 0) { Ui.ShowError("批量列表是空的：先把视频拖进列表，或点「添加」。"); return; }
 
         bool useHandBrake = _engine.SelectedIndex == 1;
-        if (!useHandBrake && !Tools.HasFfmpeg)
-        {
-            Ui.ShowError(L.T("未找到 ffmpeg，请在设置页一键下载或指定路径。"));
-            return;
-        }
+        if (!useHandBrake && !Ui.CheckFfmpegAvailable()) return;
 
         var files = _batch.Where(File.Exists).ToArray();
         if (files.Length == 0) { Ui.ShowError("列表里的文件都不存在或已被移动。"); return; }

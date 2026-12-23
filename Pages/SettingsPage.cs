@@ -39,6 +39,7 @@ public sealed class SettingsPage : UserControl
     private readonly TextBlock _info = Ui.Hint("");
 
     private bool _downloading;
+    private bool _suppressAutoSave;
 
     public SettingsPage()
     {
@@ -74,12 +75,38 @@ public sealed class SettingsPage : UserControl
             _info.Text = L.F("外观已切换：{0}", "Theme: {0}", L.T(picked));
         };
 
-        _ffmpeg.Button.Click += async (_, _) => { var p = await Pick.FileAsync(new[] { ".exe" }); if (p != null) _ffmpeg.Text = p; };
-        _ffprobe.Button.Click += async (_, _) => { var p = await Pick.FileAsync(new[] { ".exe" }); if (p != null) _ffprobe.Text = p; };
-        _player.Button.Click += async (_, _) => { var p = await Pick.FileAsync(new[] { ".exe" }); if (p != null) _player.Text = p; };
-        _mkvmerge.Button.Click += async (_, _) => { var p = await Pick.FileAsync(new[] { ".exe" }); if (p != null) _mkvmerge.Text = p; };
-        _hbCli.Button.Click += async (_, _) => { var p = await Pick.FileAsync(new[] { ".exe" }); if (p != null) _hbCli.Text = p; };
-        _mediaInfo.Button.Click += async (_, _) => { var p = await Pick.FileAsync(new[] { ".dll" }); if (p != null) _mediaInfo.Text = p; };
+        _ffmpeg.Button.Click += async (_, _) => { var p = await Pick.FileAsync(new[] { ".exe" }); if (p != null) { _ffmpeg.Text = p; Save(refreshTools: true); } };
+        _ffprobe.Button.Click += async (_, _) => { var p = await Pick.FileAsync(new[] { ".exe" }); if (p != null) { _ffprobe.Text = p; Save(refreshTools: true); } };
+        _player.Button.Click += async (_, _) => { var p = await Pick.FileAsync(new[] { ".exe" }); if (p != null) { _player.Text = p; Save(refreshTools: true); } };
+        _mkvmerge.Button.Click += async (_, _) => { var p = await Pick.FileAsync(new[] { ".exe" }); if (p != null) { _mkvmerge.Text = p; Save(refreshTools: true); } };
+        _hbCli.Button.Click += async (_, _) => { var p = await Pick.FileAsync(new[] { ".exe" }); if (p != null) { _hbCli.Text = p; Save(refreshTools: true); } };
+        _mediaInfo.Button.Click += async (_, _) => { var p = await Pick.FileAsync(new[] { ".dll" }); if (p != null) { _mediaInfo.Text = p; Save(refreshTools: true); } };
+
+        // Immediate auto-save on every preference control so toggling a switch or dropdown takes effect right away
+        _engine.SelectionChanged += (_, _) => AutoSave();
+        _hwdec.SelectionChanged += (_, _) => AutoSave();
+        _priority.SelectionChanged += (_, _) => AutoSave();
+        _postAction.SelectionChanged += (_, _) => AutoSave();
+        _concurrent.ValueChanged += (_, _) => AutoSave();
+        _threads.ValueChanged += (_, _) => AutoSave();
+        _retry.ValueChanged += (_, _) => AutoSave();
+        _cleanupTemp.Toggled += (_, _) => AutoSave();
+        _customArgs.LostFocus += (_, _) =>
+        {
+            if (!string.Equals(_customArgs.Text.Trim(), App.Settings.CustomFfmpegArgs, StringComparison.Ordinal))
+                AutoSave();
+        };
+        foreach (var pr in new[] { _ffmpeg, _ffprobe, _player, _mkvmerge, _hbCli, _mediaInfo })
+        {
+            pr.Box.LostFocus += (_, _) =>
+            {
+                if (ToolPathsChanged()) AutoSave(refreshTools: true);
+            };
+            Ui.AttachPathRowFileDrop(pr, files =>
+            {
+                if (files.Count > 0) { pr.Text = files[0]; Save(refreshTools: true); }
+            }, "拖放程序文件");
+        }
 
         var dlBtn = Tools.HasFfmpeg ? Ui.Btn("下载 FFmpeg", 128) : Ui.AccentBtn("下载 FFmpeg", 128);
         dlBtn.Click += async (_, _) => await DownloadFfmpegAsync(dlBtn);
@@ -188,36 +215,41 @@ public sealed class SettingsPage : UserControl
 
     private void LoadFromSettings()
     {
-        var s = App.Settings;
-        _lang.SelectedItem = s.Language == L.English ? L.English : L.Chinese;
-        _theme.SelectedItem = _theme.Items.Contains(s.Theme) ? s.Theme : "跟随系统";
-
-        _ffmpeg.Text = s.FfmpegPath ?? "";
-        _ffprobe.Text = s.FfprobePath ?? "";
-        _player.Text = s.PlayerPath ?? "";
-        _mkvmerge.Text = s.MkvMergePath ?? "";
-        _hbCli.Text = s.HandBrakePath ?? "";
-        _mediaInfo.Text = s.MediaInfoPath ?? "";
-
-        _engine.SelectedIndex = s.VideoEngine == "handbrake" ? 1 : 0;
-        var hwIdx = Array.IndexOf(new[] { "auto", "none", "d3d11va", "cuda", "qsv" }, s.HardwareDecode);
-        _hwdec.SelectedIndex = hwIdx >= 0 ? hwIdx : 0;
-        _concurrent.Value = s.MaxConcurrentJobs;
-        _priority.SelectedIndex = s.ProcessPriority switch { "low" => 0, "above_normal" => 2, _ => 1 };
-        _threads.Value = s.Threads;
-        _customArgs.Text = s.CustomFfmpegArgs;
-
-        _postAction.SelectedIndex = s.PostJobAction switch
+        _suppressAutoSave = true;
+        try
         {
-            "open_folder" => 1,
-            "sound" => 2,
-            "shutdown" => 3,
-            "sleep" => 4,
-            _ => 0,
-        };
-        _retry.Value = s.BatchRetryCount;
-        _cleanupTemp.IsOn = s.CleanupTempOnExit;
-        RefreshComponentStatus();
+            var s = App.Settings;
+            _lang.SelectedItem = s.Language == L.English ? L.English : L.Chinese;
+            _theme.SelectedItem = _theme.Items.Contains(s.Theme) ? s.Theme : "跟随系统";
+
+            _ffmpeg.Text = s.FfmpegPath ?? "";
+            _ffprobe.Text = s.FfprobePath ?? "";
+            _player.Text = s.PlayerPath ?? "";
+            _mkvmerge.Text = s.MkvMergePath ?? "";
+            _hbCli.Text = s.HandBrakePath ?? "";
+            _mediaInfo.Text = s.MediaInfoPath ?? "";
+
+            _engine.SelectedIndex = s.VideoEngine == "handbrake" ? 1 : 0;
+            var hwIdx = Array.IndexOf(new[] { "auto", "none", "d3d11va", "cuda", "qsv" }, s.HardwareDecode);
+            _hwdec.SelectedIndex = hwIdx >= 0 ? hwIdx : 0;
+            _concurrent.Value = s.MaxConcurrentJobs;
+            _priority.SelectedIndex = s.ProcessPriority switch { "low" => 0, "above_normal" => 2, _ => 1 };
+            _threads.Value = s.Threads;
+            _customArgs.Text = s.CustomFfmpegArgs;
+
+            _postAction.SelectedIndex = s.PostJobAction switch
+            {
+                "open_folder" => 1,
+                "sound" => 2,
+                "shutdown" => 3,
+                "sleep" => 4,
+                _ => 0,
+            };
+            _retry.Value = s.BatchRetryCount;
+            _cleanupTemp.IsOn = s.CleanupTempOnExit;
+            RefreshComponentStatus();
+        }
+        finally { _suppressAutoSave = false; }
     }
 
     private void RefreshComponentStatus()
@@ -267,7 +299,24 @@ public sealed class SettingsPage : UserControl
         }
     }
 
-    private void Save()
+    private bool ToolPathsChanged()
+    {
+        var s = App.Settings;
+        return !string.Equals(NullIfBlank(_ffmpeg.Text), s.FfmpegPath, StringComparison.Ordinal)
+            || !string.Equals(NullIfBlank(_ffprobe.Text), s.FfprobePath, StringComparison.Ordinal)
+            || !string.Equals(NullIfBlank(_player.Text), s.PlayerPath, StringComparison.Ordinal)
+            || !string.Equals(NullIfBlank(_mkvmerge.Text), s.MkvMergePath, StringComparison.Ordinal)
+            || !string.Equals(NullIfBlank(_hbCli.Text), s.HandBrakePath, StringComparison.Ordinal)
+            || !string.Equals(NullIfBlank(_mediaInfo.Text), s.MediaInfoPath, StringComparison.Ordinal);
+    }
+
+    private void AutoSave(bool refreshTools = false)
+    {
+        if (_suppressAutoSave) return;
+        Save(refreshTools, quiet: true);
+    }
+
+    private void Save(bool refreshTools = true, bool quiet = false)
     {
         var s = App.Settings;
         s.FfmpegPath = NullIfBlank(_ffmpeg.Text);
@@ -296,11 +345,16 @@ public sealed class SettingsPage : UserControl
         s.CleanupTempOnExit = _cleanupTemp.IsOn;
         s.Save();
 
-        Tools.Refresh(s);
-        _ = Encoders.ScanAsync(force: true);
-        App.Window?.RefreshFfmpegBanner();
-        RefreshComponentStatus();
-        _info.Text = L.T("保存设置") + " · " + (Tools.HasFfmpeg ? Tools.Ffmpeg : L.T("未找到"));
+        if (refreshTools)
+        {
+            Tools.Refresh(s);
+            _ = Encoders.ScanAsync(force: true);
+            App.Window?.RefreshFfmpegBanner();
+            RefreshComponentStatus();
+        }
+        _info.Text = quiet
+            ? L.T("设置已自动保存")
+            : L.T("保存设置") + " · " + (Tools.HasFfmpeg ? Tools.Ffmpeg : L.T("未找到"));
     }
 
     private static string? NullIfBlank(string? v) => string.IsNullOrWhiteSpace(v) ? null : v.Trim();

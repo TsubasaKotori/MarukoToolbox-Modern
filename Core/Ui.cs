@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.UI;
@@ -518,6 +519,63 @@ public static class Ui
         if (!string.IsNullOrWhiteSpace(value)) return false;
         ShowError(L.F("请选择{0}", "Please select {0}", L.T(what)));
         return true;
+    }
+
+    /// <summary>Verifies FFmpeg is available before enqueuing a job; shows a clear guidance dialog if missing.</summary>
+    public static bool CheckFfmpegAvailable()
+    {
+        if (Tools.HasFfmpeg) return true;
+        ShowError(L.T("未找到 ffmpeg，请在设置页一键下载或指定路径。"));
+        return false;
+    }
+
+    /// <summary>Validates input/output paths: non-empty, input file exists, and output differs from input (prevents overwrite).</summary>
+    public static bool ValidateIoPaths(string input, string output, string inputLabel = "输入", string outputLabel = "输出", bool requireInputExists = true)
+    {
+        if (WarnIfInvalid(input, inputLabel)) return false;
+        if (requireInputExists && !System.IO.File.Exists(input))
+        {
+            ShowError(L.F("文件不存在：{0}", "File not found: {0}", input));
+            return false;
+        }
+        if (WarnIfInvalid(output, outputLabel)) return false;
+        try
+        {
+            if (string.Equals(System.IO.Path.GetFullPath(input), System.IO.Path.GetFullPath(output), StringComparison.OrdinalIgnoreCase))
+            {
+                ShowError("输出文件不能与输入文件相同");
+                return false;
+            }
+        }
+        catch { }
+        return true;
+    }
+
+    private sealed class ButtonFlashState
+    {
+        public string OriginalText = "";
+        public Guid Token;
+    }
+
+    private static readonly ConditionalWeakTable<Button, ButtonFlashState> _flashStates = new();
+
+    /// <summary>Briefly flashes feedback text (e.g. "已复制") on a button without losing its original label on rapid clicks.</summary>
+    public static async void FlashButtonText(Button btn, string tempText, int durationMs = 1400)
+    {
+        try
+        {
+            var state = _flashStates.GetValue(btn, b => new ButtonFlashState { OriginalText = b.Content as string ?? "" });
+            var token = Guid.NewGuid();
+            state.Token = token;
+            btn.Content = L.T(tempText);
+            await Task.Delay(durationMs);
+            if (_flashStates.TryGetValue(btn, out var cur) && cur.Token == token)
+            {
+                _flashStates.Remove(btn);
+                btn.Content = cur.OriginalText;
+            }
+        }
+        catch { }
     }
 
     /// <summary>Accepts files dragged from Explorer onto the given element.</summary>

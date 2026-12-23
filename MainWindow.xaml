@@ -31,6 +31,7 @@
                         IsSettingsVisible="False"
                         IsTitleBarAutoPaddingEnabled="False"
                         SelectionFollowsFocus="Disabled"
+                        ItemInvoked="Nav_ItemInvoked"
                         SelectionChanged="Nav_SelectionChanged">
 
             <NavigationView.MenuItems>
@@ -72,6 +73,11 @@
             </NavigationView.MenuItems>
 
             <NavigationView.FooterMenuItems>
+                <NavigationViewItem x:Name="QueueNavItem" Tag="queue" Content="任务队列" SelectsOnInvoked="False">
+                    <NavigationViewItem.Icon>
+                        <FontIcon Glyph="&#xE9D5;" />
+                    </NavigationViewItem.Icon>
+                </NavigationViewItem>
                 <NavigationViewItem Tag="help" Content="帮助">
                     <NavigationViewItem.Icon>
                         <SymbolIcon Symbol="Help" />

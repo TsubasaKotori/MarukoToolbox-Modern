@@ -3,6 +3,7 @@ using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
 using MarukoToolbox.Core;
+using Microsoft.UI.Text;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media.Imaging;
@@ -12,10 +13,10 @@ namespace MarukoToolbox.Pages;
 /// <summary>
 /// Classic MarukoToolbox Utilities page modernized:
 /// 1) OnePic (Image + Audio) with real duration cap & aspect-safe fit
-/// 2) Visual Quick Trim with timeline sliders, frame previews, and Lossless vs Re-encode switch
-/// 3) Rotate & Flip with 0-second lossless metadata rotation default
-/// 4) Animated GIF / WebP exporter (palette-optimized)
-/// 5) Quick Shrink to target MB
+/// 2) Visual Quick Trim with constrained timeline sliders, frame previews, and Lossless vs Re-encode switch
+/// 3) Dedicated Rotate & Flip card with lossless metadata rotation default
+/// 4) Animated GIF / WebP exporter (palette-optimized, narrow-safe 2-row controls)
+/// 5) Shrink to Target Size (MB) with auto-synced output naming
 /// </summary>
 public sealed class CommonPage : UserControl
 {
@@ -31,7 +32,7 @@ public sealed class CommonPage : UserControl
     private readonly CheckBox _picCopyAudio = Ui.Chk("复制音频");
     private readonly TextBlock _picInfo = Ui.Hint("");
 
-    // ---- Visual Trim & Rotate ----
+    // ---- Visual Trim ----
     private readonly PathRow _clipIn = new("视频");
     private readonly PathRow _clipOut = new("输出");
     private readonly TextBox _clipStart = Ui.Tabular(Ui.Text("00:00:00"));
@@ -42,19 +43,23 @@ public sealed class CommonPage : UserControl
     private readonly Image _previewStartImg = new() { Height = 96, Stretch = Microsoft.UI.Xaml.Media.Stretch.Uniform };
     private readonly Image _previewEndImg = new() { Height = 96, Stretch = Microsoft.UI.Xaml.Media.Stretch.Uniform };
     private readonly Grid _previewGrid = new() { ColumnSpacing = 12, Visibility = Visibility.Collapsed };
+    private readonly TextBlock _clipInfo = Ui.Hint("");
 
+    // ---- Rotate & Flip (dedicated card) ----
+    private readonly PathRow _rotIn = new("视频");
+    private readonly PathRow _rotOut = new("输出");
     private readonly ComboBox _rotateMode = Ui.Combo("顺时针90度", "逆时针90度", "180度", "水平翻转", "垂直翻转");
     private readonly CheckBox _rotateLossless = Ui.Chk("无损改元数据（仅旋转有效）", true);
-    private readonly TextBlock _clipInfo = Ui.Hint("");
+    private readonly TextBlock _rotInfo = Ui.Hint("");
 
     // ---- GIF / WebP ----
     private readonly PathRow _gifIn = new("视频");
     private readonly PathRow _gifOut = new("输出");
     private readonly ComboBox _gifFmt = Ui.Combo("GIF", "WebP");
-    private readonly NumBox _gifFps = Ui.Num(12, 1, 30, 1, 76);
+    private readonly NumBox _gifFps = Ui.Num(12, 1, 30, 1, 80);
     private readonly NumBox _gifWidth = Ui.Num(480, 120, 1920, 16, 88);
     private readonly TextBox _gifStart = Ui.Tabular(Ui.Text("00:00:00"));
-    private readonly NumBox _gifDur = Ui.Num(5, 0, 120, 1, 76);
+    private readonly NumBox _gifDur = Ui.Num(5, 0, 120, 1, 80);
     private readonly TextBlock _gifInfo = Ui.Hint("");
 
     // ---- Quick Shrink ----
@@ -73,19 +78,48 @@ public sealed class CommonPage : UserControl
         _picAudio.Text = st.PicAudio;
         _picAudio.Box.PlaceholderText = L.T("选择或拖入音频文件");
         _picOut.Text = st.PicOutput;
+
         _clipIn.Text = st.ClipInput;
         _clipIn.Box.PlaceholderText = L.T("选择或拖入视频文件");
         _clipOut.Text = st.ClipOutput;
         _clipStart.Text = st.ClipStart;
         _clipEnd.Text = st.ClipEnd;
+
+        _rotIn.Text = st.RotateInput;
+        _rotIn.Box.PlaceholderText = L.T("选择或拖入视频文件");
+        _rotOut.Text = st.RotateOutput;
+
         _gifIn.Text = st.GifInput;
         _gifIn.Box.PlaceholderText = L.T("选择或拖入视频文件");
         _gifOut.Text = st.GifOutput;
+
         _shrinkIn.Text = st.ShrinkInput;
         _shrinkIn.Box.PlaceholderText = L.T("选择或拖入视频文件");
         _shrinkOut.Text = st.ShrinkOutput;
 
-        // ---- OnePic events ----
+        Button MakeActionBtn(string text, double minW = 104)
+        {
+            var b = Ui.Btn(text, double.NaN);
+            b.MinWidth = minW;
+            b.Padding = new Thickness(16, 4, 16, 4);
+            b.FontWeight = FontWeights.SemiBold;
+            b.HorizontalAlignment = HorizontalAlignment.Right;
+            return b;
+        }
+
+        Button MakeClearBtn(Action onClear)
+        {
+            var b = Ui.Btn("清空", double.NaN);
+            b.MinWidth = 0;
+            b.Height = 28;
+            b.MinHeight = 28;
+            b.Padding = new Thickness(10, 0, 10, 0);
+            b.CornerRadius = new CornerRadius(5);
+            b.Click += (_, _) => onClear();
+            return b;
+        }
+
+        // ---- 1. OnePic ----
         _pic.Box.TextChanged += (_, _) => st.PicImage = _pic.Text;
         _picAudio.Box.TextChanged += (_, _) => st.PicAudio = _picAudio.Text;
         _picOut.Box.TextChanged += (_, _) => st.PicOutput = _picOut.Text;
@@ -101,29 +135,33 @@ public sealed class CommonPage : UserControl
         };
         _picOut.Button.Click += async (_, _) =>
         {
-            var name = string.IsNullOrWhiteSpace(_picAudio.Text) ? "onepic" : Path.GetFileNameWithoutExtension(_picAudio.Text);
+            var name = string.IsNullOrWhiteSpace(_picAudio.Text) ? "onepic" : Path.GetFileNameWithoutExtension(_picAudio.Text) + "_onepic";
             var p = await Pick.SaveAsync(name, ".mp4");
             if (p != null) _picOut.Text = p;
         };
-        var picGo = Ui.PrimaryBtn("压制", 104);
+        var picGo = MakeActionBtn("压制");
         picGo.Click += OnOnePic;
 
-        var picPanel = Ui.VStack(5,
+        var picPanel = Ui.VStack(6,
             _pic, _picAudio, _picOut,
-            Ui.Row(6,
-                (Ui.Px(68), Ui.Label("音频码率")), (Ui.Px(94), _picKbps), (Ui.Px(38), Ui.Label("kbps")),
+            Ui.Row(8,
+                (Ui.Px(68), Ui.Label("音频码率")), (Ui.Px(94), _picKbps), (Ui.Auto(), Ui.Label("kbps")),
+                (Ui.Px(12), new Border()),
                 (Ui.Px(34), Ui.Label("FPS")), (Ui.Px(80), _picFps),
+                (Ui.Px(12), new Border()),
                 (Ui.Px(34), Ui.Label("CRF")), (Ui.Px(88), _picCrf),
-                (Ui.Star(), Ui.Label(""))),
-            Ui.Row(6,
+                (Ui.Star(), new Border())),
+            Ui.Row(8,
                 (Ui.Px(68), Ui.Label("时长限制")), (Ui.Px(94), _picSeconds), (Ui.Auto(), Ui.Hint("0 = 跟随音频")),
-                (Ui.Px(64), Ui.Label("画面适配")), (Ui.Px(170), _picFit),
-                (Ui.Auto(), _picCopyAudio),
-                (Ui.Star(), Ui.Label("")),
+                (Ui.Px(12), new Border()),
+                (Ui.Px(68), Ui.Label("画面适配")), (Ui.Px(170), _picFit),
+                (Ui.Star(), new Border())),
+            Ui.Row(8,
+                (Ui.Star(), _picCopyAudio),
                 (Ui.Auto(), picGo)),
             _picInfo);
 
-        // ---- Clip & Rotate events ----
+        // ---- 2. Visual Quick Trim ----
         _clipIn.Box.TextChanged += (_, _) => st.ClipInput = _clipIn.Text;
         _clipOut.Box.TextChanged += (_, _) => st.ClipOutput = _clipOut.Text;
         _clipStart.TextChanged += (_, _) =>
@@ -133,6 +171,11 @@ public sealed class CommonPage : UserControl
             {
                 _syncSliders = true;
                 _startSlider.Value = Math.Clamp(sec, _startSlider.Minimum, _startSlider.Maximum);
+                if (_startSlider.Value > _endSlider.Value)
+                {
+                    _endSlider.Value = _startSlider.Value;
+                    _clipEnd.Text = FormatClock(_endSlider.Value);
+                }
                 _syncSliders = false;
             }
         };
@@ -143,6 +186,11 @@ public sealed class CommonPage : UserControl
             {
                 _syncSliders = true;
                 _endSlider.Value = Math.Clamp(sec, _endSlider.Minimum, _endSlider.Maximum);
+                if (_endSlider.Value < _startSlider.Value)
+                {
+                    _startSlider.Value = _endSlider.Value;
+                    _clipStart.Text = FormatClock(_startSlider.Value);
+                }
                 _syncSliders = false;
             }
         };
@@ -151,6 +199,11 @@ public sealed class CommonPage : UserControl
             if (_syncSliders) return;
             _syncSliders = true;
             _clipStart.Text = FormatClock(e.NewValue);
+            if (e.NewValue > _endSlider.Value)
+            {
+                _endSlider.Value = e.NewValue;
+                _clipEnd.Text = FormatClock(e.NewValue);
+            }
             _syncSliders = false;
         };
         _endSlider.ValueChanged += (_, e) =>
@@ -158,6 +211,11 @@ public sealed class CommonPage : UserControl
             if (_syncSliders) return;
             _syncSliders = true;
             _clipEnd.Text = FormatClock(e.NewValue);
+            if (e.NewValue < _startSlider.Value)
+            {
+                _startSlider.Value = e.NewValue;
+                _clipStart.Text = FormatClock(e.NewValue);
+            }
             _syncSliders = false;
         };
 
@@ -168,26 +226,15 @@ public sealed class CommonPage : UserControl
         };
         _clipOut.Button.Click += async (_, _) =>
         {
-            if (string.IsNullOrWhiteSpace(_clipIn.Text)) { Ui.ShowError("请先选择视频"); return; }
-            var ext = Path.GetExtension(_clipIn.Text);
-            var p = await Pick.SaveAsync(Path.GetFileNameWithoutExtension(_clipIn.Text) + "_clip", string.IsNullOrEmpty(ext) ? ".mp4" : ext);
+            var ext = string.IsNullOrWhiteSpace(_clipIn.Text) ? ".mp4" : Path.GetExtension(_clipIn.Text);
+            var p = await Pick.SaveAsync(string.IsNullOrWhiteSpace(_clipIn.Text) ? "clip" : Path.GetFileNameWithoutExtension(_clipIn.Text) + "_clip", string.IsNullOrEmpty(ext) ? ".mp4" : ext);
             if (p != null) _clipOut.Text = p;
-        };
-
-        _rotateMode.SelectionChanged += (_, _) =>
-        {
-            var mode = _rotateMode.SelectedItem as string ?? "";
-            bool isFlip = mode is "水平翻转" or "垂直翻转";
-            _rotateLossless.IsEnabled = !isFlip;
-            if (isFlip) _rotateLossless.IsChecked = false;
         };
 
         var loadPreviewBtn = Ui.Btn("加载预览帧", 104);
         loadPreviewBtn.Click += OnLoadClipPreview;
-        var clipGo = Ui.PrimaryBtn("截取", 96);
+        var clipGo = MakeActionBtn("截取", 96);
         clipGo.Click += OnClip;
-        var rotGo = Ui.Btn("旋转", 96);
-        rotGo.Click += OnRotate;
 
         _previewGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = Ui.Star() });
         _previewGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = Ui.Star() });
@@ -196,20 +243,51 @@ public sealed class CommonPage : UserControl
         Grid.SetColumn(pLeft, 0); Grid.SetColumn(pRight, 1);
         _previewGrid.Children.Add(pLeft); _previewGrid.Children.Add(pRight);
 
-        var clipPanel = Ui.VStack(5,
+        var clipPanel = Ui.VStack(6,
             _clipIn, _clipOut,
             Ui.Row(8,
                 (Ui.Px(68), Ui.Label("起始时刻")), (Ui.Px(106), _clipStart), (Ui.Star(), _startSlider)),
             Ui.Row(8,
                 (Ui.Px(68), Ui.Label("结束时刻")), (Ui.Px(106), _clipEnd), (Ui.Star(), _endSlider)),
             Ui.Row(8,
-                (Ui.Px(220), _clipMode), (Ui.Auto(), loadPreviewBtn), (Ui.Star(), Ui.Label("")), (Ui.Auto(), clipGo)),
+                (Ui.Px(220), _clipMode), (Ui.Auto(), loadPreviewBtn), (Ui.Star(), new Border()), (Ui.Auto(), clipGo)),
             _previewGrid,
-            Ui.Row(8,
-                (Ui.Px(68), Ui.Label("旋转与翻转")), (Ui.Px(136), _rotateMode), (Ui.Star(), _rotateLossless), (Ui.Auto(), rotGo)),
             _clipInfo);
 
-        // ---- GIF / WebP events ----
+        // ---- 3. Dedicated Rotate & Flip ----
+        _rotIn.Box.TextChanged += (_, _) => st.RotateInput = _rotIn.Text;
+        _rotOut.Box.TextChanged += (_, _) => st.RotateOutput = _rotOut.Text;
+        _rotIn.Button.Click += async (_, _) =>
+        {
+            var p = await Pick.FileAsync(Pick.MediaFilters);
+            if (p != null) SetRotateInput(p);
+        };
+        _rotOut.Button.Click += async (_, _) =>
+        {
+            var ext = string.IsNullOrWhiteSpace(_rotIn.Text) ? ".mp4" : Path.GetExtension(_rotIn.Text);
+            var p = await Pick.SaveAsync(string.IsNullOrWhiteSpace(_rotIn.Text) ? "rotated" : Path.GetFileNameWithoutExtension(_rotIn.Text) + "_rot", string.IsNullOrEmpty(ext) ? ".mp4" : ext);
+            if (p != null) _rotOut.Text = p;
+        };
+        _rotateMode.SelectionChanged += (_, _) =>
+        {
+            var mode = _rotateMode.SelectedItem as string ?? "";
+            bool isFlip = mode is "水平翻转" or "垂直翻转";
+            _rotateLossless.IsEnabled = !isFlip;
+            _rotateLossless.Opacity = isFlip ? 0.45 : 1;
+            if (isFlip) _rotateLossless.IsChecked = false;
+        };
+        var rotGo = MakeActionBtn("旋转", 96);
+        rotGo.Click += OnRotate;
+
+        var rotPanel = Ui.VStack(6,
+            _rotIn, _rotOut,
+            Ui.Row(8,
+                (Ui.Px(68), Ui.Label("旋转与翻转")), (Ui.Px(140), _rotateMode),
+                (Ui.Star(), _rotateLossless),
+                (Ui.Auto(), rotGo)),
+            _rotInfo);
+
+        // ---- 4. GIF / WebP (narrow-safe 2-row controls) ----
         _gifIn.Box.TextChanged += (_, _) => st.GifInput = _gifIn.Text;
         _gifOut.Box.TextChanged += (_, _) => st.GifOutput = _gifOut.Text;
         _gifIn.Button.Click += async (_, _) =>
@@ -229,23 +307,28 @@ public sealed class CommonPage : UserControl
             if (!string.IsNullOrWhiteSpace(_gifOut.Text))
                 _gifOut.Text = Cmd.ChangeExt(_gifOut.Text, _gifFmt.SelectedIndex == 1 ? ".webp" : ".gif");
         };
-        _gifStart.Width = 96;
-        var gifGo = Ui.PrimaryBtn("生成动图", 104);
+        _gifStart.Width = 104;
+        var gifGo = MakeActionBtn("生成动图");
         gifGo.Click += OnExportGif;
 
-        var gifPanel = Ui.VStack(5,
+        var gifPanel = Ui.VStack(6,
             _gifIn, _gifOut,
-            Ui.Row(6,
-                (Ui.Px(50), Ui.Label("格式")), (Ui.Px(92), _gifFmt),
-                (Ui.Px(34), Ui.Label("FPS")), (Ui.Px(80), _gifFps),
-                (Ui.Px(64), Ui.Label("宽度(px)")), (Ui.Px(92), _gifWidth),
-                (Ui.Px(56), Ui.Label("起始时刻")), (Ui.Px(98), _gifStart),
-                (Ui.Px(40), Ui.Label("时长")), (Ui.Px(78), _gifDur),
-                (Ui.Star(), Ui.Label("")),
+            Ui.Row(8,
+                (Ui.Px(68), Ui.Label("格式")), (Ui.Px(104), _gifFmt),
+                (Ui.Px(12), new Border()),
+                (Ui.Px(34), Ui.Label("FPS")), (Ui.Px(84), _gifFps),
+                (Ui.Px(12), new Border()),
+                (Ui.Px(68), Ui.Label("宽度(px)")), (Ui.Px(92), _gifWidth),
+                (Ui.Star(), new Border())),
+            Ui.Row(8,
+                (Ui.Px(68), Ui.Label("起始时刻")), (Ui.Px(104), _gifStart),
+                (Ui.Px(12), new Border()),
+                (Ui.Px(40), Ui.Label("时长")), (Ui.Px(84), _gifDur),
+                (Ui.Star(), new Border()),
                 (Ui.Auto(), gifGo)),
             _gifInfo);
 
-        // ---- Quick Shrink ----
+        // ---- 5. Shrink to Target Size ----
         _shrinkIn.Box.TextChanged += (_, _) => st.ShrinkInput = _shrinkIn.Text;
         _shrinkOut.Box.TextChanged += (_, _) => st.ShrinkOutput = _shrinkOut.Text;
         _shrinkIn.Button.Click += async (_, _) =>
@@ -255,32 +338,45 @@ public sealed class CommonPage : UserControl
         };
         _shrinkOut.Button.Click += async (_, _) =>
         {
-            var name = string.IsNullOrWhiteSpace(_shrinkIn.Text) ? "shrink" : Path.GetFileNameWithoutExtension(_shrinkIn.Text) + "_small";
+            var name = string.IsNullOrWhiteSpace(_shrinkIn.Text) ? "shrink" : Path.GetFileNameWithoutExtension(_shrinkIn.Text) + $"_{Ui.IVal(_shrinkMb)}MB";
             var p = await Pick.SaveAsync(name, ".mp4");
             if (p != null) _shrinkOut.Text = p;
         };
+        _shrinkMb.ValueChanged += (_, _) => SyncShrinkOutputName();
         Button MbChip(int mb)
         {
             var b = Ui.Btn(mb + " MB", 64);
-            b.Click += (_, _) => _shrinkMb.Value = mb;
+            b.Click += (_, _) => { _shrinkMb.Value = mb; SyncShrinkOutputName(); };
             return b;
         }
-        var shrinkGo = Ui.PrimaryBtn("开始压缩", 104);
+        var shrinkGo = MakeActionBtn("开始压缩");
         shrinkGo.Click += OnShrink;
 
-        var shrinkPanel = Ui.VStack(5,
+        var shrinkPanel = Ui.VStack(6,
             _shrinkIn, _shrinkOut,
             Ui.Row(8,
                 (Ui.Px(98), Ui.Label("目标大小 (MB)")), (Ui.Px(96), _shrinkMb),
                 (Ui.Auto(), Ui.HStack(4, MbChip(10), MbChip(25), MbChip(50), MbChip(100))),
-                (Ui.Star(), Ui.Label("")),
+                (Ui.Star(), new Border()),
                 (Ui.Auto(), shrinkGo)),
             _shrinkInfo);
 
-        var picGroup = Ui.Group("一图流", picPanel, "图片与音频合并为视频，支持时长上限与黑边等比适配。");
-        var clipGroup = Ui.Group("快速截取", clipPanel, "支持时间滑块、起止帧预览、关键帧快剪与无损元数据旋转。");
-        var gifGroup = Ui.Group("动图转换 (GIF / WebP)", gifPanel, "使用双遍调色板优化（palettegen / paletteuse）导出 GIF 或动态 WebP。");
-        var shrinkGroup = Ui.Group("压缩至目标体积", shrinkPanel, "按目标 MB 自动计算码率并两遍编码。");
+        var picGroup = Ui.Group("一图流", picPanel, "图片与音频合并为视频，支持时长上限与黑边等比适配。",
+            MakeClearBtn(() => { _pic.Text = ""; _picAudio.Text = ""; _picOut.Text = ""; _picInfo.Text = ""; }));
+        var clipGroup = Ui.Group("快速截取", clipPanel, "支持时间滑块、起止帧预览与关键帧快剪 / 重编码。",
+            MakeClearBtn(() =>
+            {
+                _clipIn.Text = ""; _clipOut.Text = ""; _clipInfo.Text = "";
+                AppState.Current.ClipMediaInfo = null;
+                _previewStartImg.Source = null; _previewEndImg.Source = null;
+                _previewGrid.Visibility = Visibility.Collapsed;
+            }));
+        var rotGroup = Ui.Group("旋转与翻转", rotPanel, "无损改元数据或重编码旋转 / 翻转视频。",
+            MakeClearBtn(() => { _rotIn.Text = ""; _rotOut.Text = ""; _rotInfo.Text = ""; }));
+        var gifGroup = Ui.Group("动图转换 (GIF / WebP)", gifPanel, "使用双遍调色板优化（palettegen / paletteuse）导出 GIF 或动态 WebP。",
+            MakeClearBtn(() => { _gifIn.Text = ""; _gifOut.Text = ""; _gifInfo.Text = ""; }));
+        var shrinkGroup = Ui.Group("压缩至目标体积", shrinkPanel, "按目标 MB 自动计算码率并两遍编码。",
+            MakeClearBtn(() => { _shrinkIn.Text = ""; _shrinkOut.Text = ""; _shrinkInfo.Text = ""; }));
 
         // Type-checked drag-and-drop onto each input row (including inside TextBox) and enclosing card
         Ui.AttachPathRowFileDrop(_pic, files =>
@@ -331,25 +427,26 @@ public sealed class CommonPage : UserControl
         void HandleClipDrop(System.Collections.Generic.IReadOnlyList<string> files)
         {
             var video = files.FirstOrDefault(Pick.IsMediaFile);
-            if (video == null)
-            {
-                _clipInfo.Text = L.T("请拖入支持的视频文件");
-                return;
-            }
+            if (video == null) { _clipInfo.Text = L.T("请拖入支持的视频文件"); return; }
             _clipInfo.Text = "";
             _ = LoadClipInputAsync(video);
         }
         Ui.AttachPathRowFileDrop(_clipIn, HandleClipDrop, "拖放视频文件");
         Ui.AttachFileDrop(clipGroup, HandleClipDrop, "拖放视频文件");
 
+        void HandleRotDrop(System.Collections.Generic.IReadOnlyList<string> files)
+        {
+            var video = files.FirstOrDefault(Pick.IsMediaFile);
+            if (video == null) { _rotInfo.Text = L.T("请拖入支持的视频文件"); return; }
+            SetRotateInput(video);
+        }
+        Ui.AttachPathRowFileDrop(_rotIn, HandleRotDrop, "拖放视频文件");
+        Ui.AttachFileDrop(rotGroup, HandleRotDrop, "拖放视频文件");
+
         void HandleGifDrop(System.Collections.Generic.IReadOnlyList<string> files)
         {
             var video = files.FirstOrDefault(Pick.IsMediaFile);
-            if (video == null)
-            {
-                _gifInfo.Text = L.T("请拖入支持的视频文件");
-                return;
-            }
+            if (video == null) { _gifInfo.Text = L.T("请拖入支持的视频文件"); return; }
             SetGifInput(video);
         }
         Ui.AttachPathRowFileDrop(_gifIn, HandleGifDrop, "拖放视频文件");
@@ -358,22 +455,47 @@ public sealed class CommonPage : UserControl
         void HandleShrinkDrop(System.Collections.Generic.IReadOnlyList<string> files)
         {
             var video = files.FirstOrDefault(Pick.IsMediaFile);
-            if (video == null)
-            {
-                _shrinkInfo.Text = L.T("请拖入支持的视频文件");
-                return;
-            }
+            if (video == null) { _shrinkInfo.Text = L.T("请拖入支持的视频文件"); return; }
             SetShrinkInput(video);
         }
         Ui.AttachPathRowFileDrop(_shrinkIn, HandleShrinkDrop, "拖放视频文件");
         Ui.AttachFileDrop(shrinkGroup, HandleShrinkDrop, "拖放视频文件");
 
-        Content = Ui.Page(picGroup, clipGroup, gifGroup, shrinkGroup);
+        Content = Ui.Page(picGroup, clipGroup, rotGroup, gifGroup, shrinkGroup);
 
-        AppState.Current.ClipInputRequested += OnExternalClipInput;
-        Unloaded += (_, _) => AppState.Current.ClipInputRequested -= OnExternalClipInput;
+        SubscribeEvents();
+        Loaded += OnLoaded;
+        Unloaded += OnUnloaded;
 
         if (st.ClipMediaInfo != null) ApplyClipDuration(st.ClipMediaInfo.Duration);
+    }
+
+    private bool _subscribed;
+
+    private void SubscribeEvents()
+    {
+        if (_subscribed) return;
+        _subscribed = true;
+        AppState.Current.ClipInputRequested += OnExternalClipInput;
+    }
+
+    private void OnLoaded(object sender, RoutedEventArgs e)
+    {
+        SubscribeEvents();
+        var pending = AppState.Current.ClipInput;
+        if (!string.IsNullOrWhiteSpace(pending) &&
+            !string.Equals(_clipIn.Text, pending, StringComparison.OrdinalIgnoreCase) &&
+            File.Exists(pending))
+        {
+            _ = LoadClipInputAsync(pending);
+        }
+    }
+
+    private void OnUnloaded(object sender, RoutedEventArgs e)
+    {
+        if (!_subscribed) return;
+        _subscribed = false;
+        AppState.Current.ClipInputRequested -= OnExternalClipInput;
     }
 
     private void OnExternalClipInput(string path) => DispatcherQueue.TryEnqueue(() => _ = LoadClipInputAsync(path));
@@ -411,6 +533,14 @@ public sealed class CommonPage : UserControl
         return $"{(int)t.TotalHours:00}:{t.Minutes:00}:{t.Seconds:00}";
     }
 
+    private void SetRotateInput(string path)
+    {
+        _rotIn.Text = path;
+        var ext = Path.GetExtension(path);
+        _rotOut.Text = Cmd.OutputIn(path, "_rot", string.IsNullOrEmpty(ext) ? ".mp4" : ext, "");
+        _rotInfo.Text = "";
+    }
+
     private void SetGifInput(string path)
     {
         _gifIn.Text = path;
@@ -426,6 +556,15 @@ public sealed class CommonPage : UserControl
         _shrinkInfo.Text = "";
     }
 
+    private void SyncShrinkOutputName()
+    {
+        if (string.IsNullOrWhiteSpace(_shrinkIn.Text)) return;
+        var baseName = Path.GetFileNameWithoutExtension(_shrinkIn.Text);
+        var curName = Path.GetFileNameWithoutExtension(_shrinkOut.Text ?? "");
+        if (string.IsNullOrWhiteSpace(curName) || curName.StartsWith(baseName + "_", StringComparison.OrdinalIgnoreCase))
+            _shrinkOut.Text = Cmd.OutputIn(_shrinkIn.Text, $"_{Ui.IVal(_shrinkMb)}MB", ".mp4", "");
+    }
+
     private void SuggestPicOut()
     {
         if (string.IsNullOrWhiteSpace(_picAudio.Text)) return;
@@ -434,9 +573,9 @@ public sealed class CommonPage : UserControl
 
     private void OnOnePic(object sender, RoutedEventArgs e)
     {
-        if (Ui.WarnIfInvalid(_pic.Text, "图片")) return;
-        if (Ui.WarnIfInvalid(_picAudio.Text, "音频")) return;
-        if (Ui.WarnIfInvalid(_picOut.Text, "输出")) return;
+        if (!Ui.ValidateIoPaths(_pic.Text, _picOut.Text, "图片", "输出")) return;
+        if (!Ui.ValidateIoPaths(_picAudio.Text, _picOut.Text, "音频", "输出")) return;
+        if (!Ui.CheckFfmpegAvailable()) return;
 
         var (fitW, fitH) = _picFit.SelectedIndex switch
         {
@@ -471,7 +610,10 @@ public sealed class CommonPage : UserControl
             Ui.ShowError("请先选择视频");
             return;
         }
+        if (!Ui.CheckFfmpegAvailable()) return;
+
         if (sender is Button b) b.IsEnabled = false;
+        _clipInfo.Text = L.T("正在提取预览帧…");
         try
         {
             var sSec = Math.Max(0, Runner.ParseHms(_clipStart.Text));
@@ -480,7 +622,11 @@ public sealed class CommonPage : UserControl
             var p2 = await Ff.ExtractFrameAsync(_clipIn.Text, Math.Max(0, eSec - 0.1), 360);
             if (p1 != null) _previewStartImg.Source = new BitmapImage(new Uri(p1));
             if (p2 != null) _previewEndImg.Source = new BitmapImage(new Uri(p2));
-            _previewGrid.Visibility = (p1 != null || p2 != null) ? Visibility.Visible : Visibility.Collapsed;
+            bool ok = p1 != null || p2 != null;
+            _previewGrid.Visibility = ok ? Visibility.Visible : Visibility.Collapsed;
+            _clipInfo.Text = ok
+                ? L.T("预览已更新")
+                : L.T("预览帧提取失败，请确认视频可读且 ffmpeg 可用");
         }
         finally
         {
@@ -490,8 +636,9 @@ public sealed class CommonPage : UserControl
 
     private void OnClip(object sender, RoutedEventArgs e)
     {
-        if (Ui.WarnIfInvalid(_clipIn.Text, "视频")) return;
-        if (Ui.WarnIfInvalid(_clipOut.Text, "输出")) return;
+        if (!Ui.ValidateIoPaths(_clipIn.Text, _clipOut.Text, "视频", "输出")) return;
+        if (!Ui.CheckFfmpegAvailable()) return;
+
         var sSec = Runner.ParseHms(_clipStart.Text);
         var eSec = Runner.ParseHms(_clipEnd.Text);
         if (sSec < 0 || eSec <= sSec)
@@ -513,18 +660,19 @@ public sealed class CommonPage : UserControl
             outputPath: output,
             commandPreview: Runner.FormatCommandLine(Tools.HasFfmpeg ? Tools.Ffmpeg : "ffmpeg", args),
             openWindow: true);
-        _clipInfo.Text = L.F("已加入队列（{0}）", "Queued ({0})", reencode ? L.T("帧精确重编码") : L.T("无损快剪（按关键帧，秒出）"));
+        _clipInfo.Text = L.F("已加入队列（{0}）", "Queued ({0})", reencode ? L.T("帧精确重编码") : L.T("无损快剪（按关键帧）"));
     }
 
     private void OnRotate(object sender, RoutedEventArgs e)
     {
-        if (Ui.WarnIfInvalid(_clipIn.Text, "视频")) return;
-        if (Ui.WarnIfInvalid(_clipOut.Text, "输出")) return;
+        if (!Ui.ValidateIoPaths(_rotIn.Text, _rotOut.Text, "视频", "输出")) return;
+        if (!Ui.CheckFfmpegAvailable()) return;
+
         var mode = _rotateMode.SelectedItem as string ?? "顺时针90度";
         var lossless = _rotateLossless.IsChecked == true;
-        var args = Cmd.Rotate(_clipIn.Text, _clipOut.Text, mode, 22, App.Settings.Threads, lossless);
-        var input = _clipIn.Text;
-        var output = _clipOut.Text;
+        var args = Cmd.Rotate(_rotIn.Text, _rotOut.Text, mode, 22, App.Settings.Threads, lossless);
+        var input = _rotIn.Text;
+        var output = _rotOut.Text;
         TaskQueue.Current.Enqueue(
             L.T("旋转") + " · " + Path.GetFileName(input),
             async ctx =>
@@ -536,13 +684,14 @@ public sealed class CommonPage : UserControl
             outputPath: output,
             commandPreview: Runner.FormatCommandLine(Tools.HasFfmpeg ? Tools.Ffmpeg : "ffmpeg", args),
             openWindow: true);
-        _clipInfo.Text = L.T("已加入任务队列");
+        _rotInfo.Text = L.T("已加入任务队列");
     }
 
     private void OnExportGif(object sender, RoutedEventArgs e)
     {
-        if (Ui.WarnIfInvalid(_gifIn.Text, "视频")) return;
-        if (Ui.WarnIfInvalid(_gifOut.Text, "输出")) return;
+        if (!Ui.ValidateIoPaths(_gifIn.Text, _gifOut.Text, "视频", "输出")) return;
+        if (!Ui.CheckFfmpegAvailable()) return;
+
         var fmt = _gifFmt.SelectedIndex == 1 ? "webp" : "gif";
         var startSec = Math.Max(0, Runner.ParseHms(_gifStart.Text));
         var dur = Ui.Val(_gifDur);
@@ -566,8 +715,9 @@ public sealed class CommonPage : UserControl
 
     private void OnShrink(object sender, RoutedEventArgs e)
     {
-        if (Ui.WarnIfInvalid(_shrinkIn.Text, "视频")) return;
-        if (Ui.WarnIfInvalid(_shrinkOut.Text, "输出")) return;
+        if (!Ui.ValidateIoPaths(_shrinkIn.Text, _shrinkOut.Text, "视频", "输出")) return;
+        if (!Ui.CheckFfmpegAvailable()) return;
+
         var input = _shrinkIn.Text;
         var output = _shrinkOut.Text;
         var targetMb = Ui.Val(_shrinkMb);
