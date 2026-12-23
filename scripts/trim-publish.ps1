@@ -24,7 +24,8 @@ if (-not (Test-Path -LiteralPath (Join-Path $root 'MarukoToolbox.exe') -PathType
 #   1) drop debug symbols
 #   2) keep only the Simplified Chinese satellite resources (English lives in the neutral resources.pri)
 #   3) drop extra locale folders shipped by Windows App SDK
-$keepDirs = @('Assets', 'licenses', 'zh-CN', 'en-us', 'Microsoft.UI.Xaml', 'NpuDetect', 'runtimes', 'tools')
+#   4) drop raw framework PRI files already merged into resources.pri
+$keepDirs = @('Assets', 'zh-CN', 'en-us', 'Microsoft.UI.Xaml')
 $keepPri = 'resources.language-zh-hans.pri'
 
 $removedFiles = 0
@@ -41,6 +42,17 @@ Get-ChildItem -LiteralPath $root -File -Filter 'resources.language-*.pri' |
         Remove-Item -LiteralPath $_.FullName -Force -ErrorAction SilentlyContinue
         $removedFiles++
     }
+
+$mergedPri = Join-Path $root 'resources.pri'
+if ((Test-Path -LiteralPath $mergedPri -PathType Leaf) -and (Get-Item -LiteralPath $mergedPri).Length -gt 0) {
+    foreach ($rawPri in @('Microsoft.UI.Xaml.Controls.pri', 'Microsoft.UI.pri', 'Microsoft.WindowsAppRuntime.pri')) {
+        $p = Join-Path $root $rawPri
+        if (Test-Path -LiteralPath $p -PathType Leaf) {
+            Remove-Item -LiteralPath $p -Force -ErrorAction SilentlyContinue
+            $removedFiles++
+        }
+    }
+}
 
 Get-ChildItem -LiteralPath $root -Directory | ForEach-Object {
     if ($keepDirs -notcontains $_.Name) {
