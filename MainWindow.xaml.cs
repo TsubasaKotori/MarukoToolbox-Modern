@@ -621,7 +621,9 @@ public sealed partial class MainWindow : Window
         if (args.SelectedItem is not NavigationViewItem { Tag: string key } || key == "queue") return;
         try
         {
-            if (!_pages.TryGetValue(key, out var page))
+            var switchSw = Stopwatch.StartNew();
+            bool created = !_pages.TryGetValue(key, out var page);
+            if (created)
             {
                 // Cache only the current page: page state lives in AppState / App.Settings, so the
                 // previous page can be released to the GC (visiting all 9 pages used to keep ~30 MB
@@ -631,15 +633,45 @@ public sealed partial class MainWindow : Window
                 page = CreatePage(key);
                 _pages[key] = page;
             }
+            var constructMs = switchSw.Elapsed.TotalMilliseconds;
             Host.Children.Clear();
             Host.Children.Add(page);
             CollectReleasedPage();
+            MeasureFirstFrame(key, created ? constructMs : 0, switchSw);
         }
         catch (Exception ex)
         {
             App.Trace($"page {key} failed: {ex}");
             throw;
         }
+    }
+
+    // First-frame baseline: the first CompositionTarget.Rendering tick after a page was attached
+    // is the moment the new page actually reaches the screen. Only one hook is kept; a newer
+    // switch before the tick simply replaces the pending sample.
+    private string? _frameKey;
+    private double _frameConstructMs;
+    private Stopwatch? _frameSw;
+    private bool _frameHooked;
+
+    private void MeasureFirstFrame(string key, double constructMs, Stopwatch switchSw)
+    {
+        _frameKey = key;
+        _frameConstructMs = constructMs;
+        _frameSw = switchSw;
+        if (_frameHooked) return;
+        _frameHooked = true;
+        CompositionTarget.Rendering += OnFrameRendering;
+    }
+
+    private void OnFrameRendering(object? sender, object e)
+    {
+        CompositionTarget.Rendering -= OnFrameRendering;
+        _frameHooked = false;
+        if (_closed || _frameKey is null || _frameSw is null) return;
+        PerfTrace.RecordPageSwitch(_frameKey, _frameConstructMs, _frameSw.Elapsed.TotalMilliseconds);
+        _frameKey = null;
+        _frameSw = null;
     }
 
     private static int _gcQueued;
@@ -721,6 +753,10 @@ public sealed partial class MainWindow : Window
             _hookedXamlRoot = null;
         }
 
+        CompositionTarget.Rendering -= OnFrameRendering;
+        _frameHooked = false;
+        _frameKey = null;
+        _frameSw = null;
         Host.Children.Clear();
         _pages.Clear();
         SaveWindowPlacement();

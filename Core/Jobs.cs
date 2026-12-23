@@ -443,6 +443,16 @@ public sealed class QueueItem : ObservableObject
     }
 }
 
+/// <summary>Immutable descriptor for one queue item; lets a whole batch be enqueued in one UI dispatch.</summary>
+public sealed record QueueJobSpec(
+    string Title,
+    Func<JobContext, Task> Body,
+    string? FileName = null,
+    string? OutputPath = null,
+    string EngineTag = "FFmpeg",
+    string CommandPreview = "",
+    int MaxRetries = 0);
+
 /// <summary>
 /// Unified, concurrency-controlled background task queue replacing the old "pop a new window per file" UX.
 /// Streams logs directly to disk, drives Windows Taskbar progress, and triggers post-queue completion actions.
@@ -528,17 +538,7 @@ public sealed class TaskQueue : ObservableObject
         int maxRetries = 0,
         bool openWindow = true)
     {
-        var item = new QueueItem
-        {
-            Title = title,
-            FileName = fileName ?? "",
-            OutputPath = outputPath ?? "",
-            EngineTag = engineTag,
-            CommandPreview = commandPreview,
-            MaxRetries = Math.Max(0, maxRetries),
-            Body = body,
-            StatusText = L.T("等待中"),
-        };
+        var item = CreateItem(title, body, fileName, outputPath, engineTag, commandPreview, maxRetries);
 
         OnUi(() =>
         {
@@ -550,6 +550,57 @@ public sealed class TaskQueue : ObservableObject
         });
 
         return item;
+    }
+
+    /// <summary>
+    /// Enqueues a whole batch with a single UI dispatch, a single aggregate recalculation and a
+    /// single pump request. Enqueuing items one by one would repeat all three per item.
+    /// </summary>
+    public IReadOnlyList<QueueItem> EnqueueRange(IEnumerable<QueueJobSpec> specs, bool openWindow = true)
+    {
+        var items = new List<QueueItem>();
+        foreach (var spec in specs)
+        {
+            items.Add(CreateItem(spec.Title, spec.Body, spec.FileName, spec.OutputPath,
+                spec.EngineTag, spec.CommandPreview, spec.MaxRetries));
+        }
+        if (items.Count == 0) return items;
+
+        OnUi(() =>
+        {
+            foreach (var item in items)
+            {
+                Items.Add(item);
+                SelectedItem ??= item;
+            }
+            NotifySummary();
+            if (openWindow) QueueOpenedRequested?.Invoke(items[0]);
+            Pump();
+        });
+
+        return items;
+    }
+
+    private static QueueItem CreateItem(
+        string title,
+        Func<JobContext, Task> body,
+        string? fileName,
+        string? outputPath,
+        string engineTag,
+        string commandPreview,
+        int maxRetries)
+    {
+        return new QueueItem
+        {
+            Title = title,
+            FileName = fileName ?? "",
+            OutputPath = outputPath ?? "",
+            EngineTag = engineTag,
+            CommandPreview = commandPreview,
+            MaxRetries = Math.Max(0, maxRetries),
+            Body = body,
+            StatusText = L.T("等待中"),
+        };
     }
 
     public void CancelItem(QueueItem item)
@@ -689,19 +740,48 @@ public sealed class TaskQueue : ObservableObject
 
         StreamWriter? writer = null;
         var writeGate = new object();
+        int unflushedChars = 0;
+        System.Threading.Timer? flushTimer = null;
+
+        void FlushLog()
+        {
+            lock (writeGate)
+            {
+                try { writer?.Flush(); } catch { }
+                unflushedChars = 0;
+            }
+        }
+
         try
         {
             Directory.CreateDirectory(AppPaths.LogsDir);
             writer = new StreamWriter(new FileStream(logPath, FileMode.Create, FileAccess.Write, FileShare.Read),
-                new UTF8Encoding(false)) { AutoFlush = true };
+                new UTF8Encoding(false)) { AutoFlush = false };
         }
         catch { }
+        if (writer != null)
+        {
+            // Batch the per-line writes: a background timer flushes every 200 ms (or sooner once the
+            // buffer grows) so the log file still trails the job in near real time without paying a
+            // write syscall for every line.
+            flushTimer = new System.Threading.Timer(_ => FlushLog(), null, 200, 200);
+        }
 
         void WriteLog(string line)
         {
             lock (writeGate)
             {
-                try { writer?.WriteLine(line); } catch { }
+                try
+                {
+                    writer?.WriteLine(line);
+                    unflushedChars += line.Length + 1;
+                    if (unflushedChars >= 8192)
+                    {
+                        writer?.Flush();
+                        unflushedChars = 0;
+                    }
+                }
+                catch { }
             }
             item.AppendLogLine(line);
         }
@@ -812,9 +892,11 @@ public sealed class TaskQueue : ObservableObject
                 catch { }
             }
 
+            flushTimer?.Dispose();
+            flushTimer = null;
             lock (writeGate)
             {
-                try { writer?.Dispose(); } catch { }
+                try { writer?.Flush(); writer?.Dispose(); } catch { }
                 writer = null;
             }
             cts.Dispose();

@@ -25,16 +25,42 @@ public static class Tools
     public const string FfmpegName = "ffmpeg.exe";
     public const string FfprobeName = "ffprobe.exe";
 
-    public static bool HasFfmpeg => !string.IsNullOrEmpty(Ffmpeg) && File.Exists(Ffmpeg);
-    public static bool HasFfprobe => !string.IsNullOrEmpty(Ffprobe) && File.Exists(Ffprobe);
-    public static bool HasPlayer => !string.IsNullOrEmpty(Player) && File.Exists(Player);
-    public static bool HasMkvMerge => !string.IsNullOrEmpty(MkvMerge) && File.Exists(MkvMerge);
-    public static bool HasMkvExtract => !string.IsNullOrEmpty(MkvExtract) && File.Exists(MkvExtract);
-    public static bool HasHandBrakeCli => !string.IsNullOrEmpty(HandBrakeCli) && File.Exists(HandBrakeCli);
-    public static bool HasMediaInfoDll => !string.IsNullOrEmpty(MediaInfoDll) && File.Exists(MediaInfoDll);
+    // Existence probes are cached until the next Refresh(): command previews read HasXxx on every
+    // keystroke and each probe used to hit the filesystem.
+    private static readonly object ExistsGate = new();
+    private static readonly Dictionary<string, bool> ExistsCache = new(StringComparer.OrdinalIgnoreCase);
+
+    private static bool ExistsCached(string? path)
+    {
+        if (string.IsNullOrEmpty(path)) return false;
+        lock (ExistsGate)
+        {
+            if (!ExistsCache.TryGetValue(path, out var ok))
+            {
+                ok = File.Exists(path);
+                ExistsCache[path] = ok;
+            }
+            return ok;
+        }
+    }
+
+    private static void InvalidateExistsCache()
+    {
+        lock (ExistsGate) ExistsCache.Clear();
+    }
+
+    public static bool HasFfmpeg => !string.IsNullOrEmpty(Ffmpeg) && ExistsCached(Ffmpeg);
+    public static bool HasFfprobe => !string.IsNullOrEmpty(Ffprobe) && ExistsCached(Ffprobe);
+    public static bool HasPlayer => !string.IsNullOrEmpty(Player) && ExistsCached(Player);
+    public static bool HasMkvMerge => !string.IsNullOrEmpty(MkvMerge) && ExistsCached(MkvMerge);
+    public static bool HasMkvExtract => !string.IsNullOrEmpty(MkvExtract) && ExistsCached(MkvExtract);
+    public static bool HasHandBrakeCli => !string.IsNullOrEmpty(HandBrakeCli) && ExistsCached(HandBrakeCli);
+    public static bool HasMediaInfoDll => !string.IsNullOrEmpty(MediaInfoDll) && ExistsCached(MediaInfoDll);
 
     public static void Refresh(AppSettings? explicitSettings = null)
     {
+        InvalidateExistsCache();
+        var pathDirs = GetPathDirs();
         var s = explicitSettings ?? SettingsProvider?.Invoke() ?? new AppSettings();
         var managedFfmpegBin = Path.Combine(AppPaths.ManagedToolsDir, "ffmpeg", "bin");
         var managedFfmpegRoot = Path.Combine(AppPaths.ManagedToolsDir, "ffmpeg");
@@ -46,7 +72,7 @@ public static class Tools
             Path.Combine(appTools, "ffmpeg", FfmpegName),
             Path.Combine(managedFfmpegBin, FfmpegName),
             Path.Combine(managedFfmpegRoot, FfmpegName),
-            FindOnPath(FfmpegName)) ?? "";
+            FindOnPath(FfmpegName, pathDirs)) ?? "";
 
         Ffprobe = FirstExisting(
             s.FfprobePath,
@@ -54,15 +80,15 @@ public static class Tools
             Path.Combine(appTools, FfprobeName),
             Path.Combine(managedFfmpegBin, FfprobeName),
             Path.Combine(managedFfmpegRoot, FfprobeName),
-            FindOnPath(FfprobeName)) ?? "";
+            FindOnPath(FfprobeName, pathDirs)) ?? "";
 
         Player = FirstExisting(
             s.PlayerPath,
             Path.Combine(appTools, "mpv.exe"),
             Path.Combine(appTools, "ffplay.exe"),
             SiblingOf(Ffmpeg, "ffplay.exe"),
-            FindOnPath("mpv.exe"),
-            FindOnPath("ffplay.exe"),
+            FindOnPath("mpv.exe", pathDirs),
+            FindOnPath("ffplay.exe", pathDirs),
             Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "DAUM", "PotPlayer", "PotPlayerMini64.exe"),
             Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "VideoLAN", "VLC", "vlc.exe")) ?? "";
 
@@ -72,7 +98,7 @@ public static class Tools
             Path.Combine(appTools, "mkvtoolnix", "mkvmerge.exe"),
             Path.Combine(AppPaths.ManagedToolsDir, "mkvtoolnix", "mkvmerge.exe"),
             Path.Combine(mkvDefaultDir, "mkvmerge.exe"),
-            FindOnPath("mkvmerge.exe")) ?? "";
+            FindOnPath("mkvmerge.exe", pathDirs)) ?? "";
 
         MkvExtract = FirstExisting(
             s.MkvExtractPath,
@@ -80,7 +106,7 @@ public static class Tools
             Path.Combine(appTools, "mkvtoolnix", "mkvextract.exe"),
             Path.Combine(AppPaths.ManagedToolsDir, "mkvtoolnix", "mkvextract.exe"),
             Path.Combine(mkvDefaultDir, "mkvextract.exe"),
-            FindOnPath("mkvextract.exe")) ?? "";
+            FindOnPath("mkvextract.exe", pathDirs)) ?? "";
 
         HandBrakeCli = FirstExisting(
             s.HandBrakePath,
@@ -88,7 +114,7 @@ public static class Tools
             Path.Combine(appTools, "HandBrakeCLI.exe"),
             Path.Combine(AppPaths.ManagedToolsDir, "handbrake", "HandBrakeCLI.exe"),
             Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "HandBrake", "HandBrakeCLI.exe"),
-            FindOnPath("HandBrakeCLI.exe")) ?? "";
+            FindOnPath("HandBrakeCLI.exe", pathDirs)) ?? "";
 
         MediaInfoDll = FirstExisting(
             s.MediaInfoPath,
@@ -101,6 +127,7 @@ public static class Tools
     /// <summary>Overrides tool paths directly (used by unit tests).</summary>
     internal static void SetForTest(string? ffmpeg, string? ffprobe)
     {
+        InvalidateExistsCache();
         Ffmpeg = ffmpeg ?? "";
         Ffprobe = ffprobe ?? "";
     }
@@ -112,19 +139,26 @@ public static class Tools
         return dir == null ? null : Existing(Path.Combine(dir, exe));
     }
 
-    private static string? Existing(string? p) => !string.IsNullOrEmpty(p) && File.Exists(p) ? p : null;
+    private static string? Existing(string? p) => ExistsCached(p) ? p : null;
 
     private static string? FirstExisting(params string?[] paths) => paths.Select(Existing).FirstOrDefault(p => p != null);
 
     public static string? FindOnPath(string exe)
     {
-        var path = Environment.GetEnvironmentVariable("PATH") ?? "";
-        foreach (var dir in path.Split(';', StringSplitOptions.RemoveEmptyEntries))
+        return FindOnPath(exe, GetPathDirs());
+    }
+
+    private static string[] GetPathDirs() =>
+        (Environment.GetEnvironmentVariable("PATH") ?? "").Split(';', StringSplitOptions.RemoveEmptyEntries);
+
+    private static string? FindOnPath(string exe, string[] pathDirs)
+    {
+        foreach (var dir in pathDirs)
         {
             try
             {
                 var p = Path.Combine(dir.Trim().Trim('"'), exe);
-                if (File.Exists(p)) return p;
+                if (ExistsCached(p)) return p;
             }
             catch { }
         }

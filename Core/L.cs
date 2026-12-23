@@ -90,6 +90,7 @@ public static class L
         ["已就绪"] = "Ready",
         ["可选"] = "Optional",
         ["未安装"] = "Not installed",
+        ["首帧基线"] = "First-frame baseline",
         ["自动"] = "Auto",
         ["原样"] = "Keep",
         ["无"] = "None",

@@ -66,8 +66,10 @@ public partial class App : Application
             return;
         }
 
+        PerfTrace.TraceSink = Trace;
         Window = new MainWindow();
         Window.Activate();
+        PerfTrace.MarkWindowActive();
 
         // Defer the encoder & real GPU hardware probe until the dispatcher is idle after the first frame,
         // so the probe wave does not compete with initial layout/rendering.

@@ -98,11 +98,21 @@ public sealed class TaskQueueWindow : Window
     private readonly ProgressBar _multiBar = new() { Minimum = 0, Maximum = 1, Height = 5 };
 
     private readonly Grid _multiQueueHost = new() { Padding = new Thickness(20, 0, 20, 10), Visibility = Visibility.Collapsed };
-    private readonly ListView _queueListView = new()
+    // Virtualized queue list: the repeater realizes only the rows that fit the viewport (plus its
+    // buffer) and rebinds recycled rows, so a large batch does not create one UI tree per file.
+    private readonly ItemsRepeater _queueRepeater = new() { Layout = new StackLayout { Spacing = 0 } };
+    private readonly ScrollViewer _queueScroll = new()
     {
         Height = 178,
-        Style = S.AppStyle("SurfaceListViewStyle"),
-        SelectionMode = ListViewSelectionMode.Single,
+        Padding = new Thickness(2),
+        VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+        VerticalScrollMode = ScrollMode.Auto,
+        HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+        HorizontalScrollMode = ScrollMode.Disabled,
+    };
+    private readonly Border _queueSurface = new()
+    {
+        Style = S.AppStyle("ListSurfaceBorderStyle"),
         Padding = new Thickness(2),
     };
 
@@ -124,10 +134,13 @@ public sealed class TaskQueueWindow : Window
     };
 
     // ---- State & subscriptions ----
-    private readonly List<(QueueItem Item, PropertyChangedEventHandler Handler)> _rowBindings = new();
+    private readonly HashSet<QueueRow> _realizedRows = new();
+    private readonly Stack<QueueRow> _queueRowPool = new();
+    private QueueRowFactory? _queueRowFactory;
     private readonly object _pendingLogGate = new();
     private readonly List<string> _pendingLogs = new();
     private DispatcherQueueTimer? _logFlushTimer;
+    private int _logTimerWake;
 
     private QueueItem? _singleBoundItem;
     private QueueItem? _logSubscribedItem;
@@ -186,7 +199,8 @@ public sealed class TaskQueueWindow : Window
         _logFlushTimer = DispatcherQueue.CreateTimer();
         _logFlushTimer.Interval = TimeSpan.FromMilliseconds(100);
         _logFlushTimer.Tick += OnLogFlushTick;
-        _logFlushTimer.Start();
+        // Not started here: the 100 ms timer is armed on demand when a log line arrives and stopped
+        // again once the pending batch is drained, so an idle window does no periodic UI work.
 
         TaskQueue.Current.Items.CollectionChanged += OnQueueItemsChanged;
         TaskQueue.Current.SummaryChanged += OnQueueSummaryChanged;
@@ -269,16 +283,11 @@ public sealed class TaskQueueWindow : Window
         _multiHeader.Children.Add(_multiBar);
 
         // ---- Multi-task queue list ----
-        _queueListView.SelectionChanged += (_, _) =>
-        {
-            if (_queueListView.SelectedItem is FrameworkElement { Tag: QueueItem qi })
-            {
-                _userPinnedLog = true;
-                TaskQueue.Current.SelectedItem = qi;
-                AttachLogView(qi);
-            }
-        };
-        _multiQueueHost.Children.Add(_queueListView);
+        _queueRowFactory = new QueueRowFactory(this);
+        _queueRepeater.ItemTemplate = _queueRowFactory;
+        _queueScroll.Content = _queueRepeater;
+        _queueSurface.Child = _queueScroll;
+        _multiQueueHost.Children.Add(_queueSurface);
 
         // ---- Multi-task log header ----
         _multiCopyCmdBtn.Click += (_, _) => CopyCommand(_multiCopyCmdBtn, _logSubscribedItem);
@@ -387,7 +396,7 @@ public sealed class TaskQueueWindow : Window
         _multiCopyCmdBtn.Content = L.T("复制命令");
         _multiOpenLogBtn.Content = L.T("打开日志");
         _multiCloseBtn.Content = L.T("关闭");
-        RebuildQueueCards();
+        RefreshQueueRows();
         SyncSingleVisuals();
         UpdateHeaderAndTitle();
     }
@@ -539,50 +548,14 @@ public sealed class TaskQueueWindow : Window
         var items = TaskQueue.Current.Items;
         bool multi = items.Count > 1;
 
-        // Fast path for large batches: while already in multi-task mode, append/remove just the affected row
-        // instead of rebuilding every row on each collection change.
-        if (multi && _isMultiMode && e.Action is NotifyCollectionChangedAction.Add or NotifyCollectionChangedAction.Remove)
+        // While already in multi-task mode, the ItemsRepeater bound to the same collection picks up
+        // add/remove/move/reset notifications by itself; only the surrounding chrome needs a refresh.
+        if (multi && _isMultiMode)
         {
-            SyncQueueRows(e);
-            SyncModeAndContent(focusItem: null, rebuildRows: false);
+            SyncModeAndContent(focusItem: null);
             return;
         }
         SyncModeAndContent(focusItem: null);
-    }
-
-    private void SyncQueueRows(NotifyCollectionChangedEventArgs e)
-    {
-        if (e.Action == NotifyCollectionChangedAction.Add && e.NewItems != null)
-        {
-            int index = e.NewStartingIndex >= 0 ? e.NewStartingIndex : _queueListView.Items.Count;
-            foreach (QueueItem item in e.NewItems)
-            {
-                _queueListView.Items.Insert(Math.Min(index, _queueListView.Items.Count), BuildQueueRow(item));
-                index++;
-            }
-        }
-        else if (e.Action == NotifyCollectionChangedAction.Remove && e.OldItems != null)
-        {
-            foreach (QueueItem item in e.OldItems)
-            {
-                UnbindRow(item);
-                for (int i = _queueListView.Items.Count - 1; i >= 0; i--)
-                {
-                    if (_queueListView.Items[i] is FrameworkElement fe && ReferenceEquals(fe.Tag, item))
-                        _queueListView.Items.RemoveAt(i);
-                }
-            }
-        }
-    }
-
-    private void UnbindRow(QueueItem item)
-    {
-        for (int i = _rowBindings.Count - 1; i >= 0; i--)
-        {
-            if (!ReferenceEquals(_rowBindings[i].Item, item)) continue;
-            item.PropertyChanged -= _rowBindings[i].Handler;
-            _rowBindings.RemoveAt(i);
-        }
     }
 
     private void OnQueueSummaryChanged()
@@ -615,7 +588,7 @@ public sealed class TaskQueueWindow : Window
         UpdateTaskbarProgress();
     }
 
-    private void SyncModeAndContent(QueueItem? focusItem, bool rebuildRows = true)
+    private void SyncModeAndContent(QueueItem? focusItem)
     {
         var items = TaskQueue.Current.Items;
         bool multi = items.Count > 1;
@@ -631,7 +604,7 @@ public sealed class TaskQueueWindow : Window
         if (multi)
         {
             BindSingleItem(null);
-            if (rebuildRows) RebuildQueueCards();
+            AttachQueueSource();
             EnsureMultiHeightIfNeeded();
 
             var target = focusItem
@@ -649,8 +622,7 @@ public sealed class TaskQueueWindow : Window
         }
         else
         {
-            ClearRowBindings();
-            _queueListView.Items.Clear();
+            DetachQueueSource();
 
             var sole = focusItem ?? items.FirstOrDefault();
             BindSingleItem(sole);
@@ -842,131 +814,263 @@ public sealed class TaskQueueWindow : Window
     // Multi-task queue list rows
     // =========================================================================
 
-    private void ClearRowBindings()
+    private void AttachQueueSource()
     {
-        foreach (var (item, handler) in _rowBindings)
-            item.PropertyChanged -= handler;
-        _rowBindings.Clear();
+        if (ReferenceEquals(_queueRepeater.ItemsSource, TaskQueue.Current.Items)) return;
+        _queueRepeater.ItemsSource = TaskQueue.Current.Items;
     }
 
-    private void RebuildQueueCards()
+    private void DetachQueueSource()
     {
-        ClearRowBindings();
-        _queueListView.Items.Clear();
-
-        foreach (var item in TaskQueue.Current.Items)
-            _queueListView.Items.Add(BuildQueueRow(item));
+        foreach (var row in _realizedRows) row.Unbind();
+        _realizedRows.Clear();
+        _queueRepeater.ItemsSource = null;
     }
 
-    private void SyncListSelection(QueueItem target)
+    private void RefreshQueueRows()
     {
-        foreach (var obj in _queueListView.Items)
+        foreach (var row in _realizedRows) row.ApplyLanguage();
+        UpdateRowSelectionVisuals();
+    }
+
+    private void SyncListSelection(QueueItem target) => UpdateRowSelectionVisuals();
+
+    private void UpdateRowSelectionVisuals()
+    {
+        foreach (var row in _realizedRows) row.UpdateSelection();
+    }
+
+    /// <summary>Called by a realized row when the user clicks it: pins the log view to that item.</summary>
+    private void SelectQueueItem(QueueItem item)
+    {
+        if (_closed) return;
+        _userPinnedLog = true;
+        TaskQueue.Current.SelectedItem = item;
+        if (!ReferenceEquals(_logSubscribedItem, item)) AttachLogView(item);
+        UpdateRowSelectionVisuals();
+    }
+
+    private QueueRow AcquireQueueRow()
+    {
+        var row = _queueRowPool.Count > 0 ? _queueRowPool.Pop() : new QueueRow(this);
+        _realizedRows.Add(row);
+        return row;
+    }
+
+    private void ReleaseQueueRow(QueueRow row)
+    {
+        row.Unbind();
+        _realizedRows.Remove(row);
+        if (_queueRowPool.Count < 48) _queueRowPool.Push(row);
+    }
+
+    private sealed class QueueRowFactory : IElementFactory
+    {
+        // Hold the window weakly, like the batch row factories: the repeater's ItemTemplate must not
+        // keep a closed window (and its native XAML tree) alive.
+        private readonly WeakReference<TaskQueueWindow> _owner;
+        public QueueRowFactory(TaskQueueWindow owner) => _owner = new WeakReference<TaskQueueWindow>(owner);
+
+        public UIElement GetElement(ElementFactoryGetArgs args)
         {
-            if (obj is FrameworkElement fe && ReferenceEquals(fe.Tag, target))
+            if (!_owner.TryGetTarget(out var owner) || owner._closed) return new Border();
+            var row = owner.AcquireQueueRow();
+            row.Bind(args.Data as QueueItem);
+            return row;
+        }
+
+        public void RecycleElement(ElementFactoryRecycleArgs args)
+        {
+            if (args.Element is QueueRow row && _owner.TryGetTarget(out var owner))
+                owner.ReleaseQueueRow(row);
+        }
+    }
+
+    /// <summary>
+    /// One virtualized queue row. The element is created once, then rebound to whichever QueueItem
+    /// the repeater hands to it; its PropertyChanged subscription always follows the bound item.
+    /// </summary>
+    private sealed class QueueRow : Grid
+    {
+        private readonly TaskQueueWindow _window;
+        private readonly TextBlock _titleTb;
+        private readonly TextBlock _badgeText;
+        private readonly TextBlock _statusTb;
+        private readonly TextBlock _statsTb;
+        private readonly ProgressBar _bar;
+        private readonly Button _pauseBtn;
+        private readonly Button _cancelBtn;
+        private readonly Button _retryBtn;
+        private readonly Button _openBtn;
+        private readonly Button _delBtn;
+        private QueueItem? _item;
+        private PropertyChangedEventHandler? _handler;
+        private int _syncQueued;
+
+        public QueueRow(TaskQueueWindow window)
+        {
+            _window = window;
+            Style = S.AppStyle("QueueRowGridStyle");
+
+            _titleTb = new TextBlock
             {
-                if (!ReferenceEquals(_queueListView.SelectedItem, fe))
-                    _queueListView.SelectedItem = fe;
-                break;
+                FontFamily = S.UiFont,
+                FontSize = 12.5,
+                FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+                TextTrimming = TextTrimming.CharacterEllipsis,
+                VerticalAlignment = VerticalAlignment.Center,
+            };
+            _badgeText = Ui.Tabular(new TextBlock
+            {
+                FontFamily = S.UiFont,
+                FontSize = 11.5,
+                VerticalAlignment = VerticalAlignment.Center,
+            });
+            var badge = new Border
+            {
+                Style = S.AppStyle("BadgeBorderStyle"),
+                VerticalAlignment = VerticalAlignment.Center,
+                Child = _badgeText,
+            };
+            _statusTb = Ui.Hint("");
+            _statusTb.FontSize = 11.5;
+            _statusTb.VerticalAlignment = VerticalAlignment.Center;
+            _statsTb = Ui.Hint("");
+            _statsTb.FontSize = 11;
+            _statsTb.TextTrimming = TextTrimming.CharacterEllipsis;
+            _statsTb.VerticalAlignment = VerticalAlignment.Center;
+            _bar = new ProgressBar
+            {
+                Minimum = 0,
+                Maximum = 1,
+                Height = 4,
+                Margin = new Thickness(0, 3, 0, 2),
+            };
+
+            _pauseBtn = SmallBtn("暂停", () => { if (_item != null) TaskQueue.Current.TogglePause(_item); });
+            _cancelBtn = SmallBtn("取消", () => { if (_item != null) TaskQueue.Current.CancelItem(_item); });
+            _retryBtn = SmallBtn("重试", () => { if (_item != null) TaskQueue.Current.RetryItem(_item); });
+            _openBtn = SmallBtn("打开目录", () => { if (_item != null) Runner.RevealInExplorer(_item.OutputPath); });
+            _delBtn = Ui.IconBtn("\uE711", "移除", 24, 10);
+            _delBtn.Click += (_, _) => { if (_item != null) TaskQueue.Current.RemoveItem(_item); };
+
+            var topRow = new Grid { ColumnSpacing = 6 };
+            topRow.ColumnDefinitions.Add(new ColumnDefinition { Width = Ui.Star() });
+            topRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            topRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            Grid.SetColumn(_titleTb, 0);
+            Grid.SetColumn(badge, 1);
+            Grid.SetColumn(_statusTb, 2);
+            topRow.Children.Add(_titleTb);
+            topRow.Children.Add(badge);
+            topRow.Children.Add(_statusTb);
+
+            var bottomRow = new Grid { ColumnSpacing = 6 };
+            bottomRow.ColumnDefinitions.Add(new ColumnDefinition { Width = Ui.Star() });
+            bottomRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            Grid.SetColumn(_statsTb, 0);
+            var actStack = Ui.HStack(4, _pauseBtn, _cancelBtn, _retryBtn, _openBtn, _delBtn);
+            Grid.SetColumn(actStack, 1);
+            bottomRow.Children.Add(_statsTb);
+            bottomRow.Children.Add(actStack);
+
+            var card = new StackPanel { Spacing = 2 };
+            card.Children.Add(topRow);
+            card.Children.Add(_bar);
+            card.Children.Add(bottomRow);
+            Children.Add(card);
+
+            PointerPressed += (_, e) =>
+            {
+                if (_item == null) return;
+                // Let action buttons inside the row handle their own clicks without switching the log view.
+                DependencyObject? source = e.OriginalSource as DependencyObject;
+                while (source != null && !ReferenceEquals(source, this))
+                {
+                    if (source is Button) return;
+                    source = VisualTreeHelper.GetParent(source);
+                }
+                _window.SelectQueueItem(_item);
+            };
+        }
+
+        public void Bind(QueueItem? item)
+        {
+            if (ReferenceEquals(_item, item))
+            {
+                SyncRow();
+                return;
             }
-        }
-    }
-
-    private FrameworkElement BuildQueueRow(QueueItem item)
-    {
-        var titleTb = new TextBlock
-        {
-            Text = item.Title,
-            FontFamily = S.UiFont,
-            FontSize = 12.5,
-            FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
-            TextTrimming = TextTrimming.CharacterEllipsis,
-            VerticalAlignment = VerticalAlignment.Center,
-        };
-        var badge = Ui.Badge(item.EngineTag);
-        var statusTb = Ui.Hint(item.StatusText);
-        statusTb.FontSize = 11.5;
-        statusTb.VerticalAlignment = VerticalAlignment.Center;
-        var statsTb = Ui.Hint(item.StatsText);
-        statsTb.FontSize = 11;
-        statsTb.TextTrimming = TextTrimming.CharacterEllipsis;
-        statsTb.VerticalAlignment = VerticalAlignment.Center;
-
-        var bar = new ProgressBar
-        {
-            Minimum = 0,
-            Maximum = 1,
-            Value = item.Progress,
-            Height = 4,
-            Margin = new Thickness(0, 3, 0, 2),
-        };
-
-        var pauseBtn = SmallBtn(item.IsPaused ? "继续" : "暂停", () => TaskQueue.Current.TogglePause(item));
-        var cancelBtn = SmallBtn("取消", () => TaskQueue.Current.CancelItem(item));
-        var retryBtn = SmallBtn("重试", () => TaskQueue.Current.RetryItem(item));
-        var openBtn = SmallBtn("打开目录", () => Runner.RevealInExplorer(item.OutputPath));
-        var delBtn = Ui.IconBtn("\uE711", "移除", 24, 10);
-        delBtn.Click += (_, _) => TaskQueue.Current.RemoveItem(item);
-
-        void SyncRow()
-        {
-            titleTb.Text = item.Title;
-            statusTb.Text = item.StatusText;
-            statsTb.Text = item.StatsText;
-            ApplyBarVisualState(bar, item.Status, item.Progress);
-            pauseBtn.Content = L.T(item.IsPaused ? "继续" : "暂停");
-            pauseBtn.Visibility = item.CanPauseResume ? Visibility.Visible : Visibility.Collapsed;
-            cancelBtn.Visibility = item.CanCancel ? Visibility.Visible : Visibility.Collapsed;
-            retryBtn.Visibility = item.CanRetry ? Visibility.Visible : Visibility.Collapsed;
-            openBtn.Visibility = item.CanOpenOutput ? Visibility.Visible : Visibility.Collapsed;
-        }
-
-        SyncRow();
-
-        int syncQueued = 0;
-        PropertyChangedEventHandler handler = (_, _) =>
-        {
-            if (_closed) return;
-            if (Interlocked.Exchange(ref syncQueued, 1) != 0) return;
-            if (!DispatcherQueue.TryEnqueue(() =>
+            Unbind();
+            _item = item;
+            if (item != null)
             {
-                Interlocked.Exchange(ref syncQueued, 0);
-                if (!_closed) SyncRow();
-            }))
-                Interlocked.Exchange(ref syncQueued, 0);
-        };
-        item.PropertyChanged += handler;
-        _rowBindings.Add((item, handler));
+                _handler = OnItemPropertyChanged;
+                item.PropertyChanged += _handler;
+            }
+            SyncRow();
+            UpdateSelection();
+        }
 
-        var topRow = new Grid { ColumnSpacing = 6 };
-        topRow.ColumnDefinitions.Add(new ColumnDefinition { Width = Ui.Star() });
-        topRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        topRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        Grid.SetColumn(titleTb, 0);
-        Grid.SetColumn(badge, 1);
-        Grid.SetColumn(statusTb, 2);
-        topRow.Children.Add(titleTb);
-        topRow.Children.Add(badge);
-        topRow.Children.Add(statusTb);
-
-        var bottomRow = new Grid { ColumnSpacing = 6 };
-        bottomRow.ColumnDefinitions.Add(new ColumnDefinition { Width = Ui.Star() });
-        bottomRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        Grid.SetColumn(statsTb, 0);
-        var actStack = Ui.HStack(4, pauseBtn, cancelBtn, retryBtn, openBtn, delBtn);
-        Grid.SetColumn(actStack, 1);
-        bottomRow.Children.Add(statsTb);
-        bottomRow.Children.Add(actStack);
-
-        var card = new StackPanel
+        public void Unbind()
         {
-            Spacing = 2,
-            Padding = new Thickness(6, 4, 6, 4),
-            Tag = item,
-        };
-        card.Children.Add(topRow);
-        card.Children.Add(bar);
-        card.Children.Add(bottomRow);
-        return card;
+            if (_item != null && _handler != null)
+                _item.PropertyChanged -= _handler;
+            _item = null;
+            _handler = null;
+        }
+
+        private void OnItemPropertyChanged(object? sender, PropertyChangedEventArgs e)
+        {
+            if (_window._closed) return;
+            // One progress tick sets several properties; coalesce them into a single UI sync.
+            if (Interlocked.Exchange(ref _syncQueued, 1) != 0) return;
+            if (!_window.DispatcherQueue.TryEnqueue(() =>
+            {
+                Interlocked.Exchange(ref _syncQueued, 0);
+                if (!_window._closed) SyncRow();
+            }))
+                Interlocked.Exchange(ref _syncQueued, 0);
+        }
+
+        public void SyncRow()
+        {
+            var item = _item;
+            if (item == null)
+            {
+                _titleTb.Text = "";
+                _badgeText.Text = "";
+                _statusTb.Text = "";
+                _statsTb.Text = "";
+                return;
+            }
+            _titleTb.Text = item.Title;
+            _badgeText.Text = item.EngineTag;
+            _statusTb.Text = item.StatusText;
+            _statsTb.Text = item.StatsText;
+            ApplyBarVisualState(_bar, item.Status, item.Progress);
+            _pauseBtn.Content = L.T(item.IsPaused ? "继续" : "暂停");
+            _pauseBtn.Visibility = item.CanPauseResume ? Visibility.Visible : Visibility.Collapsed;
+            _cancelBtn.Visibility = item.CanCancel ? Visibility.Visible : Visibility.Collapsed;
+            _retryBtn.Visibility = item.CanRetry ? Visibility.Visible : Visibility.Collapsed;
+            _openBtn.Visibility = item.CanOpenOutput ? Visibility.Visible : Visibility.Collapsed;
+        }
+
+        public void ApplyLanguage()
+        {
+            _cancelBtn.Content = L.T("取消");
+            _retryBtn.Content = L.T("重试");
+            _openBtn.Content = L.T("打开目录");
+            ToolTipService.SetToolTip(_delBtn, L.T("移除"));
+            SyncRow();
+        }
+
+        public void UpdateSelection()
+        {
+            bool selected = _item != null && ReferenceEquals(TaskQueue.Current.SelectedItem, _item);
+            var style = S.AppStyle(selected ? "SelectedQueueRowGridStyle" : "QueueRowGridStyle");
+            if (!ReferenceEquals(Style, style)) Style = style;
+        }
     }
 
     private static Button SmallBtn(string text, Action onClick)
@@ -1021,6 +1125,20 @@ public sealed class TaskQueueWindow : Window
             _pendingLogs.Add(line);
             if (_pendingLogs.Count > 600) _pendingLogs.RemoveRange(0, 300);
         }
+        // Arm the 100 ms flush timer only while there is something to flush. Log lines arrive on
+        // worker threads, so the start happens through the dispatcher.
+        if (Interlocked.Exchange(ref _logTimerWake, 1) == 0)
+        {
+            if (!DispatcherQueue.TryEnqueue(EnsureLogFlushTimer))
+                Interlocked.Exchange(ref _logTimerWake, 0);
+        }
+    }
+
+    private void EnsureLogFlushTimer()
+    {
+        Interlocked.Exchange(ref _logTimerWake, 0);
+        if (_closed) return;
+        if (_logFlushTimer is { IsRunning: false } timer) timer.Start();
     }
 
     private void OnLogFlushTick(DispatcherQueueTimer sender, object args) => FlushPendingLogs();
@@ -1029,6 +1147,7 @@ public sealed class TaskQueueWindow : Window
     {
         if (_closed) return;
         List<string>? batch = null;
+        bool pendingLeft;
         lock (_pendingLogGate)
         {
             if (_pendingLogs.Count > 0)
@@ -1036,8 +1155,13 @@ public sealed class TaskQueueWindow : Window
                 batch = new List<string>(_pendingLogs);
                 _pendingLogs.Clear();
             }
+            pendingLeft = _pendingLogs.Count > 0;
         }
         if (batch != null) FlushBatch(batch);
+
+        // Nothing left to flush: stop the timer so an idle window does no periodic UI work. New
+        // lines re-arm it through OnSelectedLogAppended → EnsureLogFlushTimer.
+        if (!pendingLeft) _logFlushTimer?.Stop();
 
         // Keep Open Log / Copy Command enabled as soon as dynamic values populate
         if (_logSubscribedItem != null)
@@ -1129,18 +1253,21 @@ public sealed class TaskQueueWindow : Window
 
     private static int ClassifyLogLine(string line)
     {
-        if (ZeroErrors.IsMatch(line)) return 0;
-        if (line.Contains("error", StringComparison.OrdinalIgnoreCase) ||
-            line.Contains("failed", StringComparison.OrdinalIgnoreCase) ||
-            line.Contains("permission denied", StringComparison.OrdinalIgnoreCase) ||
-            line.Contains("失败", StringComparison.Ordinal) ||
-            line.Contains("无法", StringComparison.Ordinal) ||
-            line.Contains("权限不足", StringComparison.Ordinal))
+        // Both alternatives of the zero-errors pattern contain the word "error", so the regex can
+        // only match lines that mention it; skip the regex for the vast majority of lines.
+        var span = line.AsSpan();
+        if (span.Contains("error", StringComparison.OrdinalIgnoreCase) && ZeroErrors.IsMatch(line)) return 0;
+        if (span.Contains("error", StringComparison.OrdinalIgnoreCase) ||
+            span.Contains("failed", StringComparison.OrdinalIgnoreCase) ||
+            span.Contains("permission denied", StringComparison.OrdinalIgnoreCase) ||
+            span.Contains("失败", StringComparison.Ordinal) ||
+            span.Contains("无法", StringComparison.Ordinal) ||
+            span.Contains("权限不足", StringComparison.Ordinal))
             return 2;
-        if (line.Contains("warning", StringComparison.OrdinalIgnoreCase) ||
-            line.Contains("deprecat", StringComparison.OrdinalIgnoreCase) ||
-            line.Contains("警告", StringComparison.Ordinal) ||
-            line.Contains("忽略", StringComparison.Ordinal))
+        if (span.Contains("warning", StringComparison.OrdinalIgnoreCase) ||
+            span.Contains("deprecat", StringComparison.OrdinalIgnoreCase) ||
+            span.Contains("警告", StringComparison.Ordinal) ||
+            span.Contains("忽略", StringComparison.Ordinal))
             return 1;
         return 0;
     }
@@ -1278,7 +1405,8 @@ public sealed class TaskQueueWindow : Window
             _singleBoundItem.PropertyChanged -= OnSingleItemPropertyChanged;
             _singleBoundItem = null;
         }
-        ClearRowBindings();
+        DetachQueueSource();
+        _queueRowFactory = null;
 
         TaskQueue.Current.Items.CollectionChanged -= OnQueueItemsChanged;
         TaskQueue.Current.SummaryChanged -= OnQueueSummaryChanged;

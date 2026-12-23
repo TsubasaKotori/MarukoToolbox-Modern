@@ -116,6 +116,10 @@ public sealed class VideoPage : UserControl
     private Border? _cmdPreviewCard;
     private Microsoft.UI.Dispatching.DispatcherQueueTimer? _persistTimer;
     private Microsoft.UI.Dispatching.DispatcherQueueTimer? _cmdPreviewTimer;
+    private StackPanel? _deferredCardsHost;
+    private UIElement? _frameRangePanel;
+    private UIElement? _timeRangePanel;
+    private bool _deferredCardsBuilt;
 
     private readonly ObservableCollection<string> _batch = AppState.Current.VideoBatch;
     private readonly ScrollViewer _batchScroll = new()
@@ -233,6 +237,7 @@ public sealed class VideoPage : UserControl
         // The repeater subscribes to the AppState-owned ObservableCollection through ItemsSource;
         // detach it on Unloaded so a discarded page is not kept alive by the shared list.
         _batchRows.ItemsSource = _batch;
+        QueueDeferredCards();
         SubscribeEvents();
         var st = AppState.Current;
         if (!string.Equals(_extraFilterBox.Text, st.VideoExtraFilter, StringComparison.Ordinal))
@@ -432,6 +437,7 @@ public sealed class VideoPage : UserControl
             UpdateSummary();
         };
         _subMode.SelectionChanged += (_, _) => UpdateSummary();
+        _rangeMode.SelectionChanged += (_, _) => ApplyRangeMode();
         _subTrack.SelectionChanged += (_, _) =>
         {
             st.VideoSubtitleTrackIndex = Math.Max(0, _subTrack.SelectedIndex);
@@ -754,53 +760,10 @@ public sealed class VideoPage : UserControl
             (Ui.Px(colGap), new Border()),
             (Ui.Star(), Ui.HStack(12, _lockRatio, _keep))));
 
-        // ---- Audio card ----
-        var audioRows = new StackPanel { Spacing = 8 };
-        audioRows.Children.Add(Ui.Row(8,
-            (Ui.Px(lbl), Ui.Label("音频模式")), (Ui.Px(ctl), _audioMode),
-            (Ui.Px(colGap), new Border()),
-            (Ui.Px(subLbl), Ui.Label("音频码率")), (Ui.Px(88), _audioBitrate),
-            (Ui.Auto(), Ui.Label("kbps")),
-            (Ui.Px(16), new Border()),
-            (Ui.Auto(), Ui.Label("音轨")), (Ui.Star(), _audioTrack)));
-
-        // ---- Range, Subtitles & Enhancements card ----
-        var frameRangePanel = Ui.HStack(6, Ui.Label("起始帧"), _startFrame, Ui.Label("编码帧数"), _frameCount);
-        var timeRangePanel = Ui.HStack(6, Ui.Label("起始时刻"), _startTime, Ui.Label("结束时刻"), _endTime);
-        var rangeHost = new Grid();
-        rangeHost.Children.Add(frameRangePanel);
-        rangeHost.Children.Add(timeRangePanel);
-        void ApplyRangeMode()
-        {
-            bool useTime = _rangeMode.SelectedIndex == 1;
-            st.VideoUseTimeRange = useTime;
-            frameRangePanel.Visibility = useTime ? Visibility.Collapsed : Visibility.Visible;
-            timeRangePanel.Visibility = useTime ? Visibility.Visible : Visibility.Collapsed;
-            UpdateSummary();
-        }
-        _rangeMode.SelectionChanged += (_, _) => ApplyRangeMode();
-
-        var detectCropBtn = Ui.Btn("自动检测黑边", 112);
-        detectCropBtn.Click += OnDetectCrop;
-
-        var rangeRows = new StackPanel { Spacing = 8 };
-        rangeRows.Children.Add(Ui.Row(8,
-            (Ui.Px(lbl), Ui.Label("范围与字幕")), (Ui.Px(120), _rangeMode), (Ui.Star(), rangeHost)));
-        rangeRows.Children.Add(Ui.Row(8,
-            (Ui.Px(lbl), Ui.Label("字幕")), (Ui.Px(180), _subMode),
-            (Ui.Px(22), Ui.Info("单文件模式下外挂字幕在「文件 → 字幕」选择；批量模式下勾选「内嵌字幕」会自动使用同名外挂字幕；软字幕建议 mkv 容器。")),
-            (Ui.Auto(), Ui.Label("字幕轨")), (Ui.Star(), _subTrack)));
-        rangeRows.Children.Add(Ui.Row(8,
-            (Ui.Px(lbl), Ui.Label("画质与滤镜")),
-            (Ui.Star(), Ui.HStack(14, _hdrToSdr, _deinterlace))));
-        rangeRows.Children.Add(Ui.Row(8,
-            (Ui.Px(lbl), Ui.Label("裁剪")),
-            (Ui.Px(180), _cropBox),
-            (Ui.Auto(), detectCropBtn),
-            (Ui.Star(), new Border())));
-        rangeRows.Children.Add(Ui.Row(8,
-            (Ui.Px(lbl), Ui.Label("-vf 滤镜")),
-            (Ui.Star(), _extraFilterBox)));
+        // The audio and range/subtitle/filter cards are secondary: they are built after the first
+        // frame (BuildDeferredCards) and dropped into this placeholder, which keeps startup and
+        // page-switch latency down.
+        _deferredCardsHost = new StackPanel { Spacing = 12 };
 
         // ---- Sticky Bottom Footer Bar + Collapsible Command Preview (from PR #3) ----
         var cmdToggleBtn = Ui.Btn("查看命令", 96);
@@ -857,8 +820,7 @@ public sealed class VideoPage : UserControl
             Ui.Group("视频编码", videoRows,
                 "FFmpeg 默认提供全平台硬件编码（NVENC/QSV/AMF）与完整滤镜能力；HandBrake 为可选引擎，需先在设置 → 组件中心下载 HandBrakeCLI（或手动指定路径）后切换使用。\n" +
                 "不兼容的编码器与容器会自动变灰并阻止误选，悬停可查看兼容提示；目标体积模式会自动根据片长反推精确视频码率。"),
-            Ui.Group("音频处理", audioRows),
-            Ui.Group("范围与字幕", rangeRows));
+            _deferredCardsHost);
 
         var root = new Grid { Background = S.PageBg };
         root.RowDefinitions.Add(new RowDefinition { Height = Ui.Star() });
@@ -891,6 +853,83 @@ public sealed class VideoPage : UserControl
             _ = LoadInfoAsync(st.VideoInput);
 
         UpdateSummary();
+    }
+
+    private void ApplyRangeMode()
+    {
+        bool useTime = _rangeMode.SelectedIndex == 1;
+        AppState.Current.VideoUseTimeRange = useTime;
+        if (_frameRangePanel != null)
+            _frameRangePanel.Visibility = useTime ? Visibility.Collapsed : Visibility.Visible;
+        if (_timeRangePanel != null)
+            _timeRangePanel.Visibility = useTime ? Visibility.Visible : Visibility.Collapsed;
+        UpdateSummary();
+    }
+
+    private void QueueDeferredCards()
+    {
+        if (_deferredCardsBuilt) return;
+        // Low priority runs after the layout/render pass that shows the first frame.
+        DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
+        {
+            if (_deferredCardsBuilt || !IsLoaded) return;
+            BuildDeferredCards();
+        });
+    }
+
+    private void BuildDeferredCards()
+    {
+        if (_deferredCardsBuilt || _deferredCardsHost == null) return;
+        _deferredCardsBuilt = true;
+        double lbl = L.IsEnglish ? 104 : 78;
+        const double ctl = 264;
+        const double colGap = 20;
+        double subLbl = L.IsEnglish ? 92 : 72;
+
+        // ---- Audio card ----
+        var audioRows = new StackPanel { Spacing = 8 };
+        audioRows.Children.Add(Ui.Row(8,
+            (Ui.Px(lbl), Ui.Label("音频模式")), (Ui.Px(ctl), _audioMode),
+            (Ui.Px(colGap), new Border()),
+            (Ui.Px(subLbl), Ui.Label("音频码率")), (Ui.Px(88), _audioBitrate),
+            (Ui.Auto(), Ui.Label("kbps")),
+            (Ui.Px(16), new Border()),
+            (Ui.Auto(), Ui.Label("音轨")), (Ui.Star(), _audioTrack)));
+        _deferredCardsHost.Children.Add(Ui.Group("音频处理", audioRows));
+
+        // ---- Range, Subtitles & Enhancements card ----
+        var frameRangePanel = Ui.HStack(6, Ui.Label("起始帧"), _startFrame, Ui.Label("编码帧数"), _frameCount);
+        var timeRangePanel = Ui.HStack(6, Ui.Label("起始时刻"), _startTime, Ui.Label("结束时刻"), _endTime);
+        _frameRangePanel = frameRangePanel;
+        _timeRangePanel = timeRangePanel;
+        var rangeHost = new Grid();
+        rangeHost.Children.Add(frameRangePanel);
+        rangeHost.Children.Add(timeRangePanel);
+
+        var detectCropBtn = Ui.Btn("自动检测黑边", 112);
+        detectCropBtn.Click += OnDetectCrop;
+
+        var rangeRows = new StackPanel { Spacing = 8 };
+        rangeRows.Children.Add(Ui.Row(8,
+            (Ui.Px(lbl), Ui.Label("范围与字幕")), (Ui.Px(120), _rangeMode), (Ui.Star(), rangeHost)));
+        rangeRows.Children.Add(Ui.Row(8,
+            (Ui.Px(lbl), Ui.Label("字幕")), (Ui.Px(180), _subMode),
+            (Ui.Px(22), Ui.Info("单文件模式下外挂字幕在「文件 → 字幕」选择；批量模式下勾选「内嵌字幕」会自动使用同名外挂字幕；软字幕建议 mkv 容器。")),
+            (Ui.Auto(), Ui.Label("字幕轨")), (Ui.Star(), _subTrack)));
+        rangeRows.Children.Add(Ui.Row(8,
+            (Ui.Px(lbl), Ui.Label("画质与滤镜")),
+            (Ui.Star(), Ui.HStack(14, _hdrToSdr, _deinterlace))));
+        rangeRows.Children.Add(Ui.Row(8,
+            (Ui.Px(lbl), Ui.Label("裁剪")),
+            (Ui.Px(180), _cropBox),
+            (Ui.Auto(), detectCropBtn),
+            (Ui.Star(), new Border())));
+        rangeRows.Children.Add(Ui.Row(8,
+            (Ui.Px(lbl), Ui.Label("-vf 滤镜")),
+            (Ui.Star(), _extraFilterBox)));
+        _deferredCardsHost.Children.Add(Ui.Group("范围与字幕", rangeRows));
+
+        ApplyRangeMode();
     }
 
     // =========================================================================
@@ -1607,6 +1646,12 @@ public sealed class VideoPage : UserControl
             ? HbCatalog.Encoders.Where(e => !e.Hardware).Select(e => e.Label).ToArray()
             : Encoders.Labels.ToArray();
 
+        // Capability refreshes and engine switches can arrive back to back with the same label
+        // set; clearing and recreating every ComboBoxItem would throw away the popup content for
+        // nothing. Skip the rebuild when nothing visible changed.
+        if (keepCurrent && EncoderItemsMatch(labels))
+            return;
+
         var prevSuppress = _suppressEvents;
         var prevSync = _syncCompat;
         _suppressEvents = true;
@@ -1637,6 +1682,18 @@ public sealed class VideoPage : UserControl
             _syncCompat = prevSync;
             _suppressEvents = prevSuppress;
         }
+    }
+
+    private bool EncoderItemsMatch(string[] labels)
+    {
+        if (_encoder.Items.Count != labels.Length) return false;
+        for (int i = 0; i < labels.Length; i++)
+        {
+            if (_encoder.Items[i] is not ComboBoxItem item ||
+                !string.Equals(item.Tag as string, labels[i], StringComparison.Ordinal))
+                return false;
+        }
+        return true;
     }
 
     private string ModeName => _rateMode.SelectedIndex switch
@@ -2188,7 +2245,7 @@ public sealed class VideoPage : UserControl
         }
 
         Persist();
-        var cmdStr = Runner.FormatCommandLine(Tools.HasFfmpeg ? Tools.Ffmpeg : "ffmpeg", Cmd.VideoStages(job).First());
+        var cmdStr = Runner.FormatCommandLine(Tools.HasFfmpeg ? Tools.Ffmpeg : "ffmpeg", Cmd.VideoFirstStage(job));
         var expectedSec = job.EndSeconds > job.StartSeconds ? job.EndSeconds - job.StartSeconds : job.SourceDuration;
         var expectedFrames = job.FrameCount > 0 ? job.FrameCount : (expectedSec > 0 && job.SourceFps > 0 ? expectedSec * job.SourceFps : 0);
 
@@ -2279,7 +2336,8 @@ public sealed class VideoPage : UserControl
         var outDir = _batchOut.Text.Trim();
         var retries = App.Settings.BatchRetryCount;
 
-        // Snapshot UI parameters once on UI thread, then enqueue every item into unified TaskQueue!
+        // Snapshot UI parameters once on UI thread, then hand the whole batch to the queue in one go.
+        var specs = new List<QueueJobSpec>(files.Length);
         for (int i = 0; i < files.Length; i++)
         {
             var file = files[i];
@@ -2288,13 +2346,13 @@ public sealed class VideoPage : UserControl
             var job = BuildVideoJob(file, output, sidecar, null, overrideBatchSub: embedSub);
             job.Container = format;
 
-            var cmdStr = Runner.FormatCommandLine(Tools.HasFfmpeg ? Tools.Ffmpeg : "ffmpeg", Cmd.VideoStages(job).First());
+            var cmdStr = Runner.FormatCommandLine(Tools.HasFfmpeg ? Tools.Ffmpeg : "ffmpeg", Cmd.VideoFirstStage(job));
             var title = $"{Path.GetFileName(file)} ({i + 1}/{files.Length})";
 
             if (useHandBrake)
             {
                 var hbSpec = BuildHandBrakeSpec(job);
-                TaskQueue.Current.Enqueue(
+                specs.Add(new QueueJobSpec(
                     title,
                     async ctx =>
                     {
@@ -2312,16 +2370,15 @@ public sealed class VideoPage : UserControl
                         ctx.ExpectedFrames = mi?.Video is { Fps: > 0 } v ? mi.Duration * v.Fps : 0;
                         await ctx.RunHandBrakeAsync(hbSpec).ConfigureAwait(false);
                     },
-                    fileName: Path.GetFileName(file),
-                    outputPath: output,
-                    engineTag: "HandBrake",
-                    commandPreview: cmdStr,
-                    maxRetries: retries,
-                    openWindow: i == 0);
+                    FileName: Path.GetFileName(file),
+                    OutputPath: output,
+                    EngineTag: "HandBrake",
+                    CommandPreview: cmdStr,
+                    MaxRetries: retries));
             }
             else
             {
-                TaskQueue.Current.Enqueue(
+                specs.Add(new QueueJobSpec(
                     title,
                     async ctx =>
                     {
@@ -2334,14 +2391,14 @@ public sealed class VideoPage : UserControl
                         ctx.ExpectedFrames = job.SourceDuration > 0 && job.SourceFps > 0 ? job.SourceDuration * job.SourceFps : 0;
                         await ctx.RunVideoJobAsync(job).ConfigureAwait(false);
                     },
-                    fileName: Path.GetFileName(file),
-                    outputPath: output,
-                    engineTag: "FFmpeg",
-                    commandPreview: cmdStr,
-                    maxRetries: retries,
-                    openWindow: i == 0);
+                    FileName: Path.GetFileName(file),
+                    OutputPath: output,
+                    EngineTag: "FFmpeg",
+                    CommandPreview: cmdStr,
+                    MaxRetries: retries));
             }
         }
+        TaskQueue.Current.EnqueueRange(specs, openWindow: true);
     }
 
     private void AddBatchFiles(IEnumerable<string> files)
@@ -2349,10 +2406,12 @@ public sealed class VideoPage : UserControl
         var list = files.Where(f => !string.IsNullOrWhiteSpace(f)).ToList();
         var mediaOnly = list.Where(Pick.IsMediaFile).ToList();
         var candidates = mediaOnly.Count > 0 ? mediaOnly : list;
+        if (candidates.Count == 0) return;
+        // Hash-based dedupe: a plain _batch.Any(...) per file would make adding N files O(N²).
+        var seen = new HashSet<string>(_batch, StringComparer.OrdinalIgnoreCase);
         foreach (var f in candidates)
         {
-            if (_batch.Any(b => string.Equals(b, f, StringComparison.OrdinalIgnoreCase))) continue;
-            _batch.Add(f);
+            if (seen.Add(f)) _batch.Add(f);
         }
         UpdateBatchUi();
     }
