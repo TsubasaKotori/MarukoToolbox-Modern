@@ -69,15 +69,20 @@ public sealed class CommonPage : UserControl
     {
         var st = AppState.Current;
         _pic.Text = st.PicImage;
+        _pic.Box.PlaceholderText = L.T("选择或拖入图片文件");
         _picAudio.Text = st.PicAudio;
+        _picAudio.Box.PlaceholderText = L.T("选择或拖入音频文件");
         _picOut.Text = st.PicOutput;
         _clipIn.Text = st.ClipInput;
+        _clipIn.Box.PlaceholderText = L.T("选择或拖入视频文件");
         _clipOut.Text = st.ClipOutput;
         _clipStart.Text = st.ClipStart;
         _clipEnd.Text = st.ClipEnd;
         _gifIn.Text = st.GifInput;
+        _gifIn.Box.PlaceholderText = L.T("选择或拖入视频文件");
         _gifOut.Text = st.GifOutput;
         _shrinkIn.Text = st.ShrinkInput;
+        _shrinkIn.Box.PlaceholderText = L.T("选择或拖入视频文件");
         _shrinkOut.Text = st.ShrinkOutput;
 
         // ---- OnePic events ----
@@ -86,13 +91,13 @@ public sealed class CommonPage : UserControl
         _picOut.Box.TextChanged += (_, _) => st.PicOutput = _picOut.Text;
         _pic.Button.Click += async (_, _) =>
         {
-            var p = await Pick.FileAsync(new[] { ".jpg", ".jpeg", ".png", ".bmp", ".gif", ".webp" });
-            if (p != null) { _pic.Text = p; SuggestPicOut(); }
+            var p = await Pick.FileAsync(Pick.ImageFilters);
+            if (p != null) { _pic.Text = p; _picInfo.Text = ""; SuggestPicOut(); }
         };
         _picAudio.Button.Click += async (_, _) =>
         {
             var p = await Pick.FileAsync(Pick.AudioFilters);
-            if (p != null) { _picAudio.Text = p; SuggestPicOut(); }
+            if (p != null) { _picAudio.Text = p; _picInfo.Text = ""; SuggestPicOut(); }
         };
         _picOut.Button.Click += async (_, _) =>
         {
@@ -210,12 +215,7 @@ public sealed class CommonPage : UserControl
         _gifIn.Button.Click += async (_, _) =>
         {
             var p = await Pick.FileAsync(Pick.MediaFilters);
-            if (p != null)
-            {
-                _gifIn.Text = p;
-                var ext = _gifFmt.SelectedIndex == 1 ? ".webp" : ".gif";
-                _gifOut.Text = Cmd.OutputIn(p, "_anim", ext, "");
-            }
+            if (p != null) SetGifInput(p);
         };
         _gifOut.Button.Click += async (_, _) =>
         {
@@ -251,11 +251,7 @@ public sealed class CommonPage : UserControl
         _shrinkIn.Button.Click += async (_, _) =>
         {
             var p = await Pick.FileAsync(Pick.MediaFilters);
-            if (p != null)
-            {
-                _shrinkIn.Text = p;
-                _shrinkOut.Text = Cmd.OutputIn(p, $"_{Ui.IVal(_shrinkMb)}MB", ".mp4", "");
-            }
+            if (p != null) SetShrinkInput(p);
         };
         _shrinkOut.Button.Click += async (_, _) =>
         {
@@ -281,11 +277,98 @@ public sealed class CommonPage : UserControl
                 (Ui.Auto(), shrinkGo)),
             _shrinkInfo);
 
-        Content = Ui.Page(
-            Ui.Group("一图流", picPanel, "图片与音频合并为视频，支持时长上限与黑边等比适配。"),
-            Ui.Group("快速截取", clipPanel, "支持时间滑块、起止帧预览、关键帧快剪与无损元数据旋转。"),
-            Ui.Group("动图转换 (GIF / WebP)", gifPanel, "使用双遍调色板优化（palettegen / paletteuse）导出 GIF 或动态 WebP。"),
-            Ui.Group("压缩至目标体积", shrinkPanel, "按目标 MB 自动计算码率并两遍编码。"));
+        var picGroup = Ui.Group("一图流", picPanel, "图片与音频合并为视频，支持时长上限与黑边等比适配。");
+        var clipGroup = Ui.Group("快速截取", clipPanel, "支持时间滑块、起止帧预览、关键帧快剪与无损元数据旋转。");
+        var gifGroup = Ui.Group("动图转换 (GIF / WebP)", gifPanel, "使用双遍调色板优化（palettegen / paletteuse）导出 GIF 或动态 WebP。");
+        var shrinkGroup = Ui.Group("压缩至目标体积", shrinkPanel, "按目标 MB 自动计算码率并两遍编码。");
+
+        // Type-checked drag-and-drop onto each input row (including inside TextBox) and enclosing card
+        Ui.AttachPathRowFileDrop(_pic, files =>
+        {
+            var img = files.FirstOrDefault(Pick.IsImageFile);
+            if (img == null)
+            {
+                _picInfo.Text = L.T("请将图片文件拖入图片输入框（支持 .jpg / .png / .bmp / .gif / .webp）");
+                return;
+            }
+            _pic.Text = img;
+            if (files.Count > 1 && files.FirstOrDefault(Pick.IsAudioFile) is { } aud)
+                _picAudio.Text = aud;
+            _picInfo.Text = "";
+            SuggestPicOut();
+        }, "拖放图片文件");
+
+        Ui.AttachPathRowFileDrop(_picAudio, files =>
+        {
+            var aud = files.FirstOrDefault(Pick.IsAudioFile);
+            if (aud == null)
+            {
+                _picInfo.Text = L.T("请将音频文件拖入音频输入框");
+                return;
+            }
+            _picAudio.Text = aud;
+            if (files.Count > 1 && files.FirstOrDefault(Pick.IsImageFile) is { } img)
+                _pic.Text = img;
+            _picInfo.Text = "";
+            SuggestPicOut();
+        }, "拖放音频文件");
+
+        Ui.AttachFileDrop(picGroup, files =>
+        {
+            var img = files.FirstOrDefault(Pick.IsImageFile);
+            var aud = files.FirstOrDefault(Pick.IsAudioFile);
+            if (img == null && aud == null)
+            {
+                _picInfo.Text = L.T("请拖入图片或音频文件");
+                return;
+            }
+            if (img != null) _pic.Text = img;
+            if (aud != null) _picAudio.Text = aud;
+            _picInfo.Text = "";
+            SuggestPicOut();
+        }, "拖放图片或音频文件");
+
+        void HandleClipDrop(System.Collections.Generic.IReadOnlyList<string> files)
+        {
+            var video = files.FirstOrDefault(Pick.IsMediaFile);
+            if (video == null)
+            {
+                _clipInfo.Text = L.T("请拖入支持的视频文件");
+                return;
+            }
+            _clipInfo.Text = "";
+            _ = LoadClipInputAsync(video);
+        }
+        Ui.AttachPathRowFileDrop(_clipIn, HandleClipDrop, "拖放视频文件");
+        Ui.AttachFileDrop(clipGroup, HandleClipDrop, "拖放视频文件");
+
+        void HandleGifDrop(System.Collections.Generic.IReadOnlyList<string> files)
+        {
+            var video = files.FirstOrDefault(Pick.IsMediaFile);
+            if (video == null)
+            {
+                _gifInfo.Text = L.T("请拖入支持的视频文件");
+                return;
+            }
+            SetGifInput(video);
+        }
+        Ui.AttachPathRowFileDrop(_gifIn, HandleGifDrop, "拖放视频文件");
+        Ui.AttachFileDrop(gifGroup, HandleGifDrop, "拖放视频文件");
+
+        void HandleShrinkDrop(System.Collections.Generic.IReadOnlyList<string> files)
+        {
+            var video = files.FirstOrDefault(Pick.IsMediaFile);
+            if (video == null)
+            {
+                _shrinkInfo.Text = L.T("请拖入支持的视频文件");
+                return;
+            }
+            SetShrinkInput(video);
+        }
+        Ui.AttachPathRowFileDrop(_shrinkIn, HandleShrinkDrop, "拖放视频文件");
+        Ui.AttachFileDrop(shrinkGroup, HandleShrinkDrop, "拖放视频文件");
+
+        Content = Ui.Page(picGroup, clipGroup, gifGroup, shrinkGroup);
 
         AppState.Current.ClipInputRequested += OnExternalClipInput;
         Unloaded += (_, _) => AppState.Current.ClipInputRequested -= OnExternalClipInput;
@@ -326,6 +409,21 @@ public sealed class CommonPage : UserControl
     {
         var t = TimeSpan.FromSeconds(Math.Max(0, seconds));
         return $"{(int)t.TotalHours:00}:{t.Minutes:00}:{t.Seconds:00}";
+    }
+
+    private void SetGifInput(string path)
+    {
+        _gifIn.Text = path;
+        var ext = _gifFmt.SelectedIndex == 1 ? ".webp" : ".gif";
+        _gifOut.Text = Cmd.OutputIn(path, "_anim", ext, "");
+        _gifInfo.Text = "";
+    }
+
+    private void SetShrinkInput(string path)
+    {
+        _shrinkIn.Text = path;
+        _shrinkOut.Text = Cmd.OutputIn(path, $"_{Ui.IVal(_shrinkMb)}MB", ".mp4", "");
+        _shrinkInfo.Text = "";
     }
 
     private void SuggestPicOut()

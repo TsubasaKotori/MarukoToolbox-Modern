@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Threading.Tasks;
 using Windows.Storage.Pickers;
 
@@ -28,12 +29,32 @@ public static class Pick
 
     public static readonly string[] SubFilters = { ".ass", ".ssa", ".srt", ".idx", ".sub" };
 
+    public static readonly string[] ImageFilters =
+    {
+        ".jpg", ".jpeg", ".png", ".bmp", ".gif", ".webp"
+    };
+
     public static readonly string[] AllFilters =
     {
         ".mp4", ".mkv", ".flv", ".ts", ".mov", ".avi", ".wmv", ".rmvb", ".m4v", ".webm", ".m2ts", ".mpg", ".vob",
         ".aac", ".m4a", ".mp3", ".flac", ".wav", ".wma", ".ac3", ".dts", ".ogg", ".opus", ".ass", ".ssa", ".srt",
         ".idx", ".sub", ".jpg", ".png", ".bmp", ".gif"
     };
+
+    public static bool MatchesExtension(string? path, IEnumerable<string> extensions)
+    {
+        if (string.IsNullOrWhiteSpace(path)) return false;
+        var ext = Path.GetExtension(path);
+        if (string.IsNullOrEmpty(ext)) return false;
+        foreach (var candidate in extensions)
+            if (string.Equals(ext, candidate, StringComparison.OrdinalIgnoreCase))
+                return true;
+        return false;
+    }
+
+    public static bool IsImageFile(string? path) => MatchesExtension(path, ImageFilters);
+    public static bool IsAudioFile(string? path) => MatchesExtension(path, AudioFilters);
+    public static bool IsMediaFile(string? path) => MatchesExtension(path, MediaFilters);
 
     public static async Task<string?> FileAsync(IEnumerable<string> filters)
     {

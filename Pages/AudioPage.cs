@@ -1,10 +1,14 @@
 using System;
+using System.Collections.Generic;
 using System.Collections.ObjectModel;
+using System.Collections.Specialized;
 using System.IO;
 using System.Linq;
 using MarukoToolbox.Core;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Controls.Primitives;
+using Microsoft.UI.Xaml.Media;
 
 namespace MarukoToolbox.Pages;
 
@@ -19,18 +23,57 @@ public sealed class AudioPage : UserControl
     private readonly ComboBox _channels = Ui.Combo("原样", "单声道 (1)", "立体声 (2)");
     private readonly CheckBox _loudnorm = Ui.Chk("响度标准化 (EBU R128)");
     private readonly TextBox _custom = Ui.Text();
-    private readonly TextBlock _info = Ui.Hint("");
+    private readonly TextBlock _summary = Ui.Hint("");
     private readonly ObservableCollection<string> _batch = AppState.Current.AudioBatch;
-    private readonly ListView _batchList = Ui.List(230);
+    private readonly ScrollViewer _batchScroll = new()
+    {
+        Height = 160,
+        VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+        VerticalScrollMode = ScrollMode.Auto,
+        HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+        HorizontalScrollMode = ScrollMode.Disabled,
+        Padding = new Thickness(0, 2, 0, 14),
+    };
+    private readonly ItemsRepeater _batchRows = new() { Layout = new StackLayout { Spacing = 2 } };
+
+    private bool _suppressEvents;
+    private bool _isBatchMode;
+    private ToggleButton? _singleModeBtn;
+    private ToggleButton? _batchModeBtn;
+    private Button? _singleClearBtn;
+    private UIElement? _singleFilePanel;
+    private UIElement? _batchFilePanel;
+    private TextBlock? _batchHint;
+    private Button? _mergeBtn;
+    private Button? _encodeBtn;
+    private string _statusNote = "";
 
     public AudioPage()
     {
+        Build();
+        _batch.CollectionChanged += OnBatchCollectionChanged;
+        Unloaded += OnUnloaded;
+    }
+
+    private void OnUnloaded(object sender, RoutedEventArgs e)
+    {
+        _batch.CollectionChanged -= OnBatchCollectionChanged;
+    }
+
+    private void OnBatchCollectionChanged(object? sender, NotifyCollectionChangedEventArgs e) => UpdateBatchUi();
+
+    private void Build()
+    {
         var s = App.Settings;
         var st = AppState.Current;
+        _suppressEvents = true;
 
         _in.Text = st.AudioInput;
+        _in.Box.PlaceholderText = L.T("选择音频或视频文件（也可以直接拖进窗口）");
         _out.Text = st.AudioOutput;
+        _out.Box.PlaceholderText = L.T("自动生成在源文件同目录，也可点击右侧「输出」修改");
         _custom.Text = st.AudioCustomArgs;
+        _custom.PlaceholderText = L.T("自定义编码参数，例如 -c:a libopus -b:a 96k");
 
         _encoder.SelectedIndex = Math.Max(0, Array.IndexOf(Cmd.AudioEncoders, s.AudioEncoder));
         _bitrate.SelectedIndex = Math.Max(0, Array.IndexOf(new[] { "64", "96", "128", "160", "192", "256", "320" },
@@ -43,28 +86,78 @@ public sealed class AudioPage : UserControl
         }
         if (s.AudioChannels is 1 or 2) _channels.SelectedIndex = s.AudioChannels;
 
-        _custom.PlaceholderText = L.T("自定义编码参数，例如 -c:a libopus -b:a 96k");
         UpdateEncoderUi();
 
         _encoder.SelectionChanged += (_, _) =>
         {
+            if (_suppressEvents) return;
+            _statusNote = "";
             UpdateEncoderUi();
             SyncOutputExtension();
             PersistDefaults();
+            UpdateSummary();
         };
-        _bitrate.SelectionChanged += (_, _) => PersistDefaults();
-        _in.Box.TextChanged += (_, _) => st.AudioInput = _in.Text;
-        _out.Box.TextChanged += (_, _) => st.AudioOutput = _out.Text;
-        _custom.TextChanged += (_, _) => st.AudioCustomArgs = _custom.Text;
+        _bitrate.SelectionChanged += (_, _) =>
+        {
+            if (_suppressEvents) return;
+            _statusNote = "";
+            PersistDefaults();
+            UpdateSummary();
+        };
+        _sampleRate.SelectionChanged += (_, _) =>
+        {
+            if (_suppressEvents) return;
+            _statusNote = "";
+            PersistDefaults();
+            UpdateSummary();
+        };
+        _channels.SelectionChanged += (_, _) =>
+        {
+            if (_suppressEvents) return;
+            _statusNote = "";
+            PersistDefaults();
+            UpdateSummary();
+        };
+        _loudnorm.Checked += (_, _) =>
+        {
+            if (_suppressEvents) return;
+            _statusNote = "";
+            PersistDefaults();
+            UpdateSummary();
+        };
+        _loudnorm.Unchecked += (_, _) =>
+        {
+            if (_suppressEvents) return;
+            _statusNote = "";
+            PersistDefaults();
+            UpdateSummary();
+        };
+        _in.Box.TextChanged += (_, _) =>
+        {
+            if (_suppressEvents) return;
+            st.AudioInput = _in.Text;
+            _statusNote = "";
+            UpdateSummary();
+        };
+        _out.Box.TextChanged += (_, _) =>
+        {
+            if (_suppressEvents) return;
+            st.AudioOutput = _out.Text;
+            _statusNote = "";
+            UpdateSummary();
+        };
+        _custom.TextChanged += (_, _) =>
+        {
+            if (_suppressEvents) return;
+            st.AudioCustomArgs = _custom.Text;
+            _statusNote = "";
+            UpdateSummary();
+        };
 
         _in.Button.Click += async (_, _) =>
         {
             var p = await Pick.FileAsync(Pick.AllFilters);
-            if (p == null) return;
-            _in.Text = p;
-            var dir = Path.GetDirectoryName(p) ?? "";
-            var name = Path.GetFileNameWithoutExtension(p);
-            _out.Text = Cmd.UniquePath(Path.Combine(dir, name + "_audio" + Cmd.AudioExtensionFor(Encoder)));
+            if (p != null) SetInput(p);
         };
         _out.Button.Click += async (_, _) =>
         {
@@ -74,65 +167,214 @@ public sealed class AudioPage : UserControl
             if (p != null) _out.Text = p;
         };
 
-        _batchList.ItemsSource = _batch;
-        _batchList.SelectionMode = ListViewSelectionMode.Extended;
-        Ui.AttachFileDrop(_batchList, files =>
+        // ---- File card (Single / Batch segmented switch + Clear button, matching VideoPage) ----
+        ToggleButton MakeModeBtn(string text) => new()
         {
-            foreach (var f in files)
-                if (!_batch.Contains(f, StringComparer.OrdinalIgnoreCase)) _batch.Add(f);
+            Content = L.T(text),
+            FontSize = S.FontSize,
+            FontFamily = S.UiFont,
+            Height = 26,
+            MinHeight = 26,
+            Padding = new Thickness(12, 0, 12, 0),
+            BorderThickness = new Thickness(0),
+            CornerRadius = new CornerRadius(4),
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+
+        _singleModeBtn = MakeModeBtn("单文件");
+        _batchModeBtn = MakeModeBtn("批量处理");
+        _singleModeBtn.Click += (_, _) => SetMode(false, save: true);
+        _batchModeBtn.Click += (_, _) => SetMode(true, save: true);
+
+        var modeGrid = new Grid { ColumnSpacing = 2 };
+        modeGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = Ui.Auto() });
+        modeGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = Ui.Auto() });
+        Grid.SetColumn(_singleModeBtn, 0);
+        Grid.SetColumn(_batchModeBtn, 1);
+        modeGrid.Children.Add(_singleModeBtn);
+        modeGrid.Children.Add(_batchModeBtn);
+
+        var modeSwitch = new Border
+        {
+            Style = S.AppStyle("ModeSwitchBorderStyle"),
+            Child = modeGrid,
+        };
+
+        _singleClearBtn = Ui.Btn("清空", double.NaN);
+        _singleClearBtn.MinWidth = 0;
+        _singleClearBtn.Height = 32;
+        _singleClearBtn.MinHeight = 32;
+        _singleClearBtn.Padding = new Thickness(12, 0, 12, 0);
+        _singleClearBtn.CornerRadius = new CornerRadius(6);
+        _singleClearBtn.VerticalAlignment = VerticalAlignment.Center;
+        ToolTipService.SetToolTip(_singleClearBtn, L.T("清空已填入的输入与输出路径", "Clear the input and output paths"));
+        _singleClearBtn.Click += (_, _) => ClearSingleFiles();
+
+        _singleFilePanel = Ui.VStack(6, _in, _out);
+
+        // ---- Batch file panel (merged into top File card, virtualized ItemsRepeater + resizable grip) ----
+        _batchScroll.Content = _batchRows;
+        _batchRows.ItemsSource = _batch;
+        _batchRows.ItemTemplate = new BatchRowFactory(this);
+
+        var listFrame = new Border
+        {
+            Style = S.AppStyle("ListSurfaceBorderStyle"),
+            Child = _batchScroll,
+        };
+        Ui.AttachFileDrop(listFrame, AddBatchFiles);
+        Ui.AttachFileDrop(this, files =>
+        {
+            if (files.Count == 0) return;
+            if (_isBatchMode)
+            {
+                AddBatchFiles(files);
+                return;
+            }
+            if (files.Count > 1)
+            {
+                SetMode(true, save: true);
+                AddBatchFiles(files);
+                return;
+            }
+            SetInput(files[0]);
         });
 
-        var encode = Ui.PrimaryBtn("压制", 112);
-        encode.Click += OnEncode;
+        var listHint = Ui.Hint("把音频或视频拖到这里即可加入列表，或点击右侧「添加」");
+        listHint.Margin = new Thickness(14, 12, 14, 0);
+        listHint.VerticalAlignment = VerticalAlignment.Top;
+        listHint.IsHitTestVisible = false;
+        _batchHint = listHint;
 
-        var paramsPanel = new StackPanel { Spacing = 6 };
+        var gripBar = new Border { Style = S.AppStyle("GripBarBorderStyle") };
+        var grip = new Border
+        {
+            Height = 14,
+            Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent),
+            Child = gripBar,
+        };
+        Ui.SetTip(grip, "上下拖动调整列表高度");
+        double dragStartY = 0, dragStartH = 0;
+        bool dragging = false;
+        grip.PointerPressed += (_, e) =>
+        {
+            dragging = true;
+            dragStartY = e.GetCurrentPoint(this).Position.Y;
+            dragStartH = _batchScroll.Height;
+            grip.CapturePointer(e.Pointer);
+            e.Handled = true;
+        };
+        grip.PointerMoved += (_, e) =>
+        {
+            if (!dragging) return;
+            var dy = e.GetCurrentPoint(this).Position.Y - dragStartY;
+            _batchScroll.Height = Math.Clamp(dragStartH + dy, 126, 620);
+        };
+        grip.PointerReleased += (_, e) => { dragging = false; grip.ReleasePointerCapture(e.Pointer); };
+        grip.PointerCaptureLost += (_, _) => dragging = false;
+
+        var listHost = new Grid();
+        listHost.Children.Add(listFrame);
+        listHost.Children.Add(listHint);
+
+        var listWithGrip = new StackPanel { Spacing = 0 };
+        listWithGrip.Children.Add(listHost);
+        listWithGrip.Children.Add(grip);
+
+        double batchColW = L.IsEnglish ? 156 : 136;
+        var addBatchBtn = Ui.Btn("添加", double.NaN);
+        addBatchBtn.HorizontalAlignment = HorizontalAlignment.Stretch;
+        addBatchBtn.Click += async (_, _) => AddBatchFiles(await Pick.FilesAsync(Pick.AllFilters));
+        var clearBatchBtn = Ui.Btn("清空", double.NaN);
+        clearBatchBtn.HorizontalAlignment = HorizontalAlignment.Stretch;
+        clearBatchBtn.Click += (_, _) =>
+        {
+            _statusNote = "";
+            _batch.Clear();
+            UpdateBatchUi();
+        };
+
+        var batchCol = new StackPanel { Spacing = 6, Width = batchColW, VerticalAlignment = VerticalAlignment.Top };
+        batchCol.Children.Add(addBatchBtn);
+        batchCol.Children.Add(clearBatchBtn);
+
+        var batchGrid = Ui.Row(10, (Ui.Star(), listWithGrip), (Ui.Px(batchColW), batchCol));
+        var batchNote = Ui.Hint("新文件生成在源文件目录；编码一致时无损合并，不一致时自动转码拼接。");
+        _batchFilePanel = Ui.VStack(4, batchGrid, batchNote);
+
+        var fileHost = new Grid();
+        fileHost.Children.Add(_singleFilePanel);
+        fileHost.Children.Add(_batchFilePanel);
+
+        var fileGroup = Ui.Group(
+            "文件",
+            fileHost,
+            "选择要处理的音频或视频；可切换「单文件」或「批量处理」模式。",
+            Ui.HStack(8, _singleClearBtn, modeSwitch));
+
+        // ---- Audio encoding params card ----
+        var paramsPanel = new StackPanel { Spacing = 8 };
         paramsPanel.Children.Add(Ui.Row(8,
             (Ui.Px(68), Ui.Label("编码器")), (Ui.Px(140), _encoder),
             (Ui.Px(56), Ui.Label("码率")), (Ui.Px(96), _bitrate),
             (Ui.Auto(), Ui.Label("kbps")),
-            (Ui.Star(), Ui.Label("")),
-            (Ui.Auto(), encode)));
+            (Ui.Star(), new Border())));
         paramsPanel.Children.Add(Ui.Row(8,
             (Ui.Px(68), Ui.Label("采样率")), (Ui.Px(140), _sampleRate),
             (Ui.Px(56), Ui.Label("声道")), (Ui.Px(120), _channels),
             (Ui.Star(), _loudnorm)));
         paramsPanel.Children.Add(_custom);
-        paramsPanel.Children.Add(_info);
 
-        var batchButtons = new StackPanel { Spacing = 6, VerticalAlignment = VerticalAlignment.Top };
-        var addBtn = Ui.Btn("添加", 104);
-        var delBtn = Ui.Btn("删除", 104);
-        var clearBtn = Ui.Btn("清空", 104);
-        var mergeBtn = Ui.Btn("合并音频", 104);
-        var batchGo = Ui.AccentBtn("批量压制", 112);
+        var audioGroup = Ui.Group(
+            "音频压制",
+            paramsPanel,
+            "支持 AAC / Opus / MP3 / FLAC / ALAC / WAV，自动匹配输出扩展名；可选 EBU R128 响度标准化。");
 
-        addBtn.Click += async (_, _) =>
-        {
-            foreach (var f in await Pick.FilesAsync(Pick.AllFilters))
-                if (!_batch.Contains(f, StringComparer.OrdinalIgnoreCase)) _batch.Add(f);
-        };
-        delBtn.Click += (_, _) =>
-        {
-            foreach (var item in _batchList.SelectedItems.Cast<string>().ToList()) _batch.Remove(item);
-        };
-        clearBtn.Click += (_, _) => _batch.Clear();
+        // ---- Sticky bottom footer bar ----
+        var mergeBtn = Ui.Btn("合并音频", double.NaN);
+        mergeBtn.MinWidth = 104;
+        mergeBtn.Padding = new Thickness(14, 4, 14, 4);
         mergeBtn.Click += OnMerge;
-        batchGo.Click += OnBatchEncode;
+        _mergeBtn = mergeBtn;
 
-        batchButtons.Children.Add(addBtn);
-        batchButtons.Children.Add(delBtn);
-        batchButtons.Children.Add(clearBtn);
+        var encodeBtn = Ui.AccentBtn("开始压制", double.NaN);
+        encodeBtn.MinWidth = 132;
+        encodeBtn.Padding = new Thickness(16, 4, 16, 4);
+        encodeBtn.HorizontalAlignment = HorizontalAlignment.Right;
+        encodeBtn.Click += OnStartAction;
+        _encodeBtn = encodeBtn;
 
-        var batchGrid = Ui.Row(8, (Ui.Star(), _batchList), (Ui.Auto(), batchButtons));
-        var batchFooter = Ui.Row(8,
-            (Ui.Star(), Ui.Hint("新文件生成在源文件目录；编码一致时无损合并，不一致时自动转码拼接。")),
+        _summary.VerticalAlignment = VerticalAlignment.Center;
+        _summary.TextTrimming = TextTrimming.CharacterEllipsis;
+        _summary.HorizontalAlignment = HorizontalAlignment.Left;
+
+        var actionRow = Ui.Row(10,
+            (Ui.Star(), _summary),
             (Ui.Auto(), mergeBtn),
-            (Ui.Auto(), batchGo));
+            (Ui.Auto(), encodeBtn));
+        actionRow.Margin = new Thickness(0);
 
-        Content = Ui.Page(
-            Ui.Group("文件", Ui.VStack(6, _in, _out)),
-            Ui.Group("音频压制", paramsPanel, "支持 AAC / Opus / MP3 / FLAC / ALAC / WAV，自动匹配输出扩展名；可选 EBU R128 响度标准化。"),
-            Ui.Group("批量压制", Ui.VStack(8, batchGrid, batchFooter)));
+        var footerBar = new Border
+        {
+            Style = S.AppStyle("FooterBarBorderStyle"),
+            Child = actionRow,
+        };
+
+        var scroll = Ui.Page(fileGroup, audioGroup);
+
+        var root = new Grid { Background = S.PageBg };
+        root.RowDefinitions.Add(new RowDefinition { Height = Ui.Star() });
+        root.RowDefinitions.Add(new RowDefinition { Height = Ui.Auto() });
+        Grid.SetRow(scroll, 0);
+        Grid.SetRow(footerBar, 1);
+        root.Children.Add(scroll);
+        root.Children.Add(footerBar);
+
+        Content = root;
+
+        _suppressEvents = false;
+        SetMode(s.AudioBatchMode, save: false);
+        UpdateSummary();
     }
 
     private int Bitrate => int.TryParse(_bitrate.SelectedItem as string, out var v) ? v : 160;
@@ -140,6 +382,110 @@ public sealed class AudioPage : UserControl
     private int SampleRate => int.TryParse(_sampleRate.SelectedItem as string, out var v) ? v : 0;
     private int Channels => _channels.SelectedIndex switch { 1 => 1, 2 => 2, _ => 0 };
     private bool Loudnorm => _loudnorm.IsChecked == true;
+
+    private void SetMode(bool batch, bool save = false)
+    {
+        _isBatchMode = batch;
+        if (_singleModeBtn != null) _singleModeBtn.IsChecked = !batch;
+        if (_batchModeBtn != null) _batchModeBtn.IsChecked = batch;
+        if (_singleFilePanel != null) _singleFilePanel.Visibility = batch ? Visibility.Collapsed : Visibility.Visible;
+        if (_batchFilePanel != null) _batchFilePanel.Visibility = batch ? Visibility.Visible : Visibility.Collapsed;
+        if (_singleClearBtn != null) _singleClearBtn.Visibility = batch ? Visibility.Collapsed : Visibility.Visible;
+        if (_mergeBtn != null) _mergeBtn.Visibility = batch ? Visibility.Visible : Visibility.Collapsed;
+        UpdateBatchUi();
+        if (save)
+        {
+            App.Settings.AudioBatchMode = batch;
+            App.Settings.Save();
+        }
+    }
+
+    private void UpdateBatchUi()
+    {
+        if (_batchHint != null) _batchHint.Visibility = _batch.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        if (_batchModeBtn != null)
+        {
+            _batchModeBtn.Content = _batch.Count > 0
+                ? (L.IsEnglish ? $"Batch ({_batch.Count})" : $"批量处理 ({_batch.Count})")
+                : L.T("批量处理");
+        }
+        if (_encodeBtn != null)
+        {
+            if (!_isBatchMode)
+            {
+                _encodeBtn.Content = L.T("开始压制");
+            }
+            else
+            {
+                _encodeBtn.Content = _batch.Count > 0
+                    ? (L.IsEnglish ? $"Batch encode ({_batch.Count})" : $"批量压制 ({_batch.Count})")
+                    : L.T("批量压制");
+            }
+        }
+        UpdateSummary();
+    }
+
+    private void SetInput(string path)
+    {
+        _in.Text = path;
+        var dir = Path.GetDirectoryName(path) ?? "";
+        var name = Path.GetFileNameWithoutExtension(path);
+        _out.Text = Cmd.UniquePath(Path.Combine(dir, name + "_audio" + Cmd.AudioExtensionFor(Encoder)));
+        _statusNote = "";
+        UpdateSummary();
+    }
+
+    private void ClearSingleFiles()
+    {
+        _in.Text = "";
+        _out.Text = "";
+        AppState.Current.AudioInput = "";
+        AppState.Current.AudioOutput = "";
+        _statusNote = "";
+        UpdateSummary();
+    }
+
+    private void AddBatchFiles(IEnumerable<string> files)
+    {
+        bool added = false;
+        foreach (var f in files)
+        {
+            if (string.IsNullOrWhiteSpace(f)) continue;
+            if (_batch.Any(b => string.Equals(b, f, StringComparison.OrdinalIgnoreCase))) continue;
+            _batch.Add(f);
+            added = true;
+        }
+        if (added) _statusNote = "";
+        UpdateBatchUi();
+    }
+
+    private UIElement CreateBatchRow(string path)
+    {
+        var row = new Grid { ColumnSpacing = 8, Height = 34, Padding = new Thickness(12, 0, 10, 0) };
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = Ui.Star() });
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+        var name = Ui.Label(Path.GetFileName(path));
+        name.TextTrimming = TextTrimming.CharacterEllipsis;
+        ToolTipService.SetToolTip(name, path);
+
+        var del = Ui.IconBtn("\uE711", "移除", 26, 10);
+        del.Click += (_, _) => _batch.Remove(path);
+
+        Grid.SetColumn(name, 0);
+        Grid.SetColumn(del, 1);
+        row.Children.Add(name);
+        row.Children.Add(del);
+        return row;
+    }
+
+    private sealed class BatchRowFactory : IElementFactory
+    {
+        private readonly AudioPage _owner;
+        public BatchRowFactory(AudioPage owner) => _owner = owner;
+        public UIElement GetElement(ElementFactoryGetArgs args) => _owner.CreateBatchRow(args.Data as string ?? "");
+        public void RecycleElement(ElementFactoryRecycleArgs args) { }
+    }
 
     private void UpdateEncoderUi()
     {
@@ -155,6 +501,34 @@ public sealed class AudioPage : UserControl
         _out.Text = Cmd.ChangeExt(_out.Text, Cmd.AudioExtensionFor(Encoder));
     }
 
+    private void UpdateSummary()
+    {
+        if (!string.IsNullOrEmpty(_statusNote))
+        {
+            _summary.Text = _statusNote;
+            return;
+        }
+
+        var parts = new List<string> { L.T(Encoder) };
+        if (Cmd.AudioEncoderUsesBitrate(Encoder))
+            parts.Add($"{Bitrate} kbps");
+        if (SampleRate > 0)
+            parts.Add($"{SampleRate} Hz");
+        if (Channels == 1)
+            parts.Add(L.T("单声道 (1)"));
+        else if (Channels == 2)
+            parts.Add(L.T("立体声 (2)"));
+        if (Loudnorm)
+            parts.Add("EBU R128");
+
+        if (_isBatchMode)
+            parts.Add(L.F("{0} 个文件", "{0} files", _batch.Count));
+        else if (!string.IsNullOrWhiteSpace(_in.Text))
+            parts.Add(Path.GetFileName(_in.Text));
+
+        _summary.Text = string.Join(" · ", parts);
+    }
+
     private void PersistDefaults()
     {
         var s = App.Settings;
@@ -164,6 +538,14 @@ public sealed class AudioPage : UserControl
         s.AudioSampleRate = SampleRate;
         s.AudioChannels = Channels;
         s.Save();
+    }
+
+    private void OnStartAction(object sender, RoutedEventArgs e)
+    {
+        if (_isBatchMode)
+            OnBatchEncode(sender, e);
+        else
+            OnEncode(sender, e);
     }
 
     private void OnEncode(object sender, RoutedEventArgs e)
@@ -191,7 +573,8 @@ public sealed class AudioPage : UserControl
             engineTag: "FFmpeg",
             commandPreview: cmdStr,
             openWindow: true);
-        _info.Text = L.F("已加入任务队列：{0}", "Queued: {0}", Path.GetFileName(output));
+        _statusNote = L.F("已加入任务队列：{0}", "Queued: {0}", Path.GetFileName(output));
+        UpdateSummary();
     }
 
     private void OnBatchEncode(object sender, RoutedEventArgs e)
@@ -200,6 +583,8 @@ public sealed class AudioPage : UserControl
         PersistDefaults();
 
         var files = _batch.Where(File.Exists).ToArray();
+        if (files.Length == 0) { Ui.ShowError("列表中没有有效文件"); return; }
+
         var ext = Cmd.AudioExtensionFor(Encoder);
         var enc = Encoder;
         var br = Bitrate;
@@ -228,7 +613,8 @@ public sealed class AudioPage : UserControl
                 commandPreview: cmdStr,
                 openWindow: i == 0);
         }
-        _info.Text = L.F("已加入批量队列：{0} 个文件", "Queued {0} audio files", files.Length);
+        _statusNote = L.F("已加入批量队列：{0} 个文件", "Queued {0} audio files", files.Length);
+        UpdateSummary();
     }
 
     private void OnMerge(object sender, RoutedEventArgs e)
@@ -284,6 +670,7 @@ public sealed class AudioPage : UserControl
             outputPath: outputLossless,
             engineTag: "FFmpeg",
             openWindow: true);
-        _info.Text = L.T("合并任务已加入队列");
+        _statusNote = L.T("合并任务已加入队列");
+        UpdateSummary();
     }
 }
