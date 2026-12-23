@@ -520,6 +520,49 @@ public static class Ui
         return true;
     }
 
+    /// <summary>Verifies FFmpeg is available before enqueuing a job; shows a clear guidance dialog if missing.</summary>
+    public static bool CheckFfmpegAvailable()
+    {
+        if (Tools.HasFfmpeg) return true;
+        ShowError(L.T("未找到 ffmpeg，请在设置页一键下载或指定路径。"));
+        return false;
+    }
+
+    /// <summary>Validates input/output paths: non-empty, input file exists, and output differs from input (prevents overwrite).</summary>
+    public static bool ValidateIoPaths(string input, string output, string inputLabel = "输入", string outputLabel = "输出", bool requireInputExists = true)
+    {
+        if (WarnIfInvalid(input, inputLabel)) return false;
+        if (requireInputExists && !System.IO.File.Exists(input))
+        {
+            ShowError(L.F("文件不存在：{0}", "File not found: {0}", input));
+            return false;
+        }
+        if (WarnIfInvalid(output, outputLabel)) return false;
+        try
+        {
+            if (string.Equals(System.IO.Path.GetFullPath(input), System.IO.Path.GetFullPath(output), StringComparison.OrdinalIgnoreCase))
+            {
+                ShowError("输出文件不能与输入文件相同");
+                return false;
+            }
+        }
+        catch { }
+        return true;
+    }
+
+    /// <summary>Briefly flashes feedback text (e.g. "已复制") on a button without losing its original label on rapid clicks.</summary>
+    public static async void FlashButtonText(Button btn, string tempText, int durationMs = 1400)
+    {
+        var original = btn.Tag is string saved ? saved : (btn.Content as string ?? "");
+        btn.Tag = original;
+        btn.Content = L.T(tempText);
+        var token = Guid.NewGuid();
+        btn.DataContext = token;
+        await Task.Delay(durationMs);
+        if (Equals(btn.DataContext, token))
+            btn.Content = original;
+    }
+
     /// <summary>Accepts files dragged from Explorer onto the given element.</summary>
     public static void AttachFileDrop(UIElement target, Action<IReadOnlyList<string>> onFiles, string caption = "拖放以添加")
     {

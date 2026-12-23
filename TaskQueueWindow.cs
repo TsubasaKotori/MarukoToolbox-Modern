@@ -230,7 +230,7 @@ public sealed class TaskQueueWindow : Window
         _singleHeader.Children.Add(_singleError);
 
         // ---- Single-task footer ----
-        _singleCopyCmdBtn.Click += (_, _) => CopyCommand(_singleBoundItem);
+        _singleCopyCmdBtn.Click += (_, _) => CopyCommand(_singleCopyCmdBtn, _singleBoundItem);
         _singleOpenLogBtn.Click += (_, _) => OpenLog(_singleBoundItem);
         _singleOpenDirBtn.Click += (_, _) => { if (_singleBoundItem != null) Runner.RevealInExplorer(_singleBoundItem.OutputPath); };
         _singlePauseBtn.Click += (_, _) => { if (_singleBoundItem != null) TaskQueue.Current.TogglePause(_singleBoundItem); };
@@ -277,7 +277,7 @@ public sealed class TaskQueueWindow : Window
         _multiQueueHost.Children.Add(_queueListView);
 
         // ---- Multi-task log header ----
-        _multiCopyCmdBtn.Click += (_, _) => CopyCommand(_logSubscribedItem);
+        _multiCopyCmdBtn.Click += (_, _) => CopyCommand(_multiCopyCmdBtn, _logSubscribedItem);
         _multiOpenLogBtn.Click += (_, _) => OpenLog(_logSubscribedItem);
         _logHeaderText.VerticalAlignment = VerticalAlignment.Center;
         _logHeaderText.TextTrimming = TextTrimming.CharacterEllipsis;
@@ -921,7 +921,7 @@ public sealed class TaskQueueWindow : Window
         _multiCopyCmdBtn.IsEnabled = !string.IsNullOrEmpty(item.CommandPreview);
         _multiOpenLogBtn.IsEnabled = !string.IsNullOrEmpty(item.LogPath);
 
-        FlushBatch(item.SnapshotLogs());
+        FlushBatch(item.SnapshotLogs(), forceScrollToEnd: true);
     }
 
     private void OnSelectedLogAppended(string line)
@@ -957,9 +957,11 @@ public sealed class TaskQueueWindow : Window
         }
     }
 
-    private void FlushBatch(IReadOnlyList<string> batch)
+    private void FlushBatch(IReadOnlyList<string> batch, bool forceScrollToEnd = false)
     {
         if (batch.Count == 0 || _closed) return;
+
+        bool shouldAutoScroll = forceScrollToEnd || IsLogNearBottom();
 
         var grouped = new StringBuilder();
         int currentKind = -1; // 0=normal, 1=warn, 2=error
@@ -1000,10 +1002,30 @@ public sealed class TaskQueueWindow : Window
         }
         EmitGroup();
 
-        if (lastAdded != null)
+        if (lastAdded != null && shouldAutoScroll)
         {
             try { _logListView.ScrollIntoView(lastAdded); } catch { }
         }
+    }
+
+    private bool IsLogNearBottom()
+    {
+        var sv = FindDescendant<ScrollViewer>(_logListView);
+        if (sv == null || sv.ScrollableHeight <= 1) return true;
+        return sv.VerticalOffset >= sv.ScrollableHeight - 48;
+    }
+
+    private static T? FindDescendant<T>(DependencyObject root) where T : DependencyObject
+    {
+        int count = VisualTreeHelper.GetChildrenCount(root);
+        for (int i = 0; i < count; i++)
+        {
+            var child = VisualTreeHelper.GetChild(root, i);
+            if (child is T match) return match;
+            var nested = FindDescendant<T>(child);
+            if (nested != null) return nested;
+        }
+        return null;
     }
 
     private static int ClassifyLogLine(string line)
@@ -1028,10 +1050,13 @@ public sealed class TaskQueueWindow : Window
     // Actions & Safe close confirmation
     // =========================================================================
 
-    private static void CopyCommand(QueueItem? item)
+    private static void CopyCommand(Button btn, QueueItem? item)
     {
         if (item is { CommandPreview.Length: > 0 })
+        {
             Ui.CopyToClipboard(item.CommandPreview);
+            Ui.FlashButtonText(btn, "已复制");
+        }
     }
 
     private static void OpenLog(QueueItem? item)

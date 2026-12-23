@@ -66,6 +66,8 @@ public sealed partial class MainWindow : Window
     // On-demand popup window for encoding/batch tasks (only opened when a job starts)
     private TaskQueueWindow? _queueWindow;
     private bool _downloadingFfmpeg;
+    private bool _forceClosing;
+    private bool _confirmingClose;
 
     public MainWindow()
     {
@@ -150,6 +152,40 @@ public sealed partial class MainWindow : Window
             if (item.Tag is string tag && NavText.TryGetValue(tag, out var zh))
                 item.Content = L.T(zh);
         }
+        UpdateQueueNavItem();
+    }
+
+    private void UpdateQueueNavItem()
+    {
+        try
+        {
+            var q = TaskQueue.Current;
+            if (q.ActiveCount > 0)
+            {
+                if (q.Items.Count <= 1)
+                {
+                    var pct = (int)Math.Round(q.OverallProgress * 100);
+                    QueueNavItem.Content = L.F("任务 · {0}%", "Tasks · {0}%", pct);
+                }
+                else
+                {
+                    QueueNavItem.Content = L.F("任务 ({0}/{1})", "Tasks ({0}/{1})", q.CompletedCount, q.Items.Count);
+                }
+            }
+            else if (q.FailedCount > 0)
+            {
+                QueueNavItem.Content = L.F("任务 · 失败 {0}", "Tasks · {0} failed", q.FailedCount);
+            }
+            else if (q.Items.Count > 0)
+            {
+                QueueNavItem.Content = L.F("任务 ({0})", "Tasks ({0})", q.Items.Count);
+            }
+            else
+            {
+                QueueNavItem.Content = L.T("任务队列");
+            }
+        }
+        catch { }
     }
 
     // =========================================================================
@@ -275,6 +311,7 @@ public sealed partial class MainWindow : Window
     private void OnQueueSummaryChanged()
     {
         UpdateTaskbarProgress();
+        UpdateQueueNavItem();
     }
 
     private void UpdateTaskbarProgress()
@@ -445,9 +482,15 @@ public sealed partial class MainWindow : Window
         _ => new HelpPage(),
     };
 
+    private void Nav_ItemInvoked(NavigationView sender, NavigationViewItemInvokedEventArgs args)
+    {
+        if (args.InvokedItemContainer is NavigationViewItem { Tag: "queue" })
+            ShowQueueWindow();
+    }
+
     private void Nav_SelectionChanged(NavigationView sender, NavigationViewSelectionChangedEventArgs args)
     {
-        if (args.SelectedItem is not NavigationViewItem { Tag: string key }) return;
+        if (args.SelectedItem is not NavigationViewItem { Tag: string key } || key == "queue") return;
         try
         {
             if (!_pages.TryGetValue(key, out var page))
@@ -523,9 +566,62 @@ public sealed partial class MainWindow : Window
 
     private void OnAppWindowClosing(AppWindow sender, AppWindowClosingEventArgs args)
     {
+        if (!_forceClosing && TaskQueue.Current.ActiveCount > 0)
+        {
+            args.Cancel = true;
+            if (!_confirmingClose)
+                _ = ConfirmCloseMainWindowAsync();
+            return;
+        }
         _saveBoundsTimer?.Stop();
         CaptureWindowPlacement();
         SaveWindowPlacement();
+    }
+
+    private async Task ConfirmCloseMainWindowAsync()
+    {
+        if (_confirmingClose || Root.XamlRoot is null) return;
+        _confirmingClose = true;
+        try
+        {
+            var active = TaskQueue.Current.ActiveCount;
+            if (active == 0)
+            {
+                _forceClosing = true;
+                try { Close(); } catch { }
+                return;
+            }
+            var dlg = new ContentDialog
+            {
+                Title = L.T("任务正在进行"),
+                Content = new TextBlock
+                {
+                    Text = L.F(
+                        "当前还有 {0} 个任务正在运行或等待，关闭主窗口将停止所有任务并退出。",
+                        "There are still {0} active or pending task(s). Closing the main window will cancel all tasks and exit.",
+                        active),
+                    TextWrapping = TextWrapping.Wrap,
+                },
+                PrimaryButtonText = L.T("停止任务并退出"),
+                CloseButtonText = L.T("继续运行"),
+                DefaultButton = ContentDialogButton.Close,
+                RequestedTheme = Root.RequestedTheme,
+                XamlRoot = Root.XamlRoot,
+            };
+            var res = await dlg.ShowAsync();
+            if (res == ContentDialogResult.Primary)
+            {
+                _forceClosing = true;
+                _saveBoundsTimer?.Stop();
+                CaptureWindowPlacement();
+                SaveWindowPlacement();
+                TaskQueue.Current.CancelAll();
+                _queueWindow?.ForceClose();
+                try { Close(); } catch { }
+            }
+        }
+        catch { }
+        finally { _confirmingClose = false; }
     }
 
     private void OnSaveBoundsTick(DispatcherQueueTimer sender, object args) => SaveWindowPlacement();

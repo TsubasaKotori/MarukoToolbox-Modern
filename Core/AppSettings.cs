@@ -100,6 +100,7 @@ public sealed class AppSettings
     // ---- 批量默认 ----
     public bool VideoBatchMode { get; set; }
     public bool AudioBatchMode { get; set; }
+    public bool MuxBatchMode { get; set; }
     public string OutputDir { get; set; } = "";
     public bool EmbedSubBatch { get; set; } = true;
     public string BatchFormat { get; set; } = "mp4";

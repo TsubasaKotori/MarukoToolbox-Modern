@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Linq;
 using System.Text;
 using MarukoToolbox.Core;
 using Microsoft.UI.Xaml;
@@ -122,11 +123,38 @@ public sealed class AvsPage : UserControl
             if (p != null) _out.Text = p;
         };
 
+        Ui.AttachPathRowFileDrop(_video, files =>
+        {
+            var vid = files.FirstOrDefault(Pick.IsMediaFile) ?? files.FirstOrDefault();
+            if (vid != null)
+            {
+                _video.Text = vid;
+                _out.Text = Cmd.OutputIn(vid, "_filtered", ".mp4", "");
+                RefreshGeneratedScript();
+            }
+        }, "拖放视频文件");
+        Ui.AttachPathRowFileDrop(_sub, files =>
+        {
+            var sub = files.FirstOrDefault(f => Pick.MatchesExtension(f, Pick.SubFilters));
+            if (sub != null) { _sub.Text = sub; RefreshGeneratedScript(); }
+        }, "拖放字幕文件");
+        Ui.AttachPathRowFileDrop(_watermark, files =>
+        {
+            var img = files.FirstOrDefault(Pick.IsImageFile);
+            if (img != null) { _watermark.Text = img; RefreshGeneratedScript(); }
+        }, "拖放图片文件");
+
         Ui.AttachFileDrop(this, files =>
         {
             if (files.Count == 0) return;
-            _video.Text = files[0];
-            _out.Text = Cmd.OutputIn(files[0], "_filtered", ".mp4", "");
+            var first = files[0];
+            if (Pick.MatchesExtension(first, Pick.SubFilters)) _sub.Text = first;
+            else if (Pick.IsImageFile(first)) _watermark.Text = first;
+            else
+            {
+                _video.Text = first;
+                _out.Text = Cmd.OutputIn(first, "_filtered", ".mp4", "");
+            }
             RefreshGeneratedScript();
         });
 
@@ -269,7 +297,9 @@ public sealed class AvsPage : UserControl
             Ui.ShowError("请先选择视频");
             return;
         }
+        if (!Ui.CheckFfmpegAvailable()) return;
         if (sender is Button b) b.IsEnabled = false;
+        _info.Text = L.T("正在生成预览…");
         try
         {
             var sec = Ui.Val(_previewSec);
@@ -351,21 +381,22 @@ public sealed class AvsPage : UserControl
             ? _script.Text.Trim()
             : FilterBuilder.BuildFfmpegFilter(fs);
         AppState.Current.SendFilterToVideo(vf, fs.VideoPath);
+        _info.Text = L.T("已发送到视频页");
         App.Window?.SelectTab("video");
     }
 
     private void StartEncode(bool audioOnly)
     {
         var fs = CaptureSpec();
-        if (Ui.WarnIfInvalid(_out.Text, "输出")) return;
+        if (!Ui.CheckFfmpegAvailable()) return;
         var output = _out.Text;
 
         if (_modeBox.SelectedIndex == 0)
         {
-            if (Ui.WarnIfInvalid(fs.VideoPath, "视频")) return;
+            if (!Ui.ValidateIoPaths(fs.VideoPath, output, "视频", "输出")) return;
             var args = FilterBuilder.BuildFfmpegEncodeArgs(fs, output, _script.Text, "x264", 22, audioOnly);
             TaskQueue.Current.Enqueue(
-                L.T("可视化滤镜工坊") + " · " + Path.GetFileName(fs.VideoPath),
+                L.T("视频滤镜") + " · " + Path.GetFileName(fs.VideoPath),
                 async ctx =>
                 {
                     var mi = await Ff.ProbeAsync(fs.VideoPath, ctx.Token).ConfigureAwait(false);
@@ -381,6 +412,7 @@ public sealed class AvsPage : UserControl
 
         if (_modeBox.SelectedIndex == 2)
         {
+            if (Ui.WarnIfInvalid(output, "输出")) return;
             // AviSynth+ script encode using isolated per-job temp .avs file
             var scriptText = string.IsNullOrWhiteSpace(_script.Text) ? FilterBuilder.BuildAviSynthPlusScript(fs) : _script.Text;
             var tempAvs = AppPaths.NewTempFile("avs-encode", ".avs");
