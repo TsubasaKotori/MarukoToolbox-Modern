@@ -485,6 +485,15 @@ internal static class Program
             AssertEq(gotMuxCount, 2);
         });
 
+        Test("Runner.NormalizeExplorerFolder & FormatExplorerSelectArguments", () =>
+        {
+            AssertEq(Runner.NormalizeExplorerFolder(@"C:\"), @"C:\");
+            AssertEq(Runner.NormalizeExplorerFolder(@"C:\Tools\ffmpeg\bin\"), @"C:\Tools\ffmpeg\bin");
+            AssertEq(
+                Runner.FormatExplorerSelectArguments(@"C:\媒体工具\My Tools\ffprobe.exe"),
+                @"/select,""C:\媒体工具\My Tools\ffprobe.exe""");
+        });
+
         Console.WriteLine($"-------------------------------");
         Console.WriteLine($"Total: {_passed + _failed}, Passed: {_passed}, Failed: {_failed}");
         return _failed == 0 ? 0 : 1;

@@ -74,7 +74,7 @@ public sealed class HelpPage : UserControl
         var homeBtn = Ui.Btn("原版官网", 100);
         homeBtn.Click += (_, _) => { try { Runner.OpenWithShell("https://maruko.appinn.me/"); } catch { } };
         var openDataBtn = Ui.Btn("打开数据目录", 116);
-        openDataBtn.Click += (_, _) => { try { Runner.OpenWithShell(AppPaths.DataDir); } catch { } };
+        openDataBtn.Click += (_, _) => { try { Runner.OpenFolder(AppPaths.DataDir); } catch { } };
 
         Content = Ui.Page(
             Ui.Group("快速上手", guideTb),

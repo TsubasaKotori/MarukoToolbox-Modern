@@ -110,7 +110,11 @@ public static class Ui
             VerticalAlignment = VerticalAlignment.Center,
             HorizontalAlignment = HorizontalAlignment.Center,
         };
-        if (!string.IsNullOrEmpty(tooltip)) SetTip(b, tooltip);
+        if (!string.IsNullOrEmpty(tooltip))
+        {
+            SetTip(b, tooltip);
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(b, L.T(tooltip));
+        }
         return b;
     }
 
