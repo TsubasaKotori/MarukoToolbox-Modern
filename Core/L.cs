@@ -205,6 +205,14 @@ public static class L
         ["压制"] = "Encode",
         ["合并音频"] = "Merge audio",
         ["新文件生成在源文件目录"] = "Outputs are created next to the source file",
+        ["选择要处理的音频或视频；可切换「单文件」或「批量处理」模式。"] = "Choose audio or video files; switch between Single file and Batch mode.",
+        ["选择音频或视频文件（也可以直接拖进窗口）"] = "Pick an audio or video file (or drop it here)",
+        ["自动生成在源文件同目录，也可点击右侧「输出」修改"] = "Auto-generated next to source, or click Output to choose",
+        ["把音频或视频拖到这里即可加入列表，或点击右侧「添加」"] = "Drop audio or video files here, or click “Add” on the right",
+        ["新文件生成在源文件目录；编码一致时无损合并，不一致时自动转码拼接。"] = "Outputs are created next to the source file; matching streams merge losslessly, mixed formats auto-transcode.",
+        ["自定义编码参数，例如 -c:a libopus -b:a 96k"] = "Custom FFmpeg audio args, e.g. -c:a libopus -b:a 96k",
+        ["支持 AAC / Opus / MP3 / FLAC / ALAC / WAV，自动匹配输出扩展名；可选 EBU R128 响度标准化。"] = "Supports AAC / Opus / MP3 / FLAC / ALAC / WAV with auto extension matching and optional EBU R128 loudness normalization.",
+        ["列表中没有有效文件"] = "No valid files in the list",
 
         // ---- common page ----
         ["一图流"] = "Image + audio",
@@ -233,6 +241,17 @@ public static class L
         ["压缩至目标体积"] = "Shrink to target size",
         ["目标大小 (MB)"] = "Target size (MB)",
         ["开始压缩"] = "Shrink",
+        ["选择或拖入图片文件"] = "Pick or drop an image file",
+        ["选择或拖入音频文件"] = "Pick or drop an audio file",
+        ["选择或拖入视频文件"] = "Pick or drop a video file",
+        ["拖放图片文件"] = "Drop image file",
+        ["拖放音频文件"] = "Drop audio file",
+        ["拖放视频文件"] = "Drop video file",
+        ["拖放图片或音频文件"] = "Drop image or audio file",
+        ["请将图片文件拖入图片输入框（支持 .jpg / .png / .bmp / .gif / .webp）"] = "Drop an image file into the image box (.jpg / .png / .bmp / .gif / .webp).",
+        ["请将音频文件拖入音频输入框"] = "Drop a supported audio file into the audio box.",
+        ["请拖入图片或音频文件"] = "Drop a supported image or audio file.",
+        ["请拖入支持的视频文件"] = "Drop a supported video file.",
 
         // ---- mux page ----
         ["多轨混流 / 封装"] = "Multi-track muxer",

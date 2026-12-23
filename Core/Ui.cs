@@ -521,31 +521,51 @@ public static class Ui
     }
 
     /// <summary>Accepts files dragged from Explorer onto the given element.</summary>
-    public static void AttachFileDrop(UIElement target, Action<IReadOnlyList<string>> onFiles)
+    public static void AttachFileDrop(UIElement target, Action<IReadOnlyList<string>> onFiles, string caption = "拖放以添加")
     {
         target.AllowDrop = true;
-        target.DragOver += (_, e) =>
+        target.DragOver += (_, e) => HandleStorageDragOver(e, caption);
+        target.Drop += (_, e) => HandleStorageDrop(e, onFiles);
+    }
+
+    /// <summary>
+    /// Accepts files dragged directly onto a PathRow (including inside its TextBox, where WinUI 3 normally
+    /// marks DragOver/Drop as handled and swallows regular += handlers).
+    /// </summary>
+    public static void AttachPathRowFileDrop(PathRow row, Action<IReadOnlyList<string>> onFiles, string caption = "拖放以添加")
+    {
+        row.Box.AllowDrop = true;
+        row.Box.AddHandler(UIElement.DragOverEvent, new DragEventHandler((_, e) => HandleStorageDragOver(e, caption)), true);
+        row.Box.AddHandler(UIElement.DropEvent, new DragEventHandler((_, e) => HandleStorageDrop(e, onFiles)), true);
+        AttachFileDrop(row, onFiles, caption);
+    }
+
+    private static void HandleStorageDragOver(DragEventArgs e, string caption)
+    {
+        if (!e.DataView.Contains(StandardDataFormats.StorageItems)) return;
+        e.Handled = true;
+        e.AcceptedOperation = DataPackageOperation.Copy;
+        if (e.DragUIOverride != null) e.DragUIOverride.Caption = L.T(caption);
+    }
+
+    private static async void HandleStorageDrop(DragEventArgs e, Action<IReadOnlyList<string>> onFiles)
+    {
+        if (!e.DataView.Contains(StandardDataFormats.StorageItems)) return;
+        e.Handled = true;
+        var deferral = e.GetDeferral();
+        try
         {
-            if (e.DataView.Contains(StandardDataFormats.StorageItems))
-            {
-                e.AcceptedOperation = DataPackageOperation.Copy;
-                if (e.DragUIOverride != null) e.DragUIOverride.Caption = L.T("拖放以添加");
-            }
-        };
-        target.Drop += async (_, e) =>
+            var items = await e.DataView.GetStorageItemsAsync();
+            var files = new List<string>();
+            foreach (var item in items)
+                if (item is Windows.Storage.StorageFile f && !string.IsNullOrEmpty(f.Path)) files.Add(f.Path);
+            if (files.Count > 0) onFiles(files);
+        }
+        catch { }
+        finally
         {
-            try
-            {
-                if (!e.DataView.Contains(StandardDataFormats.StorageItems)) return;
-                e.Handled = true;
-                var items = await e.DataView.GetStorageItemsAsync();
-                var files = new List<string>();
-                foreach (var item in items)
-                    if (item is Windows.Storage.StorageFile f && !string.IsNullOrEmpty(f.Path)) files.Add(f.Path);
-                if (files.Count > 0) onFiles(files);
-            }
-            catch { }
-        };
+            deferral.Complete();
+        }
     }
 }
 
