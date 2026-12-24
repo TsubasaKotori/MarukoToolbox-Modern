@@ -301,7 +301,7 @@ public sealed class MuxPage : UserControl
             "封装",
             fileHost,
             "可切换「多轨混流」或「批量换封装」模式；支持拖放文件。",
-            Ui.HStack(8, modeSwitch, _clearBtn));
+        Ui.HStack(8, _clearBtn, modeSwitch));
 
         // ---- Multi-track Output & Parameters Card (narrow-safe 2-row grid) ----
         _outRow.Box.TextChanged += (_, _) => { st.MuxOutput = _outRow.Text; _statusNote = ""; UpdateSummary(); };

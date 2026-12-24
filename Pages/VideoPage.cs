@@ -702,7 +702,7 @@ public sealed class VideoPage : UserControl
             "文件",
             fileHost,
             "选择要压制的视频；可切换「单文件」或「批量处理」模式。",
-            Ui.HStack(8, modeSwitch, _clearBtn));
+        Ui.HStack(8, _clearBtn, modeSwitch));
 
         // ---- Video encoding card ----
         _fracPanel = Ui.HStack(4, _fpsNumA, Ui.Label("/"), _fpsNumB);

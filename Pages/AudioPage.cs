@@ -363,7 +363,7 @@ public sealed class AudioPage : UserControl
             "文件",
             fileHost,
             "选择要处理的音频或视频；可切换「单文件」或「批量处理」模式。",
-            Ui.HStack(8, modeSwitch, _clearBtn));
+        Ui.HStack(8, _clearBtn, modeSwitch));
 
         // ---- Audio encoding params card ----
         var paramsPanel = new StackPanel { Spacing = 8 };
