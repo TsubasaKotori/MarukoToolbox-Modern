@@ -15,7 +15,21 @@
 
 ## 下载与开始使用
 
-从 [Releases](https://github.com/TsubasaKotori/MarukoToolbox-Modern/releases) 选择一种形式获取最新版本：
+### 方式一：Microsoft Store（推荐，官方签名、支持自动更新）
+
+<a href="https://apps.microsoft.com/detail/9NH9L9SBQFQG?mode=direct">
+  <img src="https://get.microsoft.com/images/zh-cn%20dark.svg" width="200" alt="从 Microsoft Store 获取"/>
+</a>
+
+也可在终端通过 `winget` 一键安装：
+
+```powershell
+winget install 9NH9L9SBQFQG
+```
+
+### 方式二：从 GitHub Releases 下载
+
+适用于无微软商店环境或需要便携版的用户，从 [Releases](https://github.com/TsubasaKotori/MarukoToolbox-Modern/releases) 选择一种形式获取最新版本：
 
 | 形式 | 文件 | 说明 |
 | --- | --- | --- |
@@ -23,6 +37,8 @@
 | **开箱即用压缩包** | `MarukoToolbox-<版本>-win-x64-portable.zip` | 解压到任意目录后运行 `MarukoToolbox.exe`，不写注册表。 |
 
 每个版本的 `SHA256SUMS.txt` 列出以上两个文件的 SHA-256 校验值。
+
+> **SmartScreen 提示**：GitHub 发布的安装版 exe 与开箱即用压缩包**没有代码签名**，首次运行时 Windows 可能弹出「Windows 已保护你的电脑」的 SmartScreen 提示。这不是程序出错，点击「更多信息 → 仍要运行」即可；不放心可先按 `SHA256SUMS.txt` 校验文件。建议优先使用上面的 Microsoft Store 版本（官方签名、自动更新）。
 
 - **系统要求**：Windows 10 1809（版本 17763）及以上，或 Windows 11；x64。
 - **运行环境**：安装版与压缩包均已自包含 .NET 10 运行时与 Windows App SDK（WinUI 3），无需单独安装 .NET Runtime 或 Windows App Runtime。
