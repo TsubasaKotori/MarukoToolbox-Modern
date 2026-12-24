@@ -12,6 +12,13 @@
 
 小丸工具箱原版名称、软件、文档与素材的相关权利属于原作者及贡献者。本项目是社区独立的 WinUI 3 重制版，不是原版官方项目，也不代表原版作者或团队；本仓库不包含原版程序源码。若您认为署名或致谢有不准确之处，请通过 Issue 告诉我们，我们会及时修正。
 
+## 本项目的开发者
+
+- **TsubasaKotori** —— 项目发起人、主要开发者：[GitHub @TsubasaKotori](https://github.com/TsubasaKotori)
+- **bisshadow** —— 共同维护者、开发者：[GitHub @bisshadow](https://github.com/bisshadow)
+
+两位开发者共同负责小丸工具箱 Modern 的代码、界面与文档维护。
+
 ## 随仓库分发或对接的第三方组件
 
 ### FFmpeg 与 FFprobe（唯一主核心，外部独立进程）

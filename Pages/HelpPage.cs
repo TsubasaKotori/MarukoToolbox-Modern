@@ -71,6 +71,25 @@ public sealed class HelpPage : UserControl
             IsTextSelectionEnabled = true,
         };
 
+        var devIntroTb = new TextBlock
+        {
+            Text = L.T("小丸工具箱 Modern 由以下两位开发者共同开发与维护："),
+            FontFamily = S.UiFont,
+            FontSize = 13,
+            TextWrapping = TextWrapping.Wrap,
+            LineHeight = 21,
+            IsTextSelectionEnabled = true,
+        };
+
+        Button GitHubBtn(string handle, double width)
+        {
+            var btn = Ui.Btn("GitHub · " + handle, width);
+            btn.Click += (_, _) => { try { Runner.OpenWithShell("https://github.com/" + handle); } catch { } };
+            return btn;
+        }
+
+        var devRow = Ui.HStack(8, GitHubBtn("TsubasaKotori", 190), GitHubBtn("bisshadow", 190));
+
         var homeBtn = Ui.Btn("原版官网", 100);
         homeBtn.Click += (_, _) => { try { Runner.OpenWithShell("https://maruko.appinn.me/"); } catch { } };
         var openDataBtn = Ui.Btn("打开数据目录", 116);
@@ -79,6 +98,7 @@ public sealed class HelpPage : UserControl
         Content = Ui.Page(
             Ui.Group("快速上手", guideTb),
             Ui.Group("本机组件与硬件能力", Ui.VStack(8, _diagText, rescanBtn)),
+            Ui.Group("开发者", Ui.VStack(8, devIntroTb, devRow)),
             Ui.Group("致谢与开源许可", Ui.VStack(8, creditsTb, Ui.HStack(8, homeBtn, openDataBtn))));
 
         RefreshDiagnostics();
