@@ -158,10 +158,12 @@ public sealed class TaskQueueWindow : Window
     private bool _isMultiMode;
     private bool _sizedOnce;
     private bool _sizedForMulti;
+    private bool _closing;
     private bool _closed;
     private bool _forceClosing;
     private bool _confirmingClose;
     private bool _closeAfterStop;
+    private int _modeSyncQueued;
     private IntPtr _hwnd;
 
     public TaskQueueWindow(MainWindow owner)
@@ -357,7 +359,7 @@ public sealed class TaskQueueWindow : Window
 
     public void FocusItem(QueueItem? item)
     {
-        if (_closed) return;
+        if (_closed || _closing) return;
         _userPinnedLog = false;
         SyncModeAndContent(item);
         RestoreAndBringToFront();
@@ -365,7 +367,7 @@ public sealed class TaskQueueWindow : Window
 
     public void ApplyTheme()
     {
-        if (_closed) return;
+        if (_closed || _closing) return;
         var setting = App.Settings.Theme;
         _root.RequestedTheme = setting switch
         {
@@ -390,7 +392,7 @@ public sealed class TaskQueueWindow : Window
 
     public void ApplyLanguage()
     {
-        if (_closed) return;
+        if (_closed || _closing) return;
         _singleCopyCmdBtn.Content = L.T("复制命令");
         _singleOpenLogBtn.Content = L.T("打开日志");
         _singleOpenDirBtn.Content = L.T("打开目录");
@@ -452,7 +454,7 @@ public sealed class TaskQueueWindow : Window
 
     private void OnWindowActivated(object sender, WindowActivatedEventArgs args)
     {
-        if (_closed) return;
+        if (_closed || _closing) return;
         if (!_sizedOnce) InitializeWindowBounds();
         UpdateTaskbarProgress();
         if (_logScrollToEndPending) ScrollLogToEnd();
@@ -551,28 +553,35 @@ public sealed class TaskQueueWindow : Window
 
     private void OnQueueItemsChanged(object? sender, NotifyCollectionChangedEventArgs e)
     {
-        if (_closed) return;
-        var items = TaskQueue.Current.Items;
-        bool multi = items.Count > 1;
+        if (_closed || _closing) return;
+        // Defer layout switching until the current button Click handler and the entire
+        // ObservableCollection.CollectionChanged broadcast finish. Swapping panels with
+        // EntranceThemeTransition or detaching ItemsRepeater synchronously inside ClearFinished /
+        // RemoveItem crashes WinUI's native tree with 0xc0000374 (heap corruption).
+        ScheduleModeSync();
+    }
 
-        // While already in multi-task mode, the ItemsRepeater bound to the same collection picks up
-        // add/remove/move/reset notifications by itself; only the surrounding chrome needs a refresh.
-        if (multi && _isMultiMode)
+    private void ScheduleModeSync()
+    {
+        if (_closed || _closing) return;
+        if (Interlocked.Exchange(ref _modeSyncQueued, 1) != 0) return;
+        if (!DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Normal, () =>
         {
+            Interlocked.Exchange(ref _modeSyncQueued, 0);
+            if (_closed || _closing) return;
             SyncModeAndContent(focusItem: null);
-            return;
-        }
-        SyncModeAndContent(focusItem: null);
+        }))
+            Interlocked.Exchange(ref _modeSyncQueued, 0);
     }
 
     private void OnQueueSummaryChanged()
     {
-        if (_closed) return;
+        if (_closed || _closing) return;
 
         if (_closeAfterStop && TaskQueue.Current.ActiveCount == 0)
         {
             _forceClosing = true;
-            TaskQueue.Current.ClearFinished();
+            PrepareForCloseAndClearFinished();
             try { Close(); } catch { }
             return;
         }
@@ -597,15 +606,15 @@ public sealed class TaskQueueWindow : Window
 
     private void SyncModeAndContent(QueueItem? focusItem)
     {
+        if (_closed || _closing) return;
         var items = TaskQueue.Current.Items;
         bool multi = items.Count > 1;
         _isMultiMode = multi;
 
-        ApplyModeLayout(multi);
-
         if (multi)
         {
             BindSingleItem(null);
+            ApplyModeLayout(true);
             AttachQueueSource();
             EnsureMultiHeightIfNeeded();
 
@@ -624,7 +633,9 @@ public sealed class TaskQueueWindow : Window
         }
         else
         {
+            // Detach ItemsRepeater BEFORE removing _multiQueueHost from the live visual tree.
             DetachQueueSource();
+            ApplyModeLayout(false);
 
             var sole = focusItem ?? items.FirstOrDefault();
             BindSingleItem(sole);
@@ -690,13 +701,13 @@ public sealed class TaskQueueWindow : Window
 
     private void OnSingleItemPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
-        if (_closed) return;
+        if (_closed || _closing) return;
         // A single progress tick sets several properties at once; coalesce them into one UI sync.
         if (Interlocked.Exchange(ref _singleSyncQueued, 1) != 0) return;
         if (!DispatcherQueue.TryEnqueue(() =>
         {
             Interlocked.Exchange(ref _singleSyncQueued, 0);
-            if (_closed) return;
+            if (_closed || _closing) return;
             SyncSingleVisuals();
             UpdateHeaderAndTitle();
         }))
@@ -862,9 +873,10 @@ public sealed class TaskQueueWindow : Window
 
     private void DetachQueueSource()
     {
+        if (_queueRepeater.ItemsSource != null)
+            _queueRepeater.ItemsSource = null;
         foreach (var row in _realizedRows) row.Unbind();
         _realizedRows.Clear();
-        _queueRepeater.ItemsSource = null;
     }
 
     private void RefreshQueueRows()
@@ -901,7 +913,7 @@ public sealed class TaskQueueWindow : Window
     {
         row.Unbind();
         _realizedRows.Remove(row);
-        if (_queueRowPool.Count < 48) _queueRowPool.Push(row);
+        if (_queueRowPool.Count < 48 && !_queueRowPool.Contains(row)) _queueRowPool.Push(row);
     }
 
     private sealed class QueueRowFactory : IElementFactory
@@ -1384,13 +1396,20 @@ public sealed class TaskQueueWindow : Window
         }
     }
 
+    private void PrepareForCloseAndClearFinished()
+    {
+        _closing = true;
+        DetachQueueSource();
+        TaskQueue.Current.ClearFinished();
+    }
+
     private void OnAppWindowClosing(AppWindow sender, AppWindowClosingEventArgs args)
     {
         if (_forceClosing || _closed) return;
 
         if (TaskQueue.Current.ActiveCount == 0)
         {
-            TaskQueue.Current.ClearFinished();
+            PrepareForCloseAndClearFinished();
             return;
         }
 
@@ -1401,15 +1420,15 @@ public sealed class TaskQueueWindow : Window
 
     private async Task ConfirmCancelAndCloseAsync()
     {
-        if (_confirmingClose || _closed || _root.XamlRoot is null) return;
+        if (_confirmingClose || _closed || _closing || _root.XamlRoot is null) return;
         _confirmingClose = true;
         try
         {
             var activeCount = TaskQueue.Current.ActiveCount;
             if (activeCount == 0)
             {
-                TaskQueue.Current.ClearFinished();
                 _forceClosing = true;
+                PrepareForCloseAndClearFinished();
                 try { Close(); } catch { }
                 return;
             }
@@ -1453,7 +1472,7 @@ public sealed class TaskQueueWindow : Window
                 if (TaskQueue.Current.ActiveCount == 0)
                 {
                     _forceClosing = true;
-                    TaskQueue.Current.ClearFinished();
+                    PrepareForCloseAndClearFinished();
                     try { Close(); } catch { }
                 }
             }
@@ -1464,6 +1483,7 @@ public sealed class TaskQueueWindow : Window
 
     private void OnWindowClosed(object sender, WindowEventArgs args)
     {
+        _closing = true;
         _closed = true;
         if (_logFlushTimer is { } timer)
         {
@@ -1482,6 +1502,7 @@ public sealed class TaskQueueWindow : Window
             _singleBoundItem = null;
         }
         DetachQueueSource();
+        _queueRowPool.Clear();
         _queueRowFactory = null;
 
         TaskQueue.Current.Items.CollectionChanged -= OnQueueItemsChanged;
