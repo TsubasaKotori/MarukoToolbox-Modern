@@ -48,12 +48,7 @@ public sealed class ExtractPage : UserControl
             if (files.Count > 0) _ = LoadAsync(files[0]);
         });
 
-        var clearFileBtn = Ui.Btn("清空", double.NaN);
-        clearFileBtn.MinWidth = 0;
-        clearFileBtn.Height = 28;
-        clearFileBtn.MinHeight = 28;
-        clearFileBtn.Padding = new Thickness(10, 0, 10, 0);
-        clearFileBtn.CornerRadius = new CornerRadius(5);
+        var clearFileBtn = Ui.ClearBtn();
         clearFileBtn.Click += (_, _) =>
         {
             CancelProbe();

@@ -98,11 +98,28 @@
                     <RowDefinition Height="*" />
                 </Grid.RowDefinitions>
 
-                <!-- Non-blocking missing-FFmpeg onboarding banner -->
-                <Grid x:Name="BannerHost" Grid.Row="0" Padding="20,10,20,0" Visibility="Collapsed" />
+                <!-- Non-blocking missing-FFmpeg onboarding banner. The host declares the built-in
+                     entrance transition so the warning slides down from the top when it is shown;
+                     BuildBanner makes the host visible before adding the InfoBar. -->
+                <Grid x:Name="BannerHost" Grid.Row="0" Padding="20,10,20,0" Visibility="Collapsed">
+                    <Grid.ChildrenTransitions>
+                        <TransitionCollection>
+                            <EntranceThemeTransition FromVerticalOffset="-24" IsStaggeringEnabled="False" />
+                        </TransitionCollection>
+                    </Grid.ChildrenTransitions>
+                </Grid>
 
-                <!-- Active page host -->
-                <Grid x:Name="Host" Grid.Row="1" />
+                <!-- Active page host. Pages are swapped as plain children (no Frame / Page.Navigate),
+                     so the WinUI built-in page transition only runs if this panel declares it:
+                     EntranceThemeTransition plays whenever a child is added and automatically stays
+                     silent while Windows "Animation effects" is off. -->
+                <Grid x:Name="Host" Grid.Row="1">
+                    <Grid.ChildrenTransitions>
+                        <TransitionCollection>
+                            <EntranceThemeTransition FromVerticalOffset="64" IsStaggeringEnabled="False" />
+                        </TransitionCollection>
+                    </Grid.ChildrenTransitions>
+                </Grid>
             </Grid>
         </NavigationView>
     </Grid>

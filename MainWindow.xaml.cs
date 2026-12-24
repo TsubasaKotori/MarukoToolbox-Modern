@@ -386,8 +386,8 @@ public sealed partial class MainWindow : Window
         };
         bar.Closed += (_, _) => BannerHost.Visibility = Visibility.Collapsed;
 
-        BannerHost.Children.Add(bar);
         BannerHost.Visibility = Visibility.Visible;
+        BannerHost.Children.Add(bar);
     }
 
     // =========================================================================

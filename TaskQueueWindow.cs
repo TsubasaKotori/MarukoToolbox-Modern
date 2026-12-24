@@ -16,6 +16,7 @@ using Microsoft.UI.Dispatching;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
 using Windows.Graphics;
@@ -122,6 +123,11 @@ public sealed class TaskQueueWindow : Window
     private readonly Button _multiOpenLogBtn = Ui.Btn("打开日志", 88);
 
     private readonly Grid _multiFooter = new() { Padding = new Thickness(20, 6, 20, 16), Visibility = Visibility.Collapsed };
+    private Grid? _headerHost;
+    private Grid? _footerHost;
+    private Grid? _logContainer;
+    private bool _modeLayoutReady;
+    private bool _modeLayoutMulti;
     private readonly Button _multiCloseBtn = Ui.AccentBtn("关闭", 84);
 
     // ---- Shared colored live log view ----
@@ -145,6 +151,8 @@ public sealed class TaskQueueWindow : Window
     private QueueItem? _singleBoundItem;
     private QueueItem? _logSubscribedItem;
     private ScrollViewer? _logScrollViewer;
+    private bool _logScrollToEndPending;
+    private bool _logFollowTail = true;
     private int _singleSyncQueued;
     private bool _userPinnedLog;
     private bool _isMultiMode;
@@ -199,6 +207,7 @@ public sealed class TaskQueueWindow : Window
         _logFlushTimer = DispatcherQueue.CreateTimer();
         _logFlushTimer.Interval = TimeSpan.FromMilliseconds(100);
         _logFlushTimer.Tick += OnLogFlushTick;
+        _logListView.PointerWheelChanged += OnLogListPointerWheelChanged;
         // Not started here: the 100 ms timer is armed on demand when a log line arrives and stopped
         // again once the pending batch is drained, so an idle window does no periodic UI work.
 
@@ -313,17 +322,15 @@ public sealed class TaskQueueWindow : Window
         logContainer.RowDefinitions.Add(new RowDefinition { Height = Ui.Star() });
         Grid.SetRow(_multiLogHeader, 0);
         Grid.SetRow(_logListView, 1);
-        logContainer.Children.Add(_multiLogHeader);
         logContainer.Children.Add(_logListView);
+        _logContainer = logContainer;
 
         // ---- Header & Footer hosts ----
-        var headerHost = new Grid();
-        headerHost.Children.Add(_singleHeader);
-        headerHost.Children.Add(_multiHeader);
-
-        var footerHost = new Grid();
-        footerHost.Children.Add(_singleFooter);
-        footerHost.Children.Add(_multiFooter);
+        // The single/multi mode panels are swapped in and out of these hosts by ApplyModeLayout:
+        // WinUI's built-in EntranceThemeTransition only plays when a child enters the live tree,
+        // so the mode switch animates the panels in instead of just collapsing them.
+        _headerHost = Ui.EntranceChildren(new Grid(), 10);
+        _footerHost = Ui.EntranceChildren(new Grid(), 10);
 
         // ---- Root grid ----
         _root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(34) });
@@ -333,16 +340,15 @@ public sealed class TaskQueueWindow : Window
         _root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
 
         Grid.SetRow(_titleBar, 0);
-        Grid.SetRow(headerHost, 1);
+        Grid.SetRow(_headerHost, 1);
         Grid.SetRow(_multiQueueHost, 2);
         Grid.SetRow(logContainer, 3);
-        Grid.SetRow(footerHost, 4);
+        Grid.SetRow(_footerHost, 4);
 
         _root.Children.Add(_titleBar);
-        _root.Children.Add(headerHost);
-        _root.Children.Add(_multiQueueHost);
+        _root.Children.Add(_headerHost);
         _root.Children.Add(logContainer);
-        _root.Children.Add(footerHost);
+        _root.Children.Add(_footerHost);
     }
 
     // =========================================================================
@@ -449,6 +455,7 @@ public sealed class TaskQueueWindow : Window
         if (_closed) return;
         if (!_sizedOnce) InitializeWindowBounds();
         UpdateTaskbarProgress();
+        if (_logScrollToEndPending) ScrollLogToEnd();
     }
 
     private double GetTargetScale()
@@ -594,12 +601,7 @@ public sealed class TaskQueueWindow : Window
         bool multi = items.Count > 1;
         _isMultiMode = multi;
 
-        _singleHeader.Visibility = multi ? Visibility.Collapsed : Visibility.Visible;
-        _singleFooter.Visibility = multi ? Visibility.Collapsed : Visibility.Visible;
-        _multiHeader.Visibility = multi ? Visibility.Visible : Visibility.Collapsed;
-        _multiQueueHost.Visibility = multi ? Visibility.Visible : Visibility.Collapsed;
-        _multiLogHeader.Visibility = multi ? Visibility.Visible : Visibility.Collapsed;
-        _multiFooter.Visibility = multi ? Visibility.Visible : Visibility.Collapsed;
+        ApplyModeLayout(multi);
 
         if (multi)
         {
@@ -631,6 +633,44 @@ public sealed class TaskQueueWindow : Window
 
         UpdateHeaderAndTitle();
         UpdateTaskbarProgress();
+    }
+
+    /// <summary>
+    /// Switches the window between the single-task and multi-task layouts. The panels are swapped
+    /// in the header/footer/log/queue hosts rather than only toggled with Visibility: WinUI's
+    /// built-in EntranceThemeTransition plays when an element enters the live tree, not when it
+    /// merely becomes visible.
+    /// </summary>
+    private void ApplyModeLayout(bool multi)
+    {
+        if (_modeLayoutReady && multi == _modeLayoutMulti) return;
+        _modeLayoutReady = true;
+        _modeLayoutMulti = multi;
+
+        _singleHeader.Visibility = multi ? Visibility.Collapsed : Visibility.Visible;
+        _singleFooter.Visibility = multi ? Visibility.Collapsed : Visibility.Visible;
+        _multiHeader.Visibility = multi ? Visibility.Visible : Visibility.Collapsed;
+        _multiQueueHost.Visibility = multi ? Visibility.Visible : Visibility.Collapsed;
+        _multiLogHeader.Visibility = multi ? Visibility.Visible : Visibility.Collapsed;
+        _multiFooter.Visibility = multi ? Visibility.Visible : Visibility.Collapsed;
+
+        if (_headerHost != null)
+        {
+            _headerHost.Children.Clear();
+            _headerHost.Children.Add(multi ? _multiHeader : _singleHeader);
+        }
+        if (_footerHost != null)
+        {
+            _footerHost.Children.Clear();
+            _footerHost.Children.Add(multi ? _multiFooter : _singleFooter);
+        }
+        if (_logContainer != null)
+        {
+            _logContainer.Children.Remove(_multiLogHeader);
+            if (multi) _logContainer.Children.Add(_multiLogHeader);
+        }
+        _root.Children.Remove(_multiQueueHost);
+        if (multi) _root.Children.Add(_multiQueueHost);
     }
 
     private void BindSingleItem(QueueItem? item)
@@ -1100,6 +1140,7 @@ public sealed class TaskQueueWindow : Window
 
         lock (_pendingLogGate) _pendingLogs.Clear();
         _logListView.Items.Clear();
+        _logFollowTail = true;
 
         _logSubscribedItem = item;
         if (item == null)
@@ -1183,7 +1224,11 @@ public sealed class TaskQueueWindow : Window
     {
         if (batch.Count == 0 || _closed) return;
 
-        bool shouldAutoScroll = forceScrollToEnd || IsLogNearBottom();
+        // Keep following the tail until the user scrolls back up: a scroll request only reaches
+        // the last block that exists at that moment, and blocks appended later would otherwise
+        // leave the view stuck one batch behind.
+        bool shouldAutoScroll = forceScrollToEnd || _logFollowTail || IsLogNearBottom();
+        _logFollowTail = shouldAutoScroll;
 
         var grouped = new StringBuilder();
         int currentKind = -1; // 0=normal, 1=warn, 2=error
@@ -1226,8 +1271,39 @@ public sealed class TaskQueueWindow : Window
 
         if (lastAdded != null && shouldAutoScroll)
         {
-            try { _logListView.ScrollIntoView(lastAdded); } catch { }
+            // Scrolling right after Items.Add is a no-op until the list has laid out the new
+            // containers (the initial snapshot is flushed in the constructor, before the window is
+            // shown), so defer it to the Low-priority dispatcher pass and retry on the next
+            // activation if the list still has no layout yet.
+            _logScrollToEndPending = true;
+            if (!DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, ScrollLogToEnd))
+                ScrollLogToEnd();
         }
+    }
+
+    private void ScrollLogToEnd()
+    {
+        if (_closed || !_logScrollToEndPending) return;
+        _logScrollToEndPending = false;
+        if (_logListView.Items.Count == 0)
+            return;
+        try
+        {
+            _logListView.UpdateLayout();
+            var sv = _logScrollViewer ??= FindDescendant<ScrollViewer>(_logListView);
+            // ScrollIntoView alone stops at the pre-measure position of the last block (block
+            // heights are only estimated when the items are added) and never catches up with
+            // later blocks; setting the pixel offset to ScrollableHeight reaches the true end.
+            sv?.ChangeView(null, sv.ScrollableHeight, null, disableAnimation: true);
+        }
+        catch { }
+    }
+
+    private void OnLogListPointerWheelChanged(object sender, PointerRoutedEventArgs e)
+    {
+        // Scrolling up means the user is reading older lines, so stop following the tail. They
+        // resume following by scrolling back to the bottom (IsLogNearBottom becomes true).
+        if (e.GetCurrentPoint(_logListView).Properties.MouseWheelDelta > 0) _logFollowTail = false;
     }
 
     private bool IsLogNearBottom()

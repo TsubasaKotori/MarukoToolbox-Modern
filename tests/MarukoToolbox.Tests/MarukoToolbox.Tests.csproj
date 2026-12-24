@@ -26,5 +26,6 @@
     <Compile Include="..\..\Core\AppState.cs" Link="Core\AppState.cs" />
     <Compile Include="..\..\Core\HbCore.cs" Link="Core\HbCore.cs" />
     <Compile Include="..\..\Core\Jobs.cs" Link="Core\Jobs.cs" />
+    <Compile Include="..\..\Core\AdaptiveRowLayout.cs" Link="Core\AdaptiveRowLayout.cs" />
   </ItemGroup>
 </Project>

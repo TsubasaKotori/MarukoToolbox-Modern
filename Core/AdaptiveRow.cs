@@ -1,0 +1,186 @@
+using System;
+using System.Collections.Generic;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Windows.Foundation;
+
+namespace MarukoToolbox.Core;
+
+/// <summary>
+/// One labelled-field row. On wide windows it lays out like the classic single-line grid (fixed label
+/// columns, auto-width buttons, one star column that fills the rest). On narrow windows the row reflows
+/// its logical groups (a label together with its control) onto additional lines and lets the star column
+/// of each line fill the remaining width, so labels never collapse into vertical text and controls are
+/// never pushed past the edge of the card.
+/// </summary>
+public sealed class AdaptiveRow : Panel
+{
+    private sealed class Cell
+    {
+        public FrameworkElement Element = null!;
+        public GridLength Width;
+        public bool IsGap;
+        public double Natural;
+        public double Nominal;
+    }
+
+    private readonly List<Cell> _cells = new();
+    private readonly List<AdaptiveToken> _tokens = new();
+    private readonly double _spacing;
+    private List<AdaptiveLine> _lines = new();
+    private AdaptiveCellSpec[] _specs = Array.Empty<AdaptiveCellSpec>();
+
+    public AdaptiveRow(double spacing, params (GridLength w, FrameworkElement c)[] cells)
+    {
+        _spacing = spacing;
+        Margin = new Thickness(0, 2, 0, 2);
+        foreach (var (w, c) in cells)
+        {
+            _cells.Add(new Cell { Element = c, Width = w, IsGap = c is Border { Child: null } });
+            Children.Add(c);
+        }
+        BuildTokens();
+        _specs = new AdaptiveCellSpec[_cells.Count];
+    }
+
+    private void BuildTokens()
+    {
+        var unit = new List<int>();
+
+        void FlushUnit()
+        {
+            if (unit.Count == 0) return;
+            _tokens.Add(new AdaptiveToken { Cells = unit.ToArray() });
+            unit.Clear();
+        }
+
+        for (int i = 0; i < _cells.Count; i++)
+        {
+            var cell = _cells[i];
+            if (cell.IsGap)
+            {
+                FlushUnit();
+                _tokens.Add(new AdaptiveToken { IsGap = true, Cells = new[] { i } });
+                continue;
+            }
+
+            bool opener = IsOpener(i);
+
+            // A trailing Auto-width text such as the "kbps" unit after a number box belongs to the
+            // field before it instead of starting a unit of its own.
+            if (!opener && unit.Count == 0 && cell.Element is TextBlock && cell.Width.IsAuto &&
+                _tokens.Count > 0 && !_tokens[^1].IsGap)
+            {
+                var last = _tokens[^1];
+                var merged = new int[last.Cells.Length + 1];
+                last.Cells.CopyTo(merged, 0);
+                merged[^1] = i;
+                _tokens[^1] = new AdaptiveToken { Cells = merged };
+                continue;
+            }
+
+            unit.Add(i);
+            if (!opener) FlushUnit();
+        }
+        FlushUnit();
+    }
+
+    /// <summary>True when the cell at <paramref name="i"/> is a label / indicator that must stay with the next cell.</summary>
+    private bool IsOpener(int i)
+    {
+        var cell = _cells[i];
+        if (cell.Width.IsStar) return false;
+        if (cell.Element is IconElement) return true;
+        if (cell.Element is TextBlock)
+        {
+            if (cell.Width.IsAbsolute) return true;
+            // Auto-width text is either the label of the control that follows it, or a suffix.
+            return i + 1 < _cells.Count && !_cells[i + 1].IsGap;
+        }
+        return false;
+    }
+
+    private static double StarNominal(FrameworkElement element, double natural)
+    {
+        switch (element)
+        {
+            case TextBlock tb:
+                // Ellipsis text may shrink freely; plain text asks for its wording (bounded).
+                return tb.TextTrimming != TextTrimming.None ? 0 : Math.Min(natural, 400);
+            case Slider:
+                return 0;
+            case ComboBox or TextBox:
+                return Math.Min(natural, 120);
+            default:
+                return natural;
+        }
+    }
+
+    protected override Size MeasureOverride(Size availableSize)
+    {
+        int n = _cells.Count;
+        if (n == 0) return new Size(0, 0);
+
+        foreach (var cell in _cells)
+            cell.Element.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+
+        double sumNominal = 0;
+        for (int i = 0; i < n; i++)
+        {
+            var cell = _cells[i];
+            double natural = cell.Element.DesiredSize.Width;
+            if (double.IsNaN(natural) || double.IsInfinity(natural) || natural < 0) natural = 0;
+            cell.Natural = natural;
+            if (cell.Width.IsAbsolute) cell.Nominal = cell.Width.Value;
+            else if (cell.Width.IsAuto) cell.Nominal = natural;
+            else cell.Nominal = StarNominal(cell.Element, natural);
+            sumNominal += cell.Nominal;
+
+            var kind = cell.Width.IsAbsolute ? AdaptiveCellKind.Pixel
+                : cell.Width.IsAuto ? AdaptiveCellKind.Auto
+                : AdaptiveCellKind.Star;
+            _specs[i] = new AdaptiveCellSpec(kind, cell.Width.Value, natural, cell.Nominal, cell.IsGap);
+        }
+
+        double width = availableSize.Width;
+        if (double.IsInfinity(width) || double.IsNaN(width))
+            width = sumNominal + _spacing * Math.Max(0, n - 1);
+        width = Math.Max(0, width);
+
+        _lines = AdaptiveRowLayout.Pack(_specs, _tokens, _spacing, width);
+
+        double y = 0;
+        foreach (var line in _lines)
+        {
+            double lineHeight = 0;
+            for (int k = 0; k < line.Cells.Count; k++)
+            {
+                var el = _cells[line.Cells[k]].Element;
+                el.Measure(new Size(Math.Max(0, line.Widths[k]), double.PositiveInfinity));
+                lineHeight = Math.Max(lineHeight, el.DesiredSize.Height);
+            }
+            line.Height = lineHeight;
+            y += lineHeight;
+        }
+        if (_lines.Count > 1) y += _spacing * (_lines.Count - 1);
+
+        return new Size(width, y);
+    }
+
+    protected override Size ArrangeOverride(Size finalSize)
+    {
+        double y = 0;
+        foreach (var line in _lines)
+        {
+            double x = 0;
+            for (int k = 0; k < line.Cells.Count; k++)
+            {
+                double w = line.Widths[k];
+                _cells[line.Cells[k]].Element.Arrange(new Rect(x, y, Math.Max(0, w), line.Height));
+                x += w + _spacing;
+            }
+            y += line.Height + _spacing;
+        }
+        return finalSize;
+    }
+}

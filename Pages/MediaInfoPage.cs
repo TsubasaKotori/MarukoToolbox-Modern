@@ -9,6 +9,7 @@ using System.Threading.Tasks;
 using MarukoToolbox.Core;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media;
 
 namespace MarukoToolbox.Pages;
 
@@ -31,6 +32,7 @@ public sealed class MediaInfoPage : UserControl
         HorizontalContentAlignment = HorizontalAlignment.Stretch,
     };
     private readonly TextBlock _empty = Ui.Hint("把视频 / 音频文件拖进这个页面，或点右侧「选择视频」");
+    private Grid? _treeHost;
 
     private readonly Button _sendVideoBtn = Ui.Btn("发送到压制", 98);
     private readonly Button _sendExtractBtn = Ui.Btn("发送到抽取", 98);
@@ -76,12 +78,7 @@ public sealed class MediaInfoPage : UserControl
 
         Ui.AttachPathRowFileDrop(_fileRow, files => { if (files.Count > 0) _ = ShowAsync(files[0]); }, "拖放媒体文件");
 
-        var clearBtn = Ui.Btn("清空", double.NaN);
-        clearBtn.MinWidth = 0;
-        clearBtn.Height = 28;
-        clearBtn.MinHeight = 28;
-        clearBtn.Padding = new Thickness(10, 0, 10, 0);
-        clearBtn.CornerRadius = new CornerRadius(5);
+        var clearBtn = Ui.ClearBtn();
         clearBtn.Click += (_, _) =>
         {
             CancelProbe();
@@ -103,9 +100,9 @@ public sealed class MediaInfoPage : UserControl
 
         var fileGroup = Ui.Group("文件", Ui.VStack(6, _fileRow, _badgeRow), null, clearBtn);
 
-        var treeHost = new Grid();
-        treeHost.Children.Add(_scroll);
+        var treeHost = Ui.EntranceChildren(new Grid(), 10);
         treeHost.Children.Add(_empty);
+        _treeHost = treeHost;
 
         var bottomBar = Ui.VStack(6,
             Ui.HStack(6, _sendVideoBtn, _sendExtractBtn, _sendClipBtn),
@@ -207,8 +204,21 @@ public sealed class MediaInfoPage : UserControl
         _scroll.Visibility = Visibility.Collapsed;
         _empty.Visibility = Visibility.Visible;
         _empty.Text = text ?? L.T("把视频 / 音频文件拖进这个页面，或点右侧「选择视频」");
+        ShowTreeChild(_empty);
         _badgeRow.Children.Clear();
         SetButtonsEnabled(false);
+    }
+
+    /// <summary>
+    /// EntranceThemeTransition only plays when a child enters the live tree, so swap the visible
+    /// pane instead of just toggling Visibility (a collapsed element stays in the tree).
+    /// </summary>
+    private void ShowTreeChild(FrameworkElement child)
+    {
+        if (_treeHost == null) return;
+        if (_treeHost.Children.Count == 1 && ReferenceEquals(_treeHost.Children[0], child)) return;
+        _treeHost.Children.Clear();
+        _treeHost.Children.Add(child);
     }
 
     private void CancelProbe()
@@ -351,6 +361,7 @@ public sealed class MediaInfoPage : UserControl
         _markdown = md.ToString().TrimEnd();
         _scroll.Visibility = Visibility.Visible;
         _empty.Visibility = Visibility.Collapsed;
+        ShowTreeChild(_scroll);
         SetButtonsEnabled(true);
         _scroll.ChangeView(null, 0, null, true);
     }

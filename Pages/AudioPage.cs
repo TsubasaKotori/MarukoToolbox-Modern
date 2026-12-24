@@ -43,9 +43,10 @@ public sealed class AudioPage : UserControl
     private bool _isBatchMode;
     private ToggleButton? _singleModeBtn;
     private ToggleButton? _batchModeBtn;
-    private Button? _singleClearBtn;
+    private Button? _clearBtn;
     private UIElement? _singleFilePanel;
     private UIElement? _batchFilePanel;
+    private Grid? _fileHost;
     private TextBlock? _batchHint;
     private Button? _mergeBtn;
     private Button? _encodeBtn;
@@ -241,15 +242,8 @@ public sealed class AudioPage : UserControl
             Child = modeGrid,
         };
 
-        _singleClearBtn = Ui.Btn("清空", double.NaN);
-        _singleClearBtn.MinWidth = 0;
-        _singleClearBtn.Height = 32;
-        _singleClearBtn.MinHeight = 32;
-        _singleClearBtn.Padding = new Thickness(12, 0, 12, 0);
-        _singleClearBtn.CornerRadius = new CornerRadius(6);
-        _singleClearBtn.VerticalAlignment = VerticalAlignment.Center;
-        ToolTipService.SetToolTip(_singleClearBtn, L.T("清空已填入的输入与输出路径", "Clear the input and output paths"));
-        _singleClearBtn.Click += (_, _) => ClearSingleFiles();
+        _clearBtn = Ui.ClearBtn();
+        _clearBtn.Click += (_, _) => ClearCurrentFiles();
 
         double lbl = L.IsEnglish ? 96 : 68;
         var singleRows = new StackPanel { Spacing = 6 };
@@ -342,18 +336,8 @@ public sealed class AudioPage : UserControl
         var addBatchBtn = Ui.Btn("添加", double.NaN);
         addBatchBtn.HorizontalAlignment = HorizontalAlignment.Stretch;
         addBatchBtn.Click += async (_, _) => AddBatchFiles(await Pick.FilesAsync(Pick.AllFilters));
-        var clearBatchBtn = Ui.Btn("清空", double.NaN);
-        clearBatchBtn.HorizontalAlignment = HorizontalAlignment.Stretch;
-        clearBatchBtn.Click += (_, _) =>
-        {
-            _statusNote = "";
-            _batch.Clear();
-            UpdateBatchUi();
-        };
-
         var batchCol = new StackPanel { Spacing = 6, Width = batchColW, VerticalAlignment = VerticalAlignment.Top };
         batchCol.Children.Add(addBatchBtn);
-        batchCol.Children.Add(clearBatchBtn);
 
         var batchGrid = Ui.Row(10, (Ui.Star(), listWithGrip), (Ui.Px(batchColW), batchCol));
         _batchOut.Text = s.AudioOutputDir;
@@ -371,15 +355,15 @@ public sealed class AudioPage : UserControl
         var batchNote = Ui.Hint("新文件生成在指定输出目录或源文件目录；编码一致时无损合并，不一致时自动转码拼接。");
         _batchFilePanel = Ui.VStack(6, batchGrid, Ui.Row(8, (Ui.Px(lbl), Ui.Label("输出目录")), (Ui.Star(), _batchOut)), batchNote);
 
-        var fileHost = new Grid();
+        var fileHost = Ui.EntranceChildren(new Grid(), 14);
         fileHost.Children.Add(_singleFilePanel);
-        fileHost.Children.Add(_batchFilePanel);
+        _fileHost = fileHost;
 
         var fileGroup = Ui.Group(
             "文件",
             fileHost,
             "选择要处理的音频或视频；可切换「单文件」或「批量处理」模式。",
-            Ui.HStack(8, _singleClearBtn, modeSwitch));
+        Ui.HStack(8, _clearBtn, modeSwitch));
 
         // ---- Audio encoding params card ----
         var paramsPanel = new StackPanel { Spacing = 8 };
@@ -480,12 +464,18 @@ public sealed class AudioPage : UserControl
 
     private void SetMode(bool batch, bool save = false)
     {
+        bool changed = _isBatchMode != batch;
         _isBatchMode = batch;
         if (_singleModeBtn != null) _singleModeBtn.IsChecked = !batch;
         if (_batchModeBtn != null) _batchModeBtn.IsChecked = batch;
-        if (_singleFilePanel != null) _singleFilePanel.Visibility = batch ? Visibility.Collapsed : Visibility.Visible;
-        if (_batchFilePanel != null) _batchFilePanel.Visibility = batch ? Visibility.Visible : Visibility.Collapsed;
-        if (_singleClearBtn != null) _singleClearBtn.Visibility = batch ? Visibility.Collapsed : Visibility.Visible;
+        if (changed && _fileHost != null)
+        {
+            // EntranceThemeTransition only runs when a child enters the live tree; a Collapsed
+            // panel stays in the tree, so swap the active panel instead of toggling Visibility.
+            _fileHost.Children.Clear();
+            if ((batch ? _batchFilePanel : _singleFilePanel) is { } panel) _fileHost.Children.Add(panel);
+        }
+        UpdateClearTip();
         if (_mergeBtn != null) _mergeBtn.Visibility = batch ? Visibility.Visible : Visibility.Collapsed;
         UpdateBatchUi();
         if (save)
@@ -538,6 +528,27 @@ public sealed class AudioPage : UserControl
         AppState.Current.AudioOutput = "";
         _statusNote = "";
         UpdateSummary();
+    }
+
+    /// <summary>Header clear action: clears the inputs belonging to the mode that is currently shown.</summary>
+    private void ClearCurrentFiles()
+    {
+        if (_isBatchMode)
+        {
+            _statusNote = "";
+            _batch.Clear();
+            UpdateBatchUi();
+            return;
+        }
+        ClearSingleFiles();
+    }
+
+    private void UpdateClearTip()
+    {
+        if (_clearBtn == null) return;
+        ToolTipService.SetToolTip(_clearBtn, _isBatchMode
+            ? L.T("清空批量列表", "Clear the batch list")
+            : L.T("清空已填入的输入与输出路径", "Clear the input and output paths"));
     }
 
     private void AddBatchFiles(IEnumerable<string> files)

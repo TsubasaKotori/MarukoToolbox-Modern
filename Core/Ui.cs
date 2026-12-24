@@ -10,6 +10,7 @@ using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Documents;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Media.Animation;
 using Windows.ApplicationModel.DataTransfer;
 using Windows.UI;
 
@@ -220,6 +221,50 @@ public static class Ui
     /// <summary>Primary action button using WinUI 3's AccentButtonStyle so it stands out in both light and dark themes.</summary>
     public static Button AccentBtn(string text, double width = S.BtnW) => PrimaryBtn(text, width);
 
+    /// <summary>
+    /// Compact header action used for "Clear" in every card: same height, padding and corner
+    /// radius everywhere so the action reads as one consistent control across pages.
+    /// </summary>
+    public static Button ClearBtn(string text = "清空")
+    {
+        var b = Btn(text, double.NaN);
+        b.MinWidth = 0;
+        b.Height = 28;
+        b.MinHeight = 28;
+        b.Padding = new Thickness(10, 0, 10, 0);
+        b.CornerRadius = new CornerRadius(5);
+        b.VerticalAlignment = VerticalAlignment.Center;
+        return b;
+    }
+
+    /// <summary>
+    /// Opts a single element into WinUI's built-in <see cref="EntranceThemeTransition"/>: it plays
+    /// each time the element appears (for example a panel revealed by a mode switch) and stays
+    /// silent when the system "Animation effects" setting is off.
+    /// </summary>
+    public static T Entrance<T>(T element, double fromVerticalOffset = 16) where T : UIElement
+    {
+        element.Transitions ??= new TransitionCollection();
+        element.Transitions.Add(new EntranceThemeTransition
+        {
+            FromVerticalOffset = fromVerticalOffset,
+            IsStaggeringEnabled = false,
+        });
+        return element;
+    }
+
+    /// <summary>Opts a panel into the same built-in entrance transition for children added later.</summary>
+    public static T EntranceChildren<T>(T panel, double fromVerticalOffset = 16) where T : Panel
+    {
+        panel.ChildrenTransitions ??= new TransitionCollection();
+        panel.ChildrenTransitions.Add(new EntranceThemeTransition
+        {
+            FromVerticalOffset = fromVerticalOffset,
+            IsStaggeringEnabled = false,
+        });
+        return panel;
+    }
+
     public static CheckBox Chk(string text, bool value = false)
     {
         return new CheckBox
@@ -293,18 +338,12 @@ public static class Ui
     public static double Val(NumBox box) => double.IsNaN(box.Value) ? 0 : box.Value;
     public static int IVal(NumBox box) => (int)Math.Round(Val(box));
 
-    public static Grid Row(double spacing, params (GridLength w, FrameworkElement c)[] cells)
-    {
-        var g = new Grid { ColumnSpacing = spacing, Margin = new Thickness(0, 2, 0, 2) };
-        foreach (var (w, _) in cells) g.ColumnDefinitions.Add(new ColumnDefinition { Width = w });
-        for (int i = 0; i < cells.Length; i++)
-        {
-            var c = cells[i].c;
-            Grid.SetColumn(c, i);
-            g.Children.Add(c);
-        }
-        return g;
-    }
+    /// <summary>
+    /// Creates a labelled-field row: a single line on wide windows, automatically reflowing its
+    /// label/control groups onto additional lines when the available width gets small.
+    /// </summary>
+    public static AdaptiveRow Row(double spacing, params (GridLength w, FrameworkElement c)[] cells)
+        => new(spacing, cells);
 
     public static StackPanel HStack(double spacing, params UIElement[] items)
     {
@@ -367,6 +406,12 @@ public static class Ui
         }
 
         var panel = new StackPanel { Spacing = 6 };
+        // Same built-in reposition animation PowerToys uses for its settings cards
+        // (SettingsCardsAnimations): children that shift after a layout change glide into place.
+        panel.ChildrenTransitions = new TransitionCollection
+        {
+            new RepositionThemeTransition { IsStaggeringEnabled = false },
+        };
         panel.Children.Add(headerGrid);
         panel.Children.Add(content);
 
@@ -413,6 +458,13 @@ public static class Ui
         {
             Spacing = 12,
             Padding = new Thickness(20, 14, 20, 20),
+        };
+        // Mirrors PowerToys' SettingsCardsAnimations on the settings page content: cards that
+        // move after a child is added/removed/resized animate to their new position. The page's
+        // own entrance transition comes from MainWindow.Host.ChildrenTransitions.
+        panel.ChildrenTransitions = new TransitionCollection
+        {
+            new RepositionThemeTransition { IsStaggeringEnabled = false },
         };
         foreach (var c in children) panel.Children.Add(c);
 
