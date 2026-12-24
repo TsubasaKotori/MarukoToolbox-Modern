@@ -37,7 +37,7 @@
 ### 资源、内存与数据对象
 
 - 全局主题样式只在 `App.xaml` 与 `Core/Ui.cs` 定义，统一使用 WinUI 3 原生 `{ThemeResource ...}`，页面不得新建 `ResourceDictionary` 或写死浅深色画刷，主题切换不重建页面、不丢失状态。
-- 卡片表单行用 `Ui.Row(...)`（`AdaptiveRow`/`AdaptiveRowLayout`，窄窗按「标签+控件」单元换行，宽度来自 `MeasureOverride`、不订阅窗口 `SizeChanged`）；清空按钮统一用 `Ui.ClearBtn` 放进卡片标题栏的 `Ui.Group` `rightHeader`，有单文件/批量模式切换的卡片里清空在切换控件左侧（`HStack(8, clearBtn, modeSwitch)`），无切换的卡片（常用/抽取/MediaInfo）清空在标题栏右侧。`Ui.Page` 与 `MediaInfoPage._scroll` 由 `Core/SmoothWheel.cs` 接管滚轮（内容根需透明 `Background` 才能命中空白间隙；不要在内容根以下的可滚动控件上多标 `Handled`，它们保持原生滚动）；详见 `docs/架构与内存规范.md` 第 6 节第 10–12 条。
+- 卡片表单行用 `Ui.Row(...)`（`AdaptiveRow`/`AdaptiveRowLayout`，窄窗按「标签+控件」单元换行，宽度来自 `MeasureOverride`、不订阅窗口 `SizeChanged`）；清空按钮统一用 `Ui.ClearBtn` 放进卡片标题栏的 `Ui.Group` `rightHeader`，有单文件/批量模式切换的卡片里清空在切换控件左侧（`HStack(8, clearBtn, modeSwitch)`），无切换的卡片（常用/抽取/MediaInfo）清空在标题栏右侧。`Ui.Page` 与 `MediaInfoPage._scroll` 用 WinUI 3 的 `ScrollView`，并经 `Ui.ScrollHost` 把滚轮步长设为正常的 100 DIP/格（`ScrollView` 默认约 38 DIP，见 microsoft-ui-xaml#9368；不要再引入自写滚轮动画）；详见 `docs/架构与内存规范.md` 第 6 节第 10–12 条。
 - 长列表必须虚拟化（`ListView` / `ItemsRepeater`）；任务日志实时流式写文件，内存仅保留有界窗口（300 行 / 单行 8000 字符）。
 - 临时文件统一经 `AppPaths.NewTempFile` 写入按进程隔离的会话目录，避免多实例覆盖。
 

@@ -27,6 +27,5 @@
     <Compile Include="..\..\Core\HbCore.cs" Link="Core\HbCore.cs" />
     <Compile Include="..\..\Core\Jobs.cs" Link="Core\Jobs.cs" />
     <Compile Include="..\..\Core\AdaptiveRowLayout.cs" Link="Core\AdaptiveRowLayout.cs" />
-    <Compile Include="..\..\Core\SmoothWheelMath.cs" Link="Core\SmoothWheelMath.cs" />
   </ItemGroup>
 </Project>

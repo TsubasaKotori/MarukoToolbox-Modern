@@ -446,31 +446,51 @@ public static class Ui
         };
     }
 
-    public static ScrollViewer Page(params UIElement[] children)
+    /// <summary>DIPs scrolled per mouse wheel notch on page ScrollViews — the classic ScrollViewer step.</summary>
+    private const double WheelStep = 100.0;
+
+    /// <summary>
+    /// ScrollView's built-in mouse wheel step is about a third of the classic ScrollViewer / browsers
+    /// (microsoft-ui-xaml#9368). Have ScrollView ignore wheel input and drive the same animated scroll
+    /// ourselves at a normal step; touch and keyboard scrolling stay native.
+    /// </summary>
+    public static ScrollView ScrollHost(ScrollView scroll)
+    {
+        scroll.IgnoredInputKinds = ScrollingInputKinds.MouseWheel;
+        scroll.PointerWheelChanged += OnScrollViewWheel;
+        return scroll;
+    }
+
+    private static void OnScrollViewWheel(object sender, PointerRoutedEventArgs e)
+    {
+        if (sender is not ScrollView scroll || scroll.ScrollableHeight <= 0) return;
+        int delta = e.GetCurrentPoint(scroll).Properties.MouseWheelDelta;
+        if (delta == 0) return;
+        scroll.ScrollBy(0, -delta * WheelStep / 120.0, new ScrollingScrollOptions(ScrollingAnimationMode.Enabled));
+        e.Handled = true;
+    }
+
+    public static ScrollView Page(params UIElement[] children)
     {
         var panel = new StackPanel
         {
             Spacing = 12,
             Padding = new Thickness(20, 14, 20, 20),
-            // A transparent background makes the whole content area hit-testable, so wheel events over the
-            // gaps between cards are raised on the content root (where SmoothWheel listens) instead of on
-            // the ScrollViewer, which would scroll with its own per-notch animation.
-            Background = new SolidColorBrush(Colors.Transparent),
         };
         foreach (var c in children) panel.Children.Add(c);
 
-        var scroll = new ScrollViewer
+        // ScrollView (InteractionTracker based) is WinUI 3's native animated scroller: wheel, touch,
+        // keyboard and programmatic scrolling all go through the same compositor-driven animation.
+        return ScrollHost(new ScrollView
         {
             Content = panel,
-            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
-            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
-            HorizontalScrollMode = ScrollMode.Disabled,
-            VerticalScrollMode = ScrollMode.Auto,
-            HorizontalContentAlignment = HorizontalAlignment.Stretch,
+            ContentOrientation = ScrollingContentOrientation.Vertical,
+            VerticalScrollBarVisibility = ScrollingScrollBarVisibility.Auto,
+            HorizontalScrollBarVisibility = ScrollingScrollBarVisibility.Hidden,
+            VerticalScrollMode = ScrollingScrollMode.Auto,
+            HorizontalScrollMode = ScrollingScrollMode.Disabled,
             Background = S.PageBg,
-        };
-        SmoothWheel.Attach(scroll);
-        return scroll;
+        });
     }
 
     public static ListView List(double height = 200)
@@ -769,6 +789,6 @@ public sealed class NoWheelComboBox : ComboBox
 
         // Intentionally skip base.OnPointerWheelChanged(e) without marking e.Handled = true:
         // prevents WinUI 3's closed-ComboBox wheel selection cycling while allowing the event
-        // to bubble up to the parent ScrollViewer for normal page scrolling.
+        // to bubble up to the parent ScrollView for normal page scrolling.
     }
 }

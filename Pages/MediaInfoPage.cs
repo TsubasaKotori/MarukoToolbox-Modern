@@ -23,14 +23,14 @@ public sealed class MediaInfoPage : UserControl
     private readonly PathRow _fileRow = new("选择视频", 96);
     private readonly StackPanel _badgeRow = new() { Orientation = Orientation.Horizontal, Spacing = 6 };
     private readonly StackPanel _sections = new() { Spacing = 6 };
-    private readonly ScrollViewer _scroll = new()
+    private readonly ScrollView _scroll = Ui.ScrollHost(new()
     {
-        VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
-        HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
-        VerticalScrollMode = ScrollMode.Auto,
-        HorizontalScrollMode = ScrollMode.Disabled,
-        HorizontalContentAlignment = HorizontalAlignment.Stretch,
-    };
+        ContentOrientation = ScrollingContentOrientation.Vertical,
+        VerticalScrollBarVisibility = ScrollingScrollBarVisibility.Auto,
+        HorizontalScrollBarVisibility = ScrollingScrollBarVisibility.Hidden,
+        VerticalScrollMode = ScrollingScrollMode.Auto,
+        HorizontalScrollMode = ScrollingScrollMode.Disabled,
+    });
     private readonly TextBlock _empty = Ui.Hint("把视频 / 音频文件拖进这个页面，或点右侧「选择视频」");
     private Grid? _treeHost;
 
@@ -53,10 +53,7 @@ public sealed class MediaInfoPage : UserControl
         _empty.HorizontalAlignment = HorizontalAlignment.Center;
         _empty.VerticalAlignment = VerticalAlignment.Center;
         _empty.TextAlignment = TextAlignment.Center;
-        // Transparent so wheel events over the gaps between sections are raised on the content root (SmoothWheel).
-        _sections.Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent);
         _scroll.Content = _sections;
-        SmoothWheel.Attach(_scroll);
 
         _fileRow.Box.PlaceholderText = L.T("选择或拖入媒体文件");
         _fileRow.Button.Click += async (_, _) =>
@@ -366,7 +363,7 @@ public sealed class MediaInfoPage : UserControl
         _empty.Visibility = Visibility.Collapsed;
         ShowTreeChild(_scroll);
         SetButtonsEnabled(true);
-        _scroll.ChangeView(null, 0, null, true);
+        _scroll.ScrollTo(0, 0, new ScrollingScrollOptions(ScrollingAnimationMode.Disabled));
     }
 
     private void AddSection(string title, List<(string Key, string Value)> rows, StringBuilder plain, StringBuilder md)

@@ -729,53 +729,6 @@ internal static class Program
             AssertEq(string.Join(",", lines[1].Cells), "3", "third cell wraps and the trailing spacer gap is dropped");
         });
 
-        Test("SmoothWheelMath: wheel deltas scale linearly (wheel down moves the offset forward)", () =>
-        {
-            AssertEq(SmoothWheelMath.OffsetDeltaForWheel(-120), SmoothWheelMath.PixelsPerNotch, "wheel down scrolls towards larger offsets");
-            AssertEq(SmoothWheelMath.OffsetDeltaForWheel(120), -SmoothWheelMath.PixelsPerNotch, "wheel up scrolls back");
-            Assert(Math.Abs(SmoothWheelMath.OffsetDeltaForWheel(-30) - SmoothWheelMath.PixelsPerNotch / 4) < 1e-9, "quarter notch");
-            AssertEq(SmoothWheelMath.OffsetDeltaForWheel(0), 0.0, "zero delta");
-        });
-
-        Test("SmoothWheelMath: the glide converges monotonically and snaps exactly onto the target", () =>
-        {
-            double pos = 100;
-            double target = 100 + SmoothWheelMath.PixelsPerNotch;
-            int frames = 0;
-            double prev = pos;
-            while (frames < 200)
-            {
-                double next = SmoothWheelMath.Advance(pos, target, 1000);
-                frames++;
-                Assert(next >= pos && next <= target + 1e-9, $"must move monotonically towards target: {prev}->{next}");
-                Assert(next - prev <= (target - pos) + 1e-9, "must never overshoot");
-                if (next == target) { pos = next; break; }
-                pos = next;
-                prev = pos;
-            }
-            AssertEq(pos, target, "ends exactly on the target");
-            Assert(frames < 60, $"glide should finish within a second (frames={frames})");
-            Assert(frames > 5, $"glide should be eased, not a jump (frames={frames})");
-            AssertEq(SmoothWheelMath.Advance(target, target, 1000), target, "at target stays put");
-        });
-
-        Test("SmoothWheelMath: targets are clamped to the scrollable range and never overshoot the end", () =>
-        {
-            // Advancing far beyond the end is clamped to max.
-            double pos = 0;
-            double max = 50;
-            for (int i = 0; i < 30; i++) pos = SmoothWheelMath.Advance(pos, 500, max);
-            AssertEq(pos, max, "clamped at the bottom edge");
-
-            // Advancing above the top is clamped to 0.
-            double up = 40;
-            for (int i = 0; i < 30; i++) up = SmoothWheelMath.Advance(up, -500, max);
-            AssertEq(up, 0.0, "clamped at the top edge");
-
-            AssertEq(SmoothWheelMath.Advance(10, 10.4, max), 10.4, "within snap distance snaps to target");
-            AssertEq(SmoothWheelMath.Advance(0, 10, 0), 0.0, "zero scrollable height never moves");
-        });
-
         Console.WriteLine($"-------------------------------");
         Console.WriteLine($"Total: {_passed + _failed}, Passed: {_passed}, Failed: {_failed}");
         return _failed == 0 ? 0 : 1;
