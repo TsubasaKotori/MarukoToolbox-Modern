@@ -1,61 +1,62 @@
 # 小丸工具箱 Modern · WinUI 3 重制版
 
+[![License: GPLv3](https://img.shields.io/badge/license-GPLv3-blue.svg)](LICENSE)
+[![.NET 10](https://img.shields.io/badge/.NET-10-512BD4)](https://dotnet.microsoft.com/)
+[![WinUI 3](https://img.shields.io/badge/WinUI-3-0078D4)](https://learn.microsoft.com/windows/apps/winui/winui3/)
+[![Platform](https://img.shields.io/badge/platform-Windows%2010%201809%2B%20%7C%2011%20x64-0078D4)](#下载与开始使用)
+[![Release](https://img.shields.io/github/v/release/TsubasaKotori/MarukoToolbox-Modern?include_prereleases&label=release)](https://github.com/TsubasaKotori/MarukoToolbox-Modern/releases)
+[![Build](https://github.com/TsubasaKotori/MarukoToolbox-Modern/actions/workflows/build.yml/badge.svg)](https://github.com/TsubasaKotori/MarukoToolbox-Modern/actions/workflows/build.yml)
+
 > **先向原版和开源社区致敬。** 衷心感谢 [小丸工具箱](https://maruko.appinn.me/) 的原作者 **Maruko（小丸）**、开发者 **LuneSeeker（月儿）** 与 **free077go（小⑦）**，以及所有为原版和开源音视频生态作出贡献的人。没有原版打下的基础和带来的灵感，就没有这个重制版。
 >
 > 本项目是独立的社区重制作品，不是小丸工具箱官方项目，也不代表原作者或原开发团队。原版名称、软件及相关权益归其权利人所有。完整致谢与第三方许可见 [CREDITS.md](CREDITS.md)。
 
-一个面向 Windows 的 **WinUI 3 重制版**：保留老版小丸工具箱经典的单窗九标签轻量模式，以 **FFmpeg 进程隔离默认核心 + 可选 HandBrakeCLI 组件**、统一任务队列、可自由选择下载站/镜像的组件中心与现代 Windows 11 原生体验全面重构。
+面向 Windows 的 **WinUI 3 重制版**：保留老版小丸工具箱经典的单窗九标签轻量模式，以 **FFmpeg 进程隔离默认核心 + 可选 HandBrakeCLI 组件**、统一任务队列、可按需下载的组件中心与 Windows 11 原生体验全面重构。
+
+## 下载与开始使用
+
+从 [Releases](https://github.com/TsubasaKotori/MarukoToolbox-Modern/releases) 下载最新发布包，解压到任意目录后运行 `MarukoToolbox.exe`。
+
+- **系统要求**：Windows 10 1809（版本 17763）及以上，或 Windows 11；x64。
+- **运行环境**：发布包已自包含 Windows App SDK，无需单独安装；需要 [.NET 10 Runtime（x64）](https://dotnet.microsoft.com/download/dotnet/10.0)（或包含它的 .NET 10 Desktop Runtime）。
+- **FFmpeg（默认核心）**：`ffmpeg.exe` 与 `ffprobe.exe` 可从系统 `PATH` 自动识别、手动指定路径，或在「设置 → 组件中心」一键下载到用户数据目录（可选 gyan.dev、BtbN 发布源或自定义镜像）。首次启动未检测到 FFmpeg 时，主窗口会弹出引导栏。
+- **可选组件**：HandBrakeCLI（可选 HandBrake 引擎）、MKVToolNix（`mkvmerge.exe` / `mkvextract.exe`）、`MediaInfo.dll`、mpv / ffplay 等，同样在「设置 → 组件中心」管理：未安装时「下载」、已安装时「重新安装」，集成下载的副本可在每行「⋯」菜单中「删除」。
+
+更多功能说明见 [使用说明.md](使用说明.md)。
+
+> **版本状态**：当前为 **0.x 早期公开预览**，版本号使用 `0.x.y`（标签 `v0.x.y`），GitHub Release 均标记为 **pre-release**；详见 [版本与发布策略](docs/版本与发布.md)。
 
 ## 主要特性
 
-- **WinUI 3 原生桌面体验**：Windows App SDK 2.6.5、.NET 10、x64；Mica 材质、PerMonitorV2 高 DPI、原生 `ThemeResource` 浅色/深色实时热切换（不丢失表单与批量队列）、中英双语切换、**按需弹出的独立任务队列窗口 + Windows 任务栏进度条**（空闲不占主界面空间，开始压制时自动弹出，支持单任务精简视图与多任务队列视图自适应、并发控制、暂停/继续、取消/重试、彩色流式日志与完成后动作）。
-- **FFmpeg 主核心 + 可选 HandBrakeCLI 组件**：
-  - 默认所有页面统一运行在进程隔离的 **FFmpeg / FFprobe** 核心上（使用 `-progress pipe:1` 精准计算帧率、倍率、真实剩余时间与预估体积）。
-  - 后台非阻塞真机探活本机可用硬件编码器：**NVIDIA NVENC（含 10bit / AV1）、Intel QSV、AMD AMF**，以及软件 **x264 / x265 / SVT-AV1 / VP9**。
-  - 不再随附 `hb.dll` 与 HandBrake interop；可选 **HandBrake 引擎**改由「设置 → 组件中心」按需下载官方 `HandBrakeCLI.exe`（独立进程执行，不加载 libhb），在视频页把「压制引擎」切换为 HandBrake 即可使用；硬件编码器始终走 FFmpeg 隔离进程。
-- **保留小丸模式的九大现代页面**：
-  - **视频**：内置/自定义压制方案、CRF / 平均码率 / 2Pass / 目标大小（MB）、分数帧率、多音轨/字幕选择、HDR→SDR 色调映射、黑边自动检测、实时命令行预览与统一队列批处理。
-  - **音频**：AAC / Opus / MP3 / FLAC / ALAC / WAV 自动匹配扩展名、EBU R128 响度标准化、采样率/声道设置、同编码无损拼接与混格式自动转码拼接。
-  - **常用**：一图流（支持时长上限与等比适配）、带滑块与起止帧预览的可视化快剪（无损 / 帧精确双模式）、0 秒无损元数据旋转、高画质 GIF/WebP 动图。
-  - **封装**：统一多轨混流工作台（多音轨/多字幕/语言/标题/延迟/默认轨，支持可选 MKVToolNix `mkvmerge`）+ 批量无损换封装。
-  - **抽取**：拖入即自动探测所有视频/音频/字幕/字体附件/章节轨道，勾选一键无损直出。
-  - **滤镜/脚本**：默认零依赖可视化 **FFmpeg 滤镜工坊**（调色、缩放、裁剪、黑边、去交错、降噪、去色带、锐化、水印、硬字幕，内置原图/滤镜后单帧对比预览并可一键发送到视频页），并兼容生成 VapourSynth (`.vpy`) 与现代 AviSynth+ (`.avs`) 脚本。
-  - **MediaInfo**：规格徽章、HDR 检测、可选原生 `MediaInfo.dll` 报告、纯文本/Markdown 导出与一键发送到视频/抽取/截取页。
-  - **设置 & 帮助**：Windows 11 `SettingsCard` 界面、实测硬件能力报告与完整致谢。设置页内的 **组件中心** 以一列紧凑列表管理 FFmpeg、MKVToolNix、MediaInfo、HandBrakeCLI（可选）、预览播放器等外部组件——显示检测状态与路径，未安装时「下载」、已安装时「重新安装」到用户数据目录；FFmpeg 集成下载可在官方发布源（gyan.dev / BtbN）之间切换并支持自定义镜像地址；已下载的组件可在每行「⋯」菜单中「删除」（只移除用户数据目录里的下载副本，手动指定的路径仍用「清除自定义路径」）。每个组件同时提供官方下载站 / 镜像站链接。
-- **自动化验证**：独立纯 .NET 单元测试套件（`tests/MarukoToolbox.Tests`）+ 端到端 `--selftest` 自检。
+### 现代 Windows 原生体验
 
-## 目录结构
+- **WinUI 3 原生桌面应用**：Windows App SDK 2.6.5、.NET 10、x64；Mica 材质、PerMonitorV2 高 DPI、原生 `ThemeResource` 浅色/深色实时热切换（不丢失表单与批量队列）、中英双语。
+- **任务队列**：按需弹出的独立任务窗口（空闲不占主界面空间），同时驱动 Windows 任务栏进度条；单任务精简视图与多任务队列视图自适应；支持并发控制、暂停/继续、取消/重试、彩色流式日志与完成后动作。
+- **窄窗自适应与原生过渡**：卡片表单行在窄窗口按「标签 + 控件」整组换行；卡片入场与重排使用 WinUI 原生主题过渡；清空按钮统一放在卡片标题栏。
 
-```text
-.
-├─ App.xaml / App.xaml.cs          应用入口、原生 ThemeResource 样式、诊断与自检
-├─ MainWindow.xaml(.cs)            主窗口、九标签导航、FFmpeg 引导栏与任务栏进度
-├─ TaskQueueWindow.cs              按需弹出的独立压制/队列进度窗（单任务与多任务自适应）
-├─ Assets/                         图标与界面素材
-├─ Pages/                          九个页面（Video / Audio / Common / Mux / Extract / Avs(滤镜脚本) / MediaInfo / Settings（含组件中心）/ Help）
-├─ Core/                           统一命令构建、滤镜图、预设、队列与进度、工具探测与集成下载、硬件探活、媒体探测、状态存储、可选 HandBrakeCLI 封装
-├─ tests/MarukoToolbox.Tests/      纯 .NET 单元测试套件（零外部 NuGet 依赖）
-├─ scripts/                        PRI 生成与带路径安全校验的发布裁剪脚本
-├─ docs/                           架构与内存规范、历史体检记录、已知问题、版本与发布策略、协作与安全
-├─ .github/                        PR 模板、CODEOWNERS、Dependabot 与 Windows 构建/测试 CI
-├─ AGENTS.md                       给编码代理的仓库约定与架构红线
-├─ CONTRIBUTING.md                 参与开发、提交 Issue / PR 的流程
-├─ SECURITY.md                     私密漏洞报告与凭据泄露处理说明
-├─ CREDITS.md                      原版致谢、第三方组件与许可证说明
-├─ 使用说明.md                     面向使用者的功能说明
-├─ Directory.Build.targets         无 Visual Studio 工作负载时的 PRI 构建流程
-├─ MarukoToolbox.csproj            WinUI 3 项目配置
-└─ LICENSE                         GPLv3 全文
-```
+### FFmpeg 主核心 + 可选 HandBrakeCLI
 
-## 环境要求
+- 所有页面默认运行在进程隔离的 **FFmpeg / FFprobe** 核心上，并通过 `-progress pipe:1` 获取精确进度、帧率、倍率、真实剩余时间与预估体积。
+- 后台非阻塞真机探活本机可用硬件编码器：**NVIDIA NVENC（含 10bit / AV1）、Intel QSV、AMD AMF**，以及软件 **x264 / x265 / SVT-AV1 / VP9**。
+- 仓库与发布包不随附 `hb.dll`、HandBrake interop 或任何 libhb 依赖；可选 **HandBrake 引擎**由「设置 → 组件中心」按需下载官方 `HandBrakeCLI.exe`（独立进程执行），在视频页把「压制引擎」切换为 HandBrake 即可使用。硬件编码器始终走 FFmpeg 隔离进程。
 
-- Windows 10 1809 及以上或 Windows 11，x64。
-- [.NET 10 SDK](https://dotnet.microsoft.com/download) 用于构建；运行发布版需要 .NET 10 Runtime（x64，或包含它的 .NET 10 Desktop Runtime）。
-- [FFmpeg](https://ffmpeg.org/)（`ffmpeg.exe` 与 `ffprobe.exe`）：可由系统 `PATH` 自动识别、在「设置 → 组件中心」指定路径，或在那里一键下载并自动安装到用户数据目录（可选 gyan.dev、BtbN 发布源或自定义镜像）。
-- 可选增强组件（均在「设置 → 组件中心」管理）：HandBrakeCLI（可选 HandBrake 引擎）、MKVToolNix（`mkvmerge.exe` / `mkvextract.exe`）、`MediaInfo.dll`、`mpv` / `ffplay`。
+### 九个页面
 
-## 构建、测试与发布
+| 页面 | 能力 |
+| --- | --- |
+| **视频** | 内置/自定义压制方案、码率控制（CRF / 平均码率 / 2Pass / 目标大小 MB）、分辨率与帧率、多音轨与字幕、HDR→SDR 色调映射、去交错、黑边自动检测、实时 FFmpeg 命令预览、批量队列。 |
+| **音频** | AAC / Opus / MP3 / FLAC / ALAC / WAV 自动匹配正确扩展名、EBU R128 响度标准化、采样率与声道设置、同编码无损拼接与混格式自动转码拼接。 |
+| **常用** | 一图流（时长上限与等比适配）、可视化快速截取（无损 / 帧精确双模式）、0 秒无损元数据旋转、高画质 GIF / WebP 动图。 |
+| **封装** | 多轨混流工作台（多音轨 / 多字幕 / 字体附件，语言、标题、延迟、默认轨，MKVToolNix 增强）+ 批量无损换封装。 |
+| **抽取** | 自动探测视频 / 音频 / 字幕 / 字体附件 / 章节轨道，勾选一键无损直出。 |
+| **滤镜 / 脚本** | 零依赖可视化 FFmpeg 滤镜工坊（调色、缩放、裁剪、黑边、去交错、降噪、去色带、锐化、水印、硬字幕，带单帧对比预览，可一键发送到视频页）；也可生成 VapourSynth (`.vpy`) / AviSynth+ (`.avs`) 脚本。 |
+| **MediaInfo** | 规格徽章、HDR 检测、可选原生 `MediaInfo.dll` 报告、纯文本 / Markdown 导出，一键发送到视频 / 抽取 / 截取页。 |
+| **设置** | 「设置卡」界面（并发 / 优先级 / 线程 / 附加 FFmpeg 参数等），内嵌**组件中心**：FFmpeg、MKVToolNix、MediaInfo、HandBrakeCLI（可选）与播放器的检测状态、路径指定、集成下载与官方下载站 / 镜像链接。 |
+| **帮助** | 使用引导、实测硬件能力报告、完整致谢。 |
+
+## 构建、测试与自检
+
+需要 [.NET 10 SDK](https://dotnet.microsoft.com/download)：
 
 ```powershell
 dotnet restore .\MarukoToolbox.csproj -p:Platform=x64
@@ -64,9 +65,9 @@ dotnet build .\MarukoToolbox.csproj -c Release -p:Platform=x64
 dotnet publish .\MarukoToolbox.csproj -c Release -p:Platform=x64 -o dist
 ```
 
-`Directory.Build.targets` 会通过 `Microsoft.Windows.SDK.BuildTools` 中的 `makepri.exe` 和 `scripts/make-pri.ps1` 生成 `resources.pri`。项目采用模块化 `Microsoft.WindowsAppSDK.WinUI` 自包含打包（不含 ML / AI / Search / Widgets / DWriteCore 等未用组件）；本地重新发布前建议先清空旧 `dist/` 目录，避免残留历史版本文件。发布输出在 `dist/`，随附 `LICENSE` 与 `CREDITS.md`；不再包含 `hb.dll` 或 HandBrake 相关文件。`bin/`、`obj/`、`dist/` 不进入版本库。
+`Directory.Build.targets` 会通过 `Microsoft.Windows.SDK.BuildTools` 中的 `makepri.exe` 与 `scripts/make-pri.ps1` 生成 `resources.pri`。项目采用模块化 `Microsoft.WindowsAppSDK.WinUI`（自包含，不引入 ML / AI / Search / Widgets / DWriteCore 等未用组件）；本地重新发布前建议清空旧 `dist/` 目录，避免残留历史版本文件。发布输出在 `dist/`（随附 `README.md`、`使用说明.md`、`CREDITS.md` 与 `LICENSE`），不包含任何第三方组件二进制。
 
-## 自检
+### 端到端自检
 
 在已安装并可用 ffmpeg / ffprobe 的机器上：
 
@@ -74,23 +75,40 @@ dotnet publish .\MarukoToolbox.csproj -c Release -p:Platform=x64 -o dist
 .\dist\MarukoToolbox.exe --selftest
 ```
 
-自检会用 lavfi 生成测试源，端到端覆盖 FFmpeg 视频压制（CRF + 帧数、平均码率 + 分数帧率、目标大小 2Pass、字幕烧录）、无音频 MKV 字幕封装、音频（AAC / Opus 响度标准化 / MP3）、轨道抽取、一图流时长与适配、无损/重编码截取、无损/重编码旋转、GIF/WebP 动图、零依赖滤镜工坊，以及可选的 HandBrakeCLI 引擎自检（仅在已下载 / 配置 HandBrakeCLI 时执行）。日志写入数据目录 `selftest/selftest.log`，全部通过时退出码为 0。
+自检会用 lavfi 生成测试源，端到端覆盖 FFmpeg 视频压制（CRF + 帧数、平均码率 + 分数帧率、目标大小 2Pass、字幕烧录）、无音频 MKV 字幕封装、音频（AAC / Opus 响度标准化 / MP3）、轨道抽取、一图流（时长与适配）、无损/重编码截取、无损/重编码旋转、GIF/WebP 动图、零依赖滤镜工坊，以及可选的 HandBrakeCLI 引擎自检（仅在已下载 / 配置 HandBrakeCLI 时执行）。日志写入数据目录 `selftest/selftest.log`，全部通过时退出码为 0。
 
-## 版本与发布策略
+## 目录结构
 
-当前发布处于 **0.x 早期公开预览** 阶段：版本号使用 `0.x.y`（标签 `v0.x.y`），所有 GitHub Release 均标记为 **pre-release**，不设为 Latest。完整约定见 [版本与发布策略](docs/版本与发布.md)。
-
-## 贡献与协作
-
-欢迎提交 Issue 和 Pull Request。开始之前请阅读 [CONTRIBUTING.md](CONTRIBUTING.md)、[AGENTS.md](AGENTS.md) 和 [架构与内存规范](docs/架构与内存规范.md)。主分支保护、Actions 策略与安全报告约定见 [协作与安全规范](docs/协作与安全.md) 与 [SECURITY.md](SECURITY.md)。
-
-## 许可与致谢
-
-本项目按 **GPLv3** 分发，详见 [LICENSE](LICENSE)。完整致谢（含小丸工具箱原版作者与开发团队、FFmpeg、HandBrake 等）见 [CREDITS.md](CREDITS.md)。
+```text
+MarukoToolbox-Modern/
+├─ App.xaml(.cs)       应用入口、主题资源与全局样式、命令行入口（含 --selftest / --jobtest 等）
+├─ MainWindow.xaml(.cs) 主窗口、导航与任务栏进度条
+├─ TaskQueueWindow.cs  按需弹出的独立压制 / 队列窗口
+├─ Pages/              九个页面（视频 / 音频 / 常用 / 封装 / 抽取 / 滤镜·脚本 / MediaInfo / 设置+组件中心 / 帮助）
+├─ Core/               共享核心：状态、任务队列、FFmpeg 命令与运行器、编码器、预设、组件下载器、UI 构建器、自适应布局等
+├─ Assets/             应用图标
+├─ tests/MarukoToolbox.Tests/  纯 .NET 单元测试
+├─ docs/               架构与内存规范、版本与发布、已知问题、协作与安全等文档
+├─ .github/            CI、依赖更新、CODEOWNERS 与 PR 模板
+├─ scripts/            make-pri.ps1、trim-publish.ps1
+└─ dist/               本地发布输出（未入库）
+```
 
 ## 已知限制
 
-- 「设置 → 组件中心」的集成下载（FFmpeg、MKVToolNix、MediaInfo、HandBrakeCLI）需要可访问外部发布源 / 镜像的网络连接；离线环境请手动从下载站获取，并在那里指定组件路径或加入 `PATH`。
+- 「设置 → 组件中心」的集成下载（FFmpeg、MKVToolNix、MediaInfo、HandBrakeCLI）需要可访问外部发布源 / 镜像的网络连接；离线环境请手动从下载站获取，然后在组件中心指定路径或加入 `PATH`。
 - VapourSynth (`.vpy`) 与 AviSynth+ (`.avs`) 脚本模式用于生成和导出脚本；压制 `.avs` 需系统已安装 AviSynth+，而默认的 **FFmpeg 滤镜链**模式零依赖、开箱即用。
 - 老版的「后黑」与旧式独立外部工具集成未按原形态移植；MKV 抽取与封装可通过新版轨道可视化界面直接完成，并在检测到 MKVToolNix 时自动增强。
 - 详细问题跟踪见 [已知问题](docs/已知问题.md)。
+
+## 版本与发布策略
+
+当前处于 **0.x 早期预览** 阶段：版本号 `0.x.y`、标签 `v0.x.y`、Release 勾选 **pre-release**；不提前宣布 1.0，不对 0.x 之间的设置/参数/内部接口做兼容承诺。完整约定见 [docs/版本与发布.md](docs/版本与发布.md)。
+
+## 贡献与协作
+
+欢迎提交 Issue 和 Pull Request。开始之前请阅读 [CONTRIBUTING.md](CONTRIBUTING.md)、[AGENTS.md](AGENTS.md) 与 [架构与内存规范](docs/架构与内存规范.md)。主分支保护、Actions 策略与安全报告约定见 [协作与安全规范](docs/协作与安全.md) 与 [SECURITY.md](SECURITY.md)。
+
+## 许可与致谢
+
+本项目按 **GPLv3** 分发，详见 [LICENSE](LICENSE)。完整致谢（小丸工具箱原版作者、FFmpeg、HandBrake 等上游项目）见 [CREDITS.md](CREDITS.md)。
