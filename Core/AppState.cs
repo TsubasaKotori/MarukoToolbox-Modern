@@ -47,8 +47,6 @@ public sealed class AppState : ObservableObject
     public string RotateOutput { get; set; } = "";
     public string GifInput { get; set; } = "";
     public string GifOutput { get; set; } = "";
-    public string ShrinkInput { get; set; } = "";
-    public string ShrinkOutput { get; set; } = "";
     // Option controls are restored from here because the page instance is released on navigation.
     public double PicKbps { get; set; } = 160;
     public double PicFps { get; set; } = 1;
@@ -64,7 +62,6 @@ public sealed class AppState : ObservableObject
     public double GifWidth { get; set; } = 480;
     public string GifStart { get; set; } = "00:00:00";
     public double GifDuration { get; set; } = 5;
-    public double ShrinkMb { get; set; } = 25;
 
     // ---- Mux page state ----
     public ObservableCollection<MuxTrackItemState> MuxTracks { get; } = new();

@@ -80,13 +80,16 @@ public sealed class VideoPage : UserControl
     private readonly CheckBox _keepFps = Ui.Chk("保持原帧率");
     private StackPanel? _fracPanel;
 
-    private readonly ComboBox _rateMode = Ui.Combo("CRF / 质量", "平均码率（kbps）", "2Pass 双遍", "目标体积（MB）");
+    private readonly ComboBox _rateMode = Ui.Combo("CRF / 质量", "平均码率（kbps）", "2Pass 双遍", "目标大小");
     private readonly TextBlock _rateLabel = Ui.Label("CRF");
     private readonly NumBox _quality = Ui.Num(23, 0, 63, 0.5, 140);
     private readonly NumBox _bitrate = Ui.Num(2500, 100, 200_000, 100, 140);
     private readonly NumBox _targetMb = Ui.Num(25, 1, 100_000, 1, 140);
     private readonly TextBlock _targetHint = Ui.Hint("");
-    private readonly Grid _rateValueHost = new();
+    private readonly TextBlock _targetUnit = Ui.Label("(MB)");
+    // The value box, its unit suffix and the estimate hint are a single adaptive-row cell so that
+    // the hint always sits directly right of the target-size box and wraps together with it.
+    private readonly StackPanel _rateValueHost = new() { Orientation = Orientation.Horizontal };
 
     private readonly NumBox _width = Ui.Num(1920, 2, 20_000, 2, 120);
     private readonly NumBox _height = Ui.Num(1080, 2, 20_000, 2, 120);
@@ -409,8 +412,10 @@ public sealed class VideoPage : UserControl
         _rateValueHost.Children.Add(_quality);
         _rateValueHost.Children.Add(_bitrate);
         _rateValueHost.Children.Add(_targetMb);
-        _rateValueHost.Width = 140;
-        _rateValueHost.HorizontalAlignment = HorizontalAlignment.Left;
+        _targetUnit.Margin = new Thickness(6, 0, 0, 0);
+        _rateValueHost.Children.Add(_targetUnit);
+        _targetHint.Margin = new Thickness(8, 0, 0, 0);
+        _rateValueHost.Children.Add(_targetHint);
 
         _suppressEvents = false;
 
@@ -737,8 +742,8 @@ public sealed class VideoPage : UserControl
         videoRows.Children.Add(Ui.Row(8,
             (Ui.Px(lbl), Ui.Label("码率控制")), (Ui.Px(ctl), _rateMode),
             (Ui.Px(colGap), new Border()),
-            (Ui.Px(subLbl), _rateLabel), (Ui.Px(140), _rateValueHost),
-            (Ui.Star(), _targetHint)));
+            (Ui.Px(subLbl), _rateLabel), (Ui.Auto(), _rateValueHost),
+            (Ui.Star(), new Border())));
 
         videoRows.Children.Add(Ui.Row(8,
             (Ui.Px(lbl), Ui.Label("帧率")), (Ui.Px(ctl), Ui.HStack(6, _fpsMode, fpsHost)),
@@ -809,7 +814,7 @@ public sealed class VideoPage : UserControl
             fileGroup,
             Ui.Group("视频编码", videoRows,
                 "FFmpeg 默认提供全平台硬件编码（NVENC/QSV/AMF）与完整滤镜能力；HandBrake 为可选引擎，需先在设置 → 组件中心下载 HandBrakeCLI（或手动指定路径）后切换使用。\n" +
-                "不兼容的编码器与容器会自动变灰并阻止误选，悬停可查看兼容提示；目标体积模式会自动根据片长反推精确视频码率。"),
+                "不兼容的编码器与容器会自动变灰并阻止误选，悬停可查看兼容提示；目标大小模式会自动根据片长反推精确视频码率。"),
             _deferredCardsHost);
 
         var root = new Grid { Background = S.PageBg };
@@ -1748,10 +1753,11 @@ public sealed class VideoPage : UserControl
         _quality.Visibility = mode == "quality" ? Visibility.Visible : Visibility.Collapsed;
         _bitrate.Visibility = mode is "bitrate" or "twopass" ? Visibility.Visible : Visibility.Collapsed;
         _targetMb.Visibility = mode == "targetsize" ? Visibility.Visible : Visibility.Collapsed;
+        _targetUnit.Visibility = mode == "targetsize" ? Visibility.Visible : Visibility.Collapsed;
         _rateLabel.Text = mode switch
         {
             "bitrate" or "twopass" => L.T("目标码率"),
-            "targetsize" => L.T("目标体积"),
+            "targetsize" => L.T("目标大小"),
             _ => L.T("CRF"),
         };
         UpdateSummary();

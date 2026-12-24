@@ -21,14 +21,14 @@ public sealed class HelpPage : UserControl
         var guideText = L.IsEnglish
             ? "• Video: isolated FFmpeg core (x264/x265/SVT-AV1/VP9 + auto-probed NVENC/QSV/AMF), plus an optional out-of-process HandBrakeCLI engine downloaded on demand in Settings → Components. Supports presets, target file size, multi-track audio/subtitle, HDR→SDR, auto-crop, and batch mode.\n" +
               "• Audio: AAC / Opus / MP3 / FLAC / ALAC / WAV with automatic output extension, EBU R128 loudness normalization, and merge.\n" +
-              "• Utilities: Image + Audio, Visual Trim with frame previews, Lossless Metadata Rotate, palette-optimized GIF/WebP export, and Shrink to Target Size.\n" +
+              "• Utilities: Image + Audio, Visual Trim with frame previews, Lossless Metadata Rotate, palette-optimized GIF/WebP export.\n" +
               "• Mux: Multi-track MP4/MKV/MOV/WebM muxer (language, title, delay, default track, optional MKVToolNix) and batch remux.\n" +
               "• Extract: Drop any media file to inspect and losslessly extract video, audio, subtitle, attachment, and chapter streams.\n" +
               "• Filters: FFmpeg filtergraph editor with Before/After frame preview, plus VapourSynth (.vpy) and AviSynth+ (.avs) script output.\n" +
               "• MediaInfo: Stream summary, detailed track tables, optional MediaInfo.dll report, plain/Markdown export, and cross-page handoff."
-            : "• 视频：默认采用 FFmpeg 独立进程核心（x264 / x265 / SVT-AV1 / VP9 及本机可用 NVENC / QSV / AMF 硬件编码）；也可在设置 → 组件中心按需下载 HandBrakeCLI，并在视频页把「压制引擎」切换为 HandBrake 使用可选引擎。支持预设方案、目标体积算码率、多音轨/字幕、HDR→SDR、黑边检测与单文件/批量模式切换。\n" +
+            : "• 视频：默认采用 FFmpeg 独立进程核心（x264 / x265 / SVT-AV1 / VP9 及本机可用 NVENC / QSV / AMF 硬件编码）；也可在设置 → 组件中心按需下载 HandBrakeCLI，并在视频页把「压制引擎」切换为 HandBrake 使用可选引擎。支持预设方案、目标大小算码率、多音轨/字幕、HDR→SDR、黑边检测与单文件/批量模式切换。\n" +
               "• 音频：支持 AAC / Opus / MP3 / FLAC / ALAC / WAV，自动匹配扩展名，提供 EBU R128 响度标准化与音频合并。\n" +
-              "• 常用：一图流、带起止帧预览的快速截取、无损元数据旋转、调色板优化 GIF/WebP 导出与压缩至目标体积。\n" +
+              "• 常用：一图流、带起止帧预览的快速截取、无损元数据旋转、调色板优化 GIF/WebP 导出。\n" +
               "• 封装：多轨混流（支持语言、标题、延迟、默认轨及可选 MKVToolNix）与批量无损换封装。\n" +
               "• 抽取：拖入媒体文件后列出全部视频、音频、字幕、附件与章节轨道，勾选即可无损抽取。\n" +
               "• 滤镜/脚本：默认生成 FFmpeg 滤镜链，支持原图/滤镜后单帧对比预览与发送至视频页，同时支持 VapourSynth (.vpy) 与 AviSynth+ (.avs)。\n" +
