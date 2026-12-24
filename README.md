@@ -15,10 +15,17 @@
 
 ## 下载与开始使用
 
-从 [Releases](https://github.com/TsubasaKotori/MarukoToolbox-Modern/releases) 下载最新发布包，解压到任意目录后运行 `MarukoToolbox.exe`。
+从 [Releases](https://github.com/TsubasaKotori/MarukoToolbox-Modern/releases) 选择一种形式获取最新版本：
+
+| 形式 | 文件 | 说明 |
+| --- | --- | --- |
+| **安装版** | `MarukoToolbox-Setup-<版本>-win-x64.exe` | Inno Setup 安装向导，按用户安装（无需管理员），带开始菜单 / 桌面快捷方式与卸载。 |
+| **开箱即用压缩包** | `MarukoToolbox-<版本>-win-x64-portable.zip` | 解压到任意目录后运行 `MarukoToolbox.exe`，不写注册表。 |
+
+每个版本的 `SHA256SUMS.txt` 列出以上两个文件的 SHA-256 校验值。
 
 - **系统要求**：Windows 10 1809（版本 17763）及以上，或 Windows 11；x64。
-- **运行环境**：发布包已自包含 Windows App SDK，无需单独安装；需要 [.NET 10 Runtime（x64）](https://dotnet.microsoft.com/download/dotnet/10.0)（或包含它的 .NET 10 Desktop Runtime）。
+- **运行环境**：安装版与压缩包均已自包含 .NET 10 运行时与 Windows App SDK（WinUI 3），无需单独安装 .NET Runtime 或 Windows App Runtime。
 - **FFmpeg（默认核心）**：`ffmpeg.exe` 与 `ffprobe.exe` 可从系统 `PATH` 自动识别、手动指定路径，或在「设置 → 组件中心」一键下载到用户数据目录（可选 gyan.dev、BtbN 发布源或自定义镜像）。首次启动未检测到 FFmpeg 时，主窗口会弹出引导栏。
 - **可选组件**：HandBrakeCLI（可选 HandBrake 引擎）、MKVToolNix（`mkvmerge.exe` / `mkvextract.exe`）、`MediaInfo.dll`、mpv / ffplay 等，同样在「设置 → 组件中心」管理：未安装时「下载」、已安装时「重新安装」，集成下载的副本可在每行「⋯」菜单中「删除」。
 
@@ -38,7 +45,7 @@
 
 - 所有页面默认运行在进程隔离的 **FFmpeg / FFprobe** 核心上，并通过 `-progress pipe:1` 获取精确进度、帧率、倍率、真实剩余时间与预估体积。
 - 后台非阻塞真机探活本机可用硬件编码器：**NVIDIA NVENC（含 10bit / AV1）、Intel QSV、AMD AMF**，以及软件 **x264 / x265 / SVT-AV1 / VP9**。
-- 仓库与发布包不随附 `hb.dll`、HandBrake interop 或任何 libhb 依赖；可选 **HandBrake 引擎**由「设置 → 组件中心」按需下载官方 `HandBrakeCLI.exe`（独立进程执行），在视频页把「压制引擎」切换为 HandBrake 即可使用。硬件编码器始终走 FFmpeg 隔离进程。
+- 可选 **HandBrake 引擎**：在「设置 → 组件中心」按需下载官方 `HandBrakeCLI.exe`（独立进程执行），在视频页把「压制引擎」切换为 HandBrake 即可使用。硬件编码器始终走 FFmpeg 隔离进程。
 
 ### 九个页面
 
@@ -98,7 +105,7 @@ MarukoToolbox-Modern/
 
 - 「设置 → 组件中心」的集成下载（FFmpeg、MKVToolNix、MediaInfo、HandBrakeCLI）需要可访问外部发布源 / 镜像的网络连接；离线环境请手动从下载站获取，然后在组件中心指定路径或加入 `PATH`。
 - VapourSynth (`.vpy`) 与 AviSynth+ (`.avs`) 脚本模式用于生成和导出脚本；压制 `.avs` 需系统已安装 AviSynth+，而默认的 **FFmpeg 滤镜链**模式零依赖、开箱即用。
-- 老版的「后黑」与旧式独立外部工具集成未按原形态移植；MKV 抽取与封装可通过新版轨道可视化界面直接完成，并在检测到 MKVToolNix 时自动增强。
+- 暂未提供「后黑」与旧式独立外部工具集成；MKV 抽取与封装可通过轨道可视化界面直接完成，并在检测到 MKVToolNix 时自动增强。
 - 详细问题跟踪见 [已知问题](docs/已知问题.md)。
 
 ## 版本与发布策略
