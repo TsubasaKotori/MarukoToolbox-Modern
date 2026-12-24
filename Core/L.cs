@@ -404,6 +404,8 @@ public static class L
         // ---- help page ----
         ["快速上手"] = "Quick start",
         ["本机组件与硬件能力"] = "System & hardware diagnostics",
+        ["开发者"] = "Developers",
+        ["小丸工具箱 Modern 由以下两位开发者共同开发与维护："] = "MarukoToolbox Modern is developed and maintained by:",
         ["致谢与开源许可"] = "Credits & license",
         ["原版官网"] = "Original homepage",
         ["重新检测硬件"] = "Re-scan hardware",
