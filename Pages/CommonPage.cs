@@ -17,7 +17,6 @@ namespace MarukoToolbox.Pages;
 /// 2) Visual Quick Trim with constrained timeline sliders, frame previews, and Lossless vs Re-encode switch
 /// 3) Dedicated Rotate & Flip card with lossless metadata rotation default
 /// 4) Animated GIF / WebP exporter (palette-optimized, narrow-safe 2-row controls)
-/// 5) Shrink to Target Size (MB) with auto-synced output naming
 /// </summary>
 public sealed class CommonPage : UserControl
 {
@@ -63,12 +62,6 @@ public sealed class CommonPage : UserControl
     private readonly NumBox _gifDur = Ui.Num(5, 0, 120, 1, 80);
     private readonly TextBlock _gifInfo = Ui.Hint("");
 
-    // ---- Quick Shrink ----
-    private readonly PathRow _shrinkIn = new("视频");
-    private readonly PathRow _shrinkOut = new("输出");
-    private readonly NumBox _shrinkMb = Ui.Num(25, 1, 4096, 1, 92);
-    private readonly TextBlock _shrinkInfo = Ui.Hint("");
-
     private bool _syncSliders;
 
     public CommonPage()
@@ -94,10 +87,6 @@ public sealed class CommonPage : UserControl
         _gifIn.Box.PlaceholderText = L.T("选择或拖入视频文件");
         _gifOut.Text = st.GifOutput;
 
-        _shrinkIn.Text = st.ShrinkInput;
-        _shrinkIn.Box.PlaceholderText = L.T("选择或拖入视频文件");
-        _shrinkOut.Text = st.ShrinkOutput;
-
         // Restore option controls from AppState (the page is rebuilt when navigating back).
         _picKbps.Value = st.PicKbps;
         _picFps.Value = st.PicFps;
@@ -113,7 +102,6 @@ public sealed class CommonPage : UserControl
         _gifWidth.Value = st.GifWidth;
         _gifStart.Text = st.GifStart;
         _gifDur.Value = st.GifDuration;
-        _shrinkMb.Value = st.ShrinkMb;
         var restoredRotateMode = _rotateMode.SelectedItem as string ?? "";
         var restoredFlip = restoredRotateMode is "水平翻转" or "垂直翻转";
         _rotateLossless.IsEnabled = !restoredFlip;
@@ -345,39 +333,6 @@ public sealed class CommonPage : UserControl
                 (Ui.Auto(), gifGo)),
             _gifInfo);
 
-        // ---- 5. Shrink to Target Size ----
-        _shrinkIn.Box.TextChanged += (_, _) => st.ShrinkInput = _shrinkIn.Text;
-        _shrinkOut.Box.TextChanged += (_, _) => st.ShrinkOutput = _shrinkOut.Text;
-        _shrinkIn.Button.Click += async (_, _) =>
-        {
-            var p = await Pick.FileAsync(Pick.MediaFilters);
-            if (p != null) SetShrinkInput(p);
-        };
-        _shrinkOut.Button.Click += async (_, _) =>
-        {
-            var name = string.IsNullOrWhiteSpace(_shrinkIn.Text) ? "shrink" : Path.GetFileNameWithoutExtension(_shrinkIn.Text) + $"_{Ui.IVal(_shrinkMb)}MB";
-            var p = await Pick.SaveAsync(name, ".mp4");
-            if (p != null) _shrinkOut.Text = p;
-        };
-        _shrinkMb.ValueChanged += (_, _) => SyncShrinkOutputName();
-        Button MbChip(int mb)
-        {
-            var b = Ui.Btn(mb + " MB", 64);
-            b.Click += (_, _) => { _shrinkMb.Value = mb; SyncShrinkOutputName(); };
-            return b;
-        }
-        var shrinkGo = MakeActionBtn("开始压缩");
-        shrinkGo.Click += OnShrink;
-
-        var shrinkPanel = Ui.VStack(6,
-            _shrinkIn, _shrinkOut,
-            Ui.Row(8,
-                (Ui.Px(98), Ui.Label("目标大小 (MB)")), (Ui.Px(96), _shrinkMb),
-                (Ui.Auto(), Ui.HStack(4, MbChip(10), MbChip(25), MbChip(50), MbChip(100))),
-                (Ui.Star(), new Border()),
-                (Ui.Auto(), shrinkGo)),
-            _shrinkInfo);
-
         var picGroup = Ui.Group("一图流", picPanel, "图片与音频合并为视频，支持时长上限与黑边等比适配。",
             MakeClearBtn(() => { _pic.Text = ""; _picAudio.Text = ""; _picOut.Text = ""; _picInfo.Text = ""; }));
         var clipGroup = Ui.Group("快速截取", clipPanel, "支持时间滑块、起止帧预览与关键帧快剪 / 重编码。",
@@ -392,8 +347,6 @@ public sealed class CommonPage : UserControl
             MakeClearBtn(() => { _rotIn.Text = ""; _rotOut.Text = ""; _rotInfo.Text = ""; }));
         var gifGroup = Ui.Group("动图转换 (GIF / WebP)", gifPanel, "使用双遍调色板优化（palettegen / paletteuse）导出 GIF 或动态 WebP。",
             MakeClearBtn(() => { _gifIn.Text = ""; _gifOut.Text = ""; _gifInfo.Text = ""; }));
-        var shrinkGroup = Ui.Group("压缩至目标体积", shrinkPanel, "按目标 MB 自动计算码率并两遍编码。",
-            MakeClearBtn(() => { _shrinkIn.Text = ""; _shrinkOut.Text = ""; _shrinkInfo.Text = ""; }));
 
         // Type-checked drag-and-drop onto each input row (including inside TextBox) and enclosing card
         Ui.AttachPathRowFileDrop(_pic, files =>
@@ -469,16 +422,7 @@ public sealed class CommonPage : UserControl
         Ui.AttachPathRowFileDrop(_gifIn, HandleGifDrop, "拖放视频文件");
         Ui.AttachFileDrop(gifGroup, HandleGifDrop, "拖放视频文件");
 
-        void HandleShrinkDrop(System.Collections.Generic.IReadOnlyList<string> files)
-        {
-            var video = files.FirstOrDefault(Pick.IsMediaFile);
-            if (video == null) { _shrinkInfo.Text = L.T("请拖入支持的视频文件"); return; }
-            SetShrinkInput(video);
-        }
-        Ui.AttachPathRowFileDrop(_shrinkIn, HandleShrinkDrop, "拖放视频文件");
-        Ui.AttachFileDrop(shrinkGroup, HandleShrinkDrop, "拖放视频文件");
-
-        Content = Ui.Page(picGroup, clipGroup, rotGroup, gifGroup, shrinkGroup);
+        Content = Ui.Page(picGroup, clipGroup, rotGroup, gifGroup);
 
         SubscribeEvents();
         Loaded += OnLoaded;
@@ -537,7 +481,6 @@ public sealed class CommonPage : UserControl
         st.GifWidth = _gifWidth.Value;
         st.GifStart = _gifStart.Text;
         st.GifDuration = _gifDur.Value;
-        st.ShrinkMb = _shrinkMb.Value;
     }
 
     private void CancelPreview()
@@ -600,22 +543,6 @@ public sealed class CommonPage : UserControl
         var ext = _gifFmt.SelectedIndex == 1 ? ".webp" : ".gif";
         _gifOut.Text = Cmd.OutputIn(path, "_anim", ext, "");
         _gifInfo.Text = "";
-    }
-
-    private void SetShrinkInput(string path)
-    {
-        _shrinkIn.Text = path;
-        _shrinkOut.Text = Cmd.OutputIn(path, $"_{Ui.IVal(_shrinkMb)}MB", ".mp4", "");
-        _shrinkInfo.Text = "";
-    }
-
-    private void SyncShrinkOutputName()
-    {
-        if (string.IsNullOrWhiteSpace(_shrinkIn.Text)) return;
-        var baseName = Path.GetFileNameWithoutExtension(_shrinkIn.Text);
-        var curName = Path.GetFileNameWithoutExtension(_shrinkOut.Text ?? "");
-        if (string.IsNullOrWhiteSpace(curName) || curName.StartsWith(baseName + "_", StringComparison.OrdinalIgnoreCase))
-            _shrinkOut.Text = Cmd.OutputIn(_shrinkIn.Text, $"_{Ui.IVal(_shrinkMb)}MB", ".mp4", "");
     }
 
     private void SuggestPicOut()
@@ -787,54 +714,5 @@ public sealed class CommonPage : UserControl
             commandPreview: Runner.FormatCommandLine(Tools.HasFfmpeg ? Tools.Ffmpeg : "ffmpeg", args),
             openWindow: true);
         _gifInfo.Text = L.T("已加入任务队列");
-    }
-
-    private void OnShrink(object sender, RoutedEventArgs e)
-    {
-        if (!Ui.ValidateIoPaths(_shrinkIn.Text, _shrinkOut.Text, "视频", "输出")) return;
-        if (!Ui.CheckFfmpegAvailable()) return;
-
-        var input = _shrinkIn.Text;
-        var output = _shrinkOut.Text;
-        var targetMb = Ui.Val(_shrinkMb);
-
-        TaskQueue.Current.Enqueue(
-            L.F("压缩至 {0:0.#} MB · {1}", "Shrink to {0:0.#} MB · {1}", targetMb, Path.GetFileName(input)),
-            async ctx =>
-            {
-                var mi = await Ff.ProbeAsync(input, ctx.Token).ConfigureAwait(false);
-                var dur = mi?.Duration ?? 0;
-                if (dur <= 0) throw new InvalidOperationException(L.T("无法读取视频时长，请确认 ffprobe 可用。"));
-                bool hasAudio = mi?.Audios.Count > 0;
-                int audioKbps = targetMb <= 15 ? 96 : 128;
-                double rawTotalKbps = targetMb * 8192.0 * 0.97 / dur;
-                double rawVideoKbps = rawTotalKbps - (hasAudio ? audioKbps : 0);
-                if (rawVideoKbps < 100)
-                {
-                    ctx.Log(L.F("提示：视频较长或目标体积过小（估算码率 {0:0} kbps），已按最低 100 kbps 压制，成品可能略大于目标体积。",
-                        "Notice: video is too long for target size (estimated {0:0} kbps); clamped to 100 kbps minimum so output may exceed target.",
-                        Math.Max(0, rawVideoKbps)));
-                }
-                var job = new Cmd.VideoJob
-                {
-                    Input = input,
-                    Output = output,
-                    Container = "mp4",
-                    Encoder = "x264",
-                    RateMode = "targetsize",
-                    TargetSizeMb = targetMb,
-                    SourceDuration = dur,
-                    Speed = "medium",
-                    AudioMode = hasAudio ? "aac" : "none",
-                    AudioBitrate = audioKbps,
-                    Threads = App.Settings.Threads,
-                };
-                ctx.ExpectedSeconds = dur;
-                ctx.ExpectedFrames = mi?.Video is { Fps: > 0 } v ? dur * v.Fps : 0;
-                await ctx.RunVideoJobAsync(job).ConfigureAwait(false);
-            },
-            outputPath: output,
-            openWindow: true);
-        _shrinkInfo.Text = L.T("已加入任务队列");
     }
 }
