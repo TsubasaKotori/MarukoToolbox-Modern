@@ -222,6 +222,22 @@ public static class Ui
     public static Button AccentBtn(string text, double width = S.BtnW) => PrimaryBtn(text, width);
 
     /// <summary>
+    /// Compact header action used for "Clear" in every card: same height, padding and corner
+    /// radius everywhere so the action reads as one consistent control across pages.
+    /// </summary>
+    public static Button ClearBtn(string text = "清空")
+    {
+        var b = Btn(text, double.NaN);
+        b.MinWidth = 0;
+        b.Height = 28;
+        b.MinHeight = 28;
+        b.Padding = new Thickness(10, 0, 10, 0);
+        b.CornerRadius = new CornerRadius(5);
+        b.VerticalAlignment = VerticalAlignment.Center;
+        return b;
+    }
+
+    /// <summary>
     /// Opts a single element into WinUI's built-in <see cref="EntranceThemeTransition"/>: it plays
     /// each time the element appears (for example a panel revealed by a mode switch) and stays
     /// silent when the system "Animation effects" setting is off.
@@ -322,18 +338,12 @@ public static class Ui
     public static double Val(NumBox box) => double.IsNaN(box.Value) ? 0 : box.Value;
     public static int IVal(NumBox box) => (int)Math.Round(Val(box));
 
-    public static Grid Row(double spacing, params (GridLength w, FrameworkElement c)[] cells)
-    {
-        var g = new Grid { ColumnSpacing = spacing, Margin = new Thickness(0, 2, 0, 2) };
-        foreach (var (w, _) in cells) g.ColumnDefinitions.Add(new ColumnDefinition { Width = w });
-        for (int i = 0; i < cells.Length; i++)
-        {
-            var c = cells[i].c;
-            Grid.SetColumn(c, i);
-            g.Children.Add(c);
-        }
-        return g;
-    }
+    /// <summary>
+    /// Creates a labelled-field row: a single line on wide windows, automatically reflowing its
+    /// label/control groups onto additional lines when the available width gets small.
+    /// </summary>
+    public static AdaptiveRow Row(double spacing, params (GridLength w, FrameworkElement c)[] cells)
+        => new(spacing, cells);
 
     public static StackPanel HStack(double spacing, params UIElement[] items)
     {
@@ -442,10 +452,14 @@ public static class Ui
         {
             Spacing = 12,
             Padding = new Thickness(20, 14, 20, 20),
+            // A transparent background makes the whole content area hit-testable, so wheel events over the
+            // gaps between cards are raised on the content root (where SmoothWheel listens) instead of on
+            // the ScrollViewer, which would scroll with its own per-notch animation.
+            Background = new SolidColorBrush(Colors.Transparent),
         };
         foreach (var c in children) panel.Children.Add(c);
 
-        return new ScrollViewer
+        var scroll = new ScrollViewer
         {
             Content = panel,
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
@@ -455,6 +469,8 @@ public static class Ui
             HorizontalContentAlignment = HorizontalAlignment.Stretch,
             Background = S.PageBg,
         };
+        SmoothWheel.Attach(scroll);
+        return scroll;
     }
 
     public static ListView List(double height = 200)

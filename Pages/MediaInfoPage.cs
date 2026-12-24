@@ -9,6 +9,7 @@ using System.Threading.Tasks;
 using MarukoToolbox.Core;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media;
 
 namespace MarukoToolbox.Pages;
 
@@ -52,7 +53,10 @@ public sealed class MediaInfoPage : UserControl
         _empty.HorizontalAlignment = HorizontalAlignment.Center;
         _empty.VerticalAlignment = VerticalAlignment.Center;
         _empty.TextAlignment = TextAlignment.Center;
+        // Transparent so wheel events over the gaps between sections are raised on the content root (SmoothWheel).
+        _sections.Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent);
         _scroll.Content = _sections;
+        SmoothWheel.Attach(_scroll);
 
         _fileRow.Box.PlaceholderText = L.T("选择或拖入媒体文件");
         _fileRow.Button.Click += async (_, _) =>
@@ -77,12 +81,7 @@ public sealed class MediaInfoPage : UserControl
 
         Ui.AttachPathRowFileDrop(_fileRow, files => { if (files.Count > 0) _ = ShowAsync(files[0]); }, "拖放媒体文件");
 
-        var clearBtn = Ui.Btn("清空", double.NaN);
-        clearBtn.MinWidth = 0;
-        clearBtn.Height = 28;
-        clearBtn.MinHeight = 28;
-        clearBtn.Padding = new Thickness(10, 0, 10, 0);
-        clearBtn.CornerRadius = new CornerRadius(5);
+        var clearBtn = Ui.ClearBtn();
         clearBtn.Click += (_, _) =>
         {
             CancelProbe();

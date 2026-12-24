@@ -37,6 +37,7 @@
 ### 资源、内存与数据对象
 
 - 全局主题样式只在 `App.xaml` 与 `Core/Ui.cs` 定义，统一使用 WinUI 3 原生 `{ThemeResource ...}`，页面不得新建 `ResourceDictionary` 或写死浅深色画刷，主题切换不重建页面、不丢失状态。
+- 卡片表单行用 `Ui.Row(...)`（`AdaptiveRow`/`AdaptiveRowLayout`，窄窗按「标签+控件」单元换行，宽度来自 `MeasureOverride`、不订阅窗口 `SizeChanged`）；清空按钮统一用 `Ui.ClearBtn` 放在卡片标题栏最右侧（`Ui.Group` 的 `rightHeader`，模式切换在左、清空在最右）。`Ui.Page` 与 `MediaInfoPage._scroll` 由 `Core/SmoothWheel.cs` 接管滚轮（内容根需透明 `Background` 才能命中空白间隙；不要在内容根以下的可滚动控件上多标 `Handled`，它们保持原生滚动）；详见 `docs/架构与内存规范.md` 第 6 节第 10–12 条。
 - 长列表必须虚拟化（`ListView` / `ItemsRepeater`）；任务日志实时流式写文件，内存仅保留有界窗口（300 行 / 单行 8000 字符）。
 - 临时文件统一经 `AppPaths.NewTempFile` 写入按进程隔离的会话目录，避免多实例覆盖。
 

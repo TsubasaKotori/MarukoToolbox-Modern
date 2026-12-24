@@ -608,6 +608,174 @@ internal static class Program
             AssertEq(q.SummaryText.Contains("1") && q.SummaryText.Contains("2"), true, "SummaryText counts: " + q.SummaryText);
         });
 
+        Test("AdaptiveRowLayout: wide rows keep the classic single-line grid", () =>
+        {
+            // 78 label + 264 combo | gap 20 | 72 label + 140 value | star text
+            var cells = new[]
+            {
+                new AdaptiveCellSpec(AdaptiveCellKind.Pixel, 78, 0, 78),
+                new AdaptiveCellSpec(AdaptiveCellKind.Pixel, 264, 0, 264),
+                new AdaptiveCellSpec(AdaptiveCellKind.Pixel, 20, 0, 20, IsGap: true),
+                new AdaptiveCellSpec(AdaptiveCellKind.Pixel, 72, 0, 72),
+                new AdaptiveCellSpec(AdaptiveCellKind.Pixel, 140, 0, 140),
+                new AdaptiveCellSpec(AdaptiveCellKind.Star, 1, 0, 0),
+            };
+            var tokens = new[]
+            {
+                new AdaptiveToken { Cells = new[] { 0, 1 } },
+                new AdaptiveToken { IsGap = true, Cells = new[] { 2 } },
+                new AdaptiveToken { Cells = new[] { 3, 4 } },
+                new AdaptiveToken { Cells = new[] { 5 } },
+            };
+
+            var lines = AdaptiveRowLayout.Pack(cells, tokens, 8, 632);
+            AssertEq(lines.Count, 1, "wide line count");
+            AssertEq(string.Join(",", lines[0].Cells), "0,1,2,3,4,5", "wide cell order");
+            AssertEq(lines[0].Widths[0], 78.0, "label width");
+            AssertEq(lines[0].Widths[4], 140.0, "value width");
+            var expectedStar = 632 - (78 + 264 + 20 + 72 + 140) - 8 * 5;
+            Assert(Math.Abs(lines[0].Widths[5] - expectedStar) < 0.01, $"star width expected={expectedStar} actual={lines[0].Widths[5]}");
+        });
+
+        Test("AdaptiveRowLayout: narrow rows reflow whole units and drop edge gaps", () =>
+        {
+            var cells = new[]
+            {
+                new AdaptiveCellSpec(AdaptiveCellKind.Pixel, 78, 0, 78),
+                new AdaptiveCellSpec(AdaptiveCellKind.Pixel, 264, 0, 264),
+                new AdaptiveCellSpec(AdaptiveCellKind.Pixel, 20, 0, 20, IsGap: true),
+                new AdaptiveCellSpec(AdaptiveCellKind.Pixel, 72, 0, 72),
+                new AdaptiveCellSpec(AdaptiveCellKind.Pixel, 140, 0, 140),
+                new AdaptiveCellSpec(AdaptiveCellKind.Star, 1, 0, 0),
+            };
+            var tokens = new[]
+            {
+                new AdaptiveToken { Cells = new[] { 0, 1 } },
+                new AdaptiveToken { IsGap = true, Cells = new[] { 2 } },
+                new AdaptiveToken { Cells = new[] { 3, 4 } },
+                new AdaptiveToken { Cells = new[] { 5 } },
+            };
+
+            var lines = AdaptiveRowLayout.Pack(cells, tokens, 8, 560);
+            AssertEq(lines.Count, 2, "narrow line count");
+            AssertEq(string.Join(",", lines[0].Cells), "0,1", "line 1 should drop the trailing gap");
+            AssertEq(string.Join(",", lines[1].Cells), "3,4,5", "line 2 should start with the whole second unit");
+            AssertEq(lines[0].Widths[1], 264.0, "combo keeps its pixel width");
+            var expectedStar = 560 - 72 - 140 - 8 * 2;
+            Assert(Math.Abs(lines[1].Widths[2] - expectedStar) < 0.01, $"line 2 star expected={expectedStar} actual={lines[1].Widths[2]}");
+        });
+
+        Test("AdaptiveRowLayout: a label never separates from its control even when the unit exceeds the width", () =>
+        {
+            var cells = new[]
+            {
+                new AdaptiveCellSpec(AdaptiveCellKind.Pixel, 78, 0, 78),
+                new AdaptiveCellSpec(AdaptiveCellKind.Star, 1, 264, 120),
+            };
+            var tokens = new[] { new AdaptiveToken { Cells = new[] { 0, 1 } } };
+            var lines = AdaptiveRowLayout.Pack(cells, tokens, 8, 150);
+            AssertEq(lines.Count, 1, "one unit stays on one line");
+            AssertEq(string.Join(",", lines[0].Cells), "0,1", "unit cells");
+            Assert(Math.Abs(lines[0].Widths[1] - Math.Max(0, 150 - 78 - 8)) < 0.01, "star control takes the remaining width");
+        });
+
+        Test("AdaptiveRowLayout: Auto cells use natural width, ellipsis star cells shrink and filler stars get the rest", () =>
+        {
+            // summary(star, shrinkable) + spacer(star) + button(auto 96) + button(auto 132)
+            var cells = new[]
+            {
+                new AdaptiveCellSpec(AdaptiveCellKind.Star, 1, 300, 0),
+                new AdaptiveCellSpec(AdaptiveCellKind.Star, 1, 0, 0, IsGap: true),
+                new AdaptiveCellSpec(AdaptiveCellKind.Auto, 0, 96, 96),
+                new AdaptiveCellSpec(AdaptiveCellKind.Auto, 0, 132, 132),
+            };
+            var tokens = new[]
+            {
+                new AdaptiveToken { Cells = new[] { 0 } },
+                new AdaptiveToken { IsGap = true, Cells = new[] { 1 } },
+                new AdaptiveToken { Cells = new[] { 2 } },
+                new AdaptiveToken { Cells = new[] { 3 } },
+            };
+            var lines = AdaptiveRowLayout.Pack(cells, tokens, 10, 500);
+            AssertEq(lines.Count, 1, "action row stays on one line");
+            AssertEq(lines[0].Widths[2], 96.0, "auto width");
+            AssertEq(lines[0].Widths[3], 132.0, "auto width 2");
+            var starTotal = 500 - 96 - 132 - 10 * 3;
+            Assert(Math.Abs(lines[0].Widths[0] - starTotal / 2) < 0.01, $"summary gets half of leftover: {lines[0].Widths[0]} vs {starTotal / 2}");
+            Assert(Math.Abs(lines[0].Widths[1] - starTotal / 2) < 0.01, "spacer gets the other half");
+        });
+
+        Test("AdaptiveRowLayout: leading gaps are ignored and wrapped lines stay inside the width", () =>
+        {
+            var cells = new[]
+            {
+                new AdaptiveCellSpec(AdaptiveCellKind.Pixel, 16, 0, 16, IsGap: true),
+                new AdaptiveCellSpec(AdaptiveCellKind.Pixel, 100, 0, 100),
+                new AdaptiveCellSpec(AdaptiveCellKind.Pixel, 100, 0, 100),
+                new AdaptiveCellSpec(AdaptiveCellKind.Pixel, 100, 0, 100),
+                new AdaptiveCellSpec(AdaptiveCellKind.Pixel, 100, 0, 100, IsGap: true),
+            };
+            var tokens = new[]
+            {
+                new AdaptiveToken { IsGap = true, Cells = new[] { 0 } },
+                new AdaptiveToken { Cells = new[] { 1 } },
+                new AdaptiveToken { Cells = new[] { 2 } },
+                new AdaptiveToken { Cells = new[] { 3 } },
+                new AdaptiveToken { IsGap = true, Cells = new[] { 4 } },
+            };
+            var lines = AdaptiveRowLayout.Pack(cells, tokens, 10, 250);
+            AssertEq(lines.Count, 2, "three 100px cells + 10px spacing fit two per line at 250");
+            AssertEq(string.Join(",", lines[0].Cells), "1,2", "leading gap must not move to the start of line 1");
+            AssertEq(string.Join(",", lines[1].Cells), "3", "third cell wraps and the trailing spacer gap is dropped");
+        });
+
+        Test("SmoothWheelMath: wheel deltas scale linearly (wheel down moves the offset forward)", () =>
+        {
+            AssertEq(SmoothWheelMath.OffsetDeltaForWheel(-120), SmoothWheelMath.PixelsPerNotch, "wheel down scrolls towards larger offsets");
+            AssertEq(SmoothWheelMath.OffsetDeltaForWheel(120), -SmoothWheelMath.PixelsPerNotch, "wheel up scrolls back");
+            Assert(Math.Abs(SmoothWheelMath.OffsetDeltaForWheel(-30) - SmoothWheelMath.PixelsPerNotch / 4) < 1e-9, "quarter notch");
+            AssertEq(SmoothWheelMath.OffsetDeltaForWheel(0), 0.0, "zero delta");
+        });
+
+        Test("SmoothWheelMath: the glide converges monotonically and snaps exactly onto the target", () =>
+        {
+            double pos = 100;
+            double target = 100 + SmoothWheelMath.PixelsPerNotch;
+            int frames = 0;
+            double prev = pos;
+            while (frames < 200)
+            {
+                double next = SmoothWheelMath.Advance(pos, target, 1000);
+                frames++;
+                Assert(next >= pos && next <= target + 1e-9, $"must move monotonically towards target: {prev}->{next}");
+                Assert(next - prev <= (target - pos) + 1e-9, "must never overshoot");
+                if (next == target) { pos = next; break; }
+                pos = next;
+                prev = pos;
+            }
+            AssertEq(pos, target, "ends exactly on the target");
+            Assert(frames < 60, $"glide should finish within a second (frames={frames})");
+            Assert(frames > 5, $"glide should be eased, not a jump (frames={frames})");
+            AssertEq(SmoothWheelMath.Advance(target, target, 1000), target, "at target stays put");
+        });
+
+        Test("SmoothWheelMath: targets are clamped to the scrollable range and never overshoot the end", () =>
+        {
+            // Advancing far beyond the end is clamped to max.
+            double pos = 0;
+            double max = 50;
+            for (int i = 0; i < 30; i++) pos = SmoothWheelMath.Advance(pos, 500, max);
+            AssertEq(pos, max, "clamped at the bottom edge");
+
+            // Advancing above the top is clamped to 0.
+            double up = 40;
+            for (int i = 0; i < 30; i++) up = SmoothWheelMath.Advance(up, -500, max);
+            AssertEq(up, 0.0, "clamped at the top edge");
+
+            AssertEq(SmoothWheelMath.Advance(10, 10.4, max), 10.4, "within snap distance snaps to target");
+            AssertEq(SmoothWheelMath.Advance(0, 10, 0), 0.0, "zero scrollable height never moves");
+        });
+
         Console.WriteLine($"-------------------------------");
         Console.WriteLine($"Total: {_passed + _failed}, Passed: {_passed}, Failed: {_failed}");
         return _failed == 0 ? 0 : 1;

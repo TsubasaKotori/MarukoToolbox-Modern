@@ -175,13 +175,7 @@ public sealed class MuxPage : UserControl
             Child = modeGrid,
         };
 
-        _clearBtn = Ui.Btn("清空", double.NaN);
-        _clearBtn.MinWidth = 0;
-        _clearBtn.Height = 32;
-        _clearBtn.MinHeight = 32;
-        _clearBtn.Padding = new Thickness(12, 0, 12, 0);
-        _clearBtn.CornerRadius = new CornerRadius(6);
-        _clearBtn.VerticalAlignment = VerticalAlignment.Center;
+        _clearBtn = Ui.ClearBtn();
         _clearBtn.Click += (_, _) => ClearCurrentMode();
 
         // ---- Multi-track file & metadata panel ----
@@ -294,13 +288,8 @@ public sealed class MuxPage : UserControl
         var bAdd = Ui.Btn("添加", double.NaN);
         bAdd.HorizontalAlignment = HorizontalAlignment.Stretch;
         bAdd.Click += async (_, _) => AddBatchFiles(await Pick.FilesAsync(Pick.MediaFilters));
-        var bClr = Ui.Btn("清空", double.NaN);
-        bClr.HorizontalAlignment = HorizontalAlignment.Stretch;
-        bClr.Click += (_, _) => { _statusNote = ""; _batch.Clear(); UpdateBatchUi(); };
-
         var batchCol = new StackPanel { Spacing = 6, Width = batchColW, VerticalAlignment = VerticalAlignment.Top };
         batchCol.Children.Add(bAdd);
-        batchCol.Children.Add(bClr);
 
         _batchFilePanel = Ui.Row(10, (Ui.Star(), batchWithGrip), (Ui.Px(batchColW), batchCol));
 
@@ -312,7 +301,7 @@ public sealed class MuxPage : UserControl
             "封装",
             fileHost,
             "可切换「多轨混流」或「批量换封装」模式；支持拖放文件。",
-            Ui.HStack(8, _clearBtn, modeSwitch));
+            Ui.HStack(8, modeSwitch, _clearBtn));
 
         // ---- Multi-track Output & Parameters Card (narrow-safe 2-row grid) ----
         _outRow.Box.TextChanged += (_, _) => { st.MuxOutput = _outRow.Text; _statusNote = ""; UpdateSummary(); };
@@ -493,7 +482,7 @@ public sealed class MuxPage : UserControl
                 if ((batch ? _batchOptionsCard : _muxOptionsCard) is { } card) _optionsHost.Children.Add(card);
             }
         }
-        if (_clearBtn != null) _clearBtn.Visibility = batch ? Visibility.Collapsed : Visibility.Visible;
+        UpdateClearTip();
         UpdateBatchUi();
         if (save)
         {
@@ -518,6 +507,14 @@ public sealed class MuxPage : UserControl
             RefreshTrackListUi();
             UpdateSummary();
         }
+    }
+
+    private void UpdateClearTip()
+    {
+        if (_clearBtn == null) return;
+        ToolTipService.SetToolTip(_clearBtn, _isBatchMode
+            ? L.T("清空批量列表", "Clear the batch list")
+            : L.T("清空已填入的轨道与输出", "Clear the tracks and output"));
     }
 
     private void UpdateBatchUi()

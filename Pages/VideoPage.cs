@@ -142,7 +142,7 @@ public sealed class VideoPage : UserControl
     private UIElement? _singleFilePanel;
     private UIElement? _batchFilePanel;
     private Grid? _fileHost;
-    private Button? _singleClearBtn;
+    private Button? _clearBtn;
     private Button? _encodeBtn;
 
     private List<EncodingPreset> _presets = new();
@@ -574,15 +574,8 @@ public sealed class VideoPage : UserControl
             Child = modeGrid,
         };
 
-        _singleClearBtn = Ui.Btn("清空", double.NaN);
-        _singleClearBtn.MinWidth = 0;
-        _singleClearBtn.Height = 32;
-        _singleClearBtn.MinHeight = 32;
-        _singleClearBtn.Padding = new Thickness(12, 0, 12, 0);
-        _singleClearBtn.CornerRadius = new CornerRadius(6);
-        _singleClearBtn.VerticalAlignment = VerticalAlignment.Center;
-        ToolTipService.SetToolTip(_singleClearBtn, L.T("清空已填入的视频、输出与字幕路径", "Clear the video, output, and subtitle paths"));
-        _singleClearBtn.Click += (_, _) => ClearSingleFiles();
+        _clearBtn = Ui.ClearBtn();
+        _clearBtn.Click += (_, _) => ClearCurrentFiles();
 
         var fileRows = new StackPanel { Spacing = 5 };
         fileRows.Children.Add(Ui.Row(8, (Ui.Px(lbl), Ui.Label("视频")), (Ui.Star(), _in)));
@@ -685,17 +678,12 @@ public sealed class VideoPage : UserControl
         var addBatchBtn = Ui.Btn("添加", double.NaN);
         addBatchBtn.HorizontalAlignment = HorizontalAlignment.Stretch;
         addBatchBtn.Click += async (_, _) => AddBatchFiles(await Pick.FilesAsync(Pick.MediaFilters));
-        var clearBatchBtn = Ui.Btn("清空", double.NaN);
-        clearBatchBtn.HorizontalAlignment = HorizontalAlignment.Stretch;
-        clearBatchBtn.Click += (_, _) => { _batch.Clear(); UpdateBatchUi(); };
-
         _batchSub.Height = Ui.CtlH;
         _batchSub.VerticalAlignment = VerticalAlignment.Center;
         Ui.SetTip(_batchSub, "批量压制时自动匹配与视频同名的 .ass / .srt / .ssa 字幕（嵌入方式跟随下方「范围与字幕 → 字幕」设置）。");
 
         var batchCol = new StackPanel { Spacing = 6, Width = batchColW, VerticalAlignment = VerticalAlignment.Top };
         batchCol.Children.Add(addBatchBtn);
-        batchCol.Children.Add(clearBatchBtn);
         batchCol.Children.Add(_batchSub);
 
         var batchGrid = Ui.Row(10, (Ui.Star(), listWithGrip), (Ui.Px(batchColW), batchCol));
@@ -714,7 +702,7 @@ public sealed class VideoPage : UserControl
             "文件",
             fileHost,
             "选择要压制的视频；可切换「单文件」或「批量处理」模式。",
-            Ui.HStack(8, _singleClearBtn, modeSwitch));
+            Ui.HStack(8, modeSwitch, _clearBtn));
 
         // ---- Video encoding card ----
         _fracPanel = Ui.HStack(4, _fpsNumA, Ui.Label("/"), _fpsNumB);
@@ -959,7 +947,7 @@ public sealed class VideoPage : UserControl
             _fileHost.Children.Clear();
             if ((batch ? _batchFilePanel : _singleFilePanel) is { } panel) _fileHost.Children.Add(panel);
         }
-        if (_singleClearBtn != null) _singleClearBtn.Visibility = batch ? Visibility.Collapsed : Visibility.Visible;
+        UpdateClearTip();
         UpdateBatchUi();
         if (save)
         {
@@ -1019,6 +1007,26 @@ public sealed class VideoPage : UserControl
         if (_lockRatio.IsChecked == true) _lockedRatio = EffectiveRatio();
         UpdateLockLabel();
         UpdateSummary();
+    }
+
+    /// <summary>Header clear action: clears the inputs belonging to the mode that is currently shown.</summary>
+    private void ClearCurrentFiles()
+    {
+        if (_isBatchMode)
+        {
+            _batch.Clear();
+            UpdateBatchUi();
+            return;
+        }
+        ClearSingleFiles();
+    }
+
+    private void UpdateClearTip()
+    {
+        if (_clearBtn == null) return;
+        ToolTipService.SetToolTip(_clearBtn, _isBatchMode
+            ? L.T("清空批量列表", "Clear the batch list")
+            : L.T("清空已填入的视频、输出与字幕路径", "Clear the video, output, and subtitle paths"));
     }
 
     private static ComboBox MakeCompatCombo(IReadOnlyList<string> values)

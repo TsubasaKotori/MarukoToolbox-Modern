@@ -131,12 +131,7 @@ public sealed class CommonPage : UserControl
 
         Button MakeClearBtn(Action onClear)
         {
-            var b = Ui.Btn("清空", double.NaN);
-            b.MinWidth = 0;
-            b.Height = 28;
-            b.MinHeight = 28;
-            b.Padding = new Thickness(10, 0, 10, 0);
-            b.CornerRadius = new CornerRadius(5);
+            var b = Ui.ClearBtn();
             b.Click += (_, _) => onClear();
             return b;
         }
