@@ -66,6 +66,8 @@ public sealed class MuxPage : UserControl
     private UIElement? _batchFilePanel;
     private UIElement? _muxOptionsCard;
     private UIElement? _batchOptionsCard;
+    private Grid? _fileHost;
+    private Grid? _optionsHost;
     private Button? _startBtn;
     private bool _subscribed;
 
@@ -302,9 +304,9 @@ public sealed class MuxPage : UserControl
 
         _batchFilePanel = Ui.Row(10, (Ui.Star(), batchWithGrip), (Ui.Px(batchColW), batchCol));
 
-        var fileHost = new Grid();
+        var fileHost = Ui.EntranceChildren(new Grid(), 14);
         fileHost.Children.Add(_muxFilePanel);
-        fileHost.Children.Add(_batchFilePanel);
+        _fileHost = fileHost;
 
         var fileGroup = Ui.Group(
             "封装",
@@ -452,7 +454,9 @@ public sealed class MuxPage : UserControl
             Child = Ui.VStack(0, _cmdPreviewCard, actionRow),
         };
 
-        var scroll = Ui.Page(fileGroup, _muxOptionsCard, _batchOptionsCard);
+        _optionsHost = Ui.EntranceChildren(new Grid(), 14);
+        _optionsHost.Children.Add(_muxOptionsCard);
+        var scroll = Ui.Page(fileGroup, _optionsHost);
         var root = new Grid { Background = S.PageBg };
         root.RowDefinitions.Add(new RowDefinition { Height = Ui.Star() });
         root.RowDefinitions.Add(new RowDefinition { Height = Ui.Auto() });
@@ -470,13 +474,25 @@ public sealed class MuxPage : UserControl
 
     private void SetMode(bool batch, bool save = false)
     {
+        bool changed = _isBatchMode != batch;
         _isBatchMode = batch;
         if (_muxModeBtn != null) _muxModeBtn.IsChecked = !batch;
         if (_batchModeBtn != null) _batchModeBtn.IsChecked = batch;
-        if (_muxFilePanel != null) _muxFilePanel.Visibility = batch ? Visibility.Collapsed : Visibility.Visible;
-        if (_batchFilePanel != null) _batchFilePanel.Visibility = batch ? Visibility.Visible : Visibility.Collapsed;
-        if (_muxOptionsCard != null) _muxOptionsCard.Visibility = batch ? Visibility.Collapsed : Visibility.Visible;
-        if (_batchOptionsCard != null) _batchOptionsCard.Visibility = batch ? Visibility.Visible : Visibility.Collapsed;
+        if (changed)
+        {
+            // EntranceThemeTransition only plays when a child enters the live tree, so swap the
+            // active mode panels instead of only toggling Visibility.
+            if (_fileHost != null)
+            {
+                _fileHost.Children.Clear();
+                if ((batch ? _batchFilePanel : _muxFilePanel) is { } panel) _fileHost.Children.Add(panel);
+            }
+            if (_optionsHost != null)
+            {
+                _optionsHost.Children.Clear();
+                if ((batch ? _batchOptionsCard : _muxOptionsCard) is { } card) _optionsHost.Children.Add(card);
+            }
+        }
         if (_clearBtn != null) _clearBtn.Visibility = batch ? Visibility.Collapsed : Visibility.Visible;
         UpdateBatchUi();
         if (save)

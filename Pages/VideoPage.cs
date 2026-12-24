@@ -119,6 +119,7 @@ public sealed class VideoPage : UserControl
     private StackPanel? _deferredCardsHost;
     private UIElement? _frameRangePanel;
     private UIElement? _timeRangePanel;
+    private Grid? _rangeHost;
     private bool _deferredCardsBuilt;
 
     private readonly ObservableCollection<string> _batch = AppState.Current.VideoBatch;
@@ -140,6 +141,7 @@ public sealed class VideoPage : UserControl
     private ToggleButton? _batchModeBtn;
     private UIElement? _singleFilePanel;
     private UIElement? _batchFilePanel;
+    private Grid? _fileHost;
     private Button? _singleClearBtn;
     private Button? _encodeBtn;
 
@@ -704,9 +706,9 @@ public sealed class VideoPage : UserControl
         var batchPanel = Ui.VStack(0, batchGrid, _batchOut);
         _batchFilePanel = batchPanel;
 
-        var fileHost = new Grid();
+        var fileHost = Ui.EntranceChildren(new Grid(), 14);
         fileHost.Children.Add(_singleFilePanel);
-        fileHost.Children.Add(_batchFilePanel);
+        _fileHost = fileHost;
 
         var fileGroup = Ui.Group(
             "文件",
@@ -763,7 +765,7 @@ public sealed class VideoPage : UserControl
         // The audio and range/subtitle/filter cards are secondary: they are built after the first
         // frame (BuildDeferredCards) and dropped into this placeholder, which keeps startup and
         // page-switch latency down.
-        _deferredCardsHost = new StackPanel { Spacing = 12 };
+        _deferredCardsHost = Ui.EntranceChildren(new StackPanel { Spacing = 12 }, 16);
 
         // ---- Sticky Bottom Footer Bar + Collapsible Command Preview (from PR #3) ----
         var cmdToggleBtn = Ui.Btn("查看命令", 96);
@@ -863,6 +865,15 @@ public sealed class VideoPage : UserControl
             _frameRangePanel.Visibility = useTime ? Visibility.Collapsed : Visibility.Visible;
         if (_timeRangePanel != null)
             _timeRangePanel.Visibility = useTime ? Visibility.Visible : Visibility.Collapsed;
+        if (_rangeHost != null)
+        {
+            var active = useTime ? _timeRangePanel : _frameRangePanel;
+            if (active != null && !(_rangeHost.Children.Count == 1 && ReferenceEquals(_rangeHost.Children[0], active)))
+            {
+                _rangeHost.Children.Clear();
+                _rangeHost.Children.Add(active);
+            }
+        }
         UpdateSummary();
     }
 
@@ -902,9 +913,8 @@ public sealed class VideoPage : UserControl
         var timeRangePanel = Ui.HStack(6, Ui.Label("起始时刻"), _startTime, Ui.Label("结束时刻"), _endTime);
         _frameRangePanel = frameRangePanel;
         _timeRangePanel = timeRangePanel;
-        var rangeHost = new Grid();
-        rangeHost.Children.Add(frameRangePanel);
-        rangeHost.Children.Add(timeRangePanel);
+        _rangeHost = Ui.EntranceChildren(new Grid(), 10);
+        var rangeHost = _rangeHost;
 
         var detectCropBtn = Ui.Btn("自动检测黑边", 112);
         detectCropBtn.Click += OnDetectCrop;
@@ -938,11 +948,17 @@ public sealed class VideoPage : UserControl
 
     private void SetMode(bool batch, bool save = false)
     {
+        bool changed = _isBatchMode != batch;
         _isBatchMode = batch;
         if (_singleModeBtn != null) _singleModeBtn.IsChecked = !batch;
         if (_batchModeBtn != null) _batchModeBtn.IsChecked = batch;
-        if (_singleFilePanel != null) _singleFilePanel.Visibility = batch ? Visibility.Collapsed : Visibility.Visible;
-        if (_batchFilePanel != null) _batchFilePanel.Visibility = batch ? Visibility.Visible : Visibility.Collapsed;
+        if (changed && _fileHost != null)
+        {
+            // EntranceThemeTransition only plays when a child enters the live tree, so swap the
+            // active panel instead of only toggling Visibility.
+            _fileHost.Children.Clear();
+            if ((batch ? _batchFilePanel : _singleFilePanel) is { } panel) _fileHost.Children.Add(panel);
+        }
         if (_singleClearBtn != null) _singleClearBtn.Visibility = batch ? Visibility.Collapsed : Visibility.Visible;
         UpdateBatchUi();
         if (save)

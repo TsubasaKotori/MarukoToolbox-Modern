@@ -10,6 +10,7 @@ using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Documents;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Media.Animation;
 using Windows.ApplicationModel.DataTransfer;
 using Windows.UI;
 
@@ -219,6 +220,34 @@ public static class Ui
 
     /// <summary>Primary action button using WinUI 3's AccentButtonStyle so it stands out in both light and dark themes.</summary>
     public static Button AccentBtn(string text, double width = S.BtnW) => PrimaryBtn(text, width);
+
+    /// <summary>
+    /// Opts a single element into WinUI's built-in <see cref="EntranceThemeTransition"/>: it plays
+    /// each time the element appears (for example a panel revealed by a mode switch) and stays
+    /// silent when the system "Animation effects" setting is off.
+    /// </summary>
+    public static T Entrance<T>(T element, double fromVerticalOffset = 16) where T : UIElement
+    {
+        element.Transitions ??= new TransitionCollection();
+        element.Transitions.Add(new EntranceThemeTransition
+        {
+            FromVerticalOffset = fromVerticalOffset,
+            IsStaggeringEnabled = false,
+        });
+        return element;
+    }
+
+    /// <summary>Opts a panel into the same built-in entrance transition for children added later.</summary>
+    public static T EntranceChildren<T>(T panel, double fromVerticalOffset = 16) where T : Panel
+    {
+        panel.ChildrenTransitions ??= new TransitionCollection();
+        panel.ChildrenTransitions.Add(new EntranceThemeTransition
+        {
+            FromVerticalOffset = fromVerticalOffset,
+            IsStaggeringEnabled = false,
+        });
+        return panel;
+    }
 
     public static CheckBox Chk(string text, bool value = false)
     {
