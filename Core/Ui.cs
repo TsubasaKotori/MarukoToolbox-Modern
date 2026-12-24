@@ -4,6 +4,7 @@ using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.UI;
+using Microsoft.UI.Composition;
 using Microsoft.UI.Text;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
@@ -458,7 +459,16 @@ public static class Ui
     {
         scroll.IgnoredInputKinds = ScrollingInputKinds.MouseWheel;
         scroll.PointerWheelChanged += OnScrollViewWheel;
+        // ScrollView's default wheel scroll eases out for ~0.6s; the classic ScrollViewer (and the WinUI 3
+        // apps people compare against) settle in ~0.3s. Shorten the same native animation.
+        scroll.ScrollAnimationStarting += OnScrollViewAnimationStarting;
         return scroll;
+    }
+
+    private static void OnScrollViewAnimationStarting(ScrollView sender, ScrollingScrollAnimationStartingEventArgs args)
+    {
+        if (args.Animation is Vector3KeyFrameAnimation animation)
+            animation.Duration = TimeSpan.FromMilliseconds(250);
     }
 
     private static void OnScrollViewWheel(object sender, PointerRoutedEventArgs e)
