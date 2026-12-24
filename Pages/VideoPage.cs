@@ -509,7 +509,7 @@ public sealed class VideoPage : UserControl
         double lbl = L.IsEnglish ? 104 : 78;
         const double ctl = 264;
         const double colGap = 20;
-        double subLbl = L.IsEnglish ? 92 : 72;
+        double subLbl = lbl; // same column as the main label so a wrapped unit's control lines up with the controls above
 
         _presetGlyph.Opacity = 0.82;
         _presetBtn.Content = Ui.HStack(8, _presetGlyph, _presetTitleText);
@@ -888,7 +888,7 @@ public sealed class VideoPage : UserControl
         double lbl = L.IsEnglish ? 104 : 78;
         const double ctl = 264;
         const double colGap = 20;
-        double subLbl = L.IsEnglish ? 92 : 72;
+        double subLbl = lbl; // same column as the main label so a wrapped unit's control lines up with the controls above
 
         // ---- Audio card ----
         var audioRows = new StackPanel { Spacing = 8 };
