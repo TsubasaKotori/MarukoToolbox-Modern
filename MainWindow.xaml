@@ -101,8 +101,17 @@
                 <!-- Non-blocking missing-FFmpeg onboarding banner -->
                 <Grid x:Name="BannerHost" Grid.Row="0" Padding="20,10,20,0" Visibility="Collapsed" />
 
-                <!-- Active page host -->
-                <Grid x:Name="Host" Grid.Row="1" />
+                <!-- Active page host. Pages are swapped as plain children (no Frame / Page.Navigate),
+                     so the WinUI built-in page transition only runs if this panel declares it:
+                     EntranceThemeTransition plays whenever a child is added and automatically stays
+                     silent while Windows "Animation effects" is off. -->
+                <Grid x:Name="Host" Grid.Row="1">
+                    <Grid.ChildrenTransitions>
+                        <TransitionCollection>
+                            <EntranceThemeTransition FromVerticalOffset="64" IsStaggeringEnabled="False" />
+                        </TransitionCollection>
+                    </Grid.ChildrenTransitions>
+                </Grid>
             </Grid>
         </NavigationView>
     </Grid>
