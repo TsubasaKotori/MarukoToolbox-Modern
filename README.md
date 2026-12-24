@@ -47,7 +47,7 @@ winget install 9NH9L9SBQFQG
 
 更多功能说明见 [使用说明.md](使用说明.md)。
 
-> **版本状态**：当前为 **0.x 早期公开预览**，版本号使用 `0.x.y`（标签 `v0.x.y`），GitHub Release 均标记为 **pre-release**；详见 [版本与发布策略](docs/版本与发布.md)。
+> **版本状态**：当前为 **0.x 早期公开预览**，版本号使用 `0.x.y`（标签 `v0.x.y`）；0.1.0 已上架 Microsoft Store，GitHub Release 不再强制标记为 **pre-release**；详见 [版本与发布策略](docs/版本与发布.md)。
 
 ## 主要特性
 
@@ -126,7 +126,7 @@ MarukoToolbox-Modern/
 
 ## 版本与发布策略
 
-当前处于 **0.x 早期预览** 阶段：版本号 `0.x.y`、标签 `v0.x.y`、Release 勾选 **pre-release**；不提前宣布 1.0，不对 0.x 之间的设置/参数/内部接口做兼容承诺。完整约定见 [docs/版本与发布.md](docs/版本与发布.md)。
+当前处于 **0.x 早期预览** 阶段：版本号 `0.x.y`、标签 `v0.x.y`；0.1.0 已上架 Microsoft Store，GitHub Release 不再强制标记为 **pre-release**；不提前宣布 1.0，不对 0.x 之间的设置/参数/内部接口做兼容承诺。完整约定见 [docs/版本与发布.md](docs/版本与发布.md)。
 
 ## 贡献与协作
 
