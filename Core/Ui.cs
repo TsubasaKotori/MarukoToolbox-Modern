@@ -447,13 +447,14 @@ public static class Ui
         };
     }
 
-    /// <summary>DIPs scrolled per mouse wheel notch on page ScrollViews — the classic ScrollViewer step.</summary>
-    private const double WheelStep = 100.0;
+    /// <summary>DIPs scrolled per mouse wheel notch on page ScrollViews (~1.8× the classic ScrollViewer step,
+    /// matching the faster feel of native WinUI 3 apps such as Apple Music for Windows).</summary>
+    private const double WheelStep = 180.0;
 
     /// <summary>
     /// ScrollView's built-in mouse wheel step is about a third of the classic ScrollViewer / browsers
     /// (microsoft-ui-xaml#9368). Have ScrollView ignore wheel input and drive the same animated scroll
-    /// ourselves at a normal step; touch and keyboard scrolling stay native.
+    /// ourselves at a snappier step; touch and keyboard scrolling stay native.
     /// </summary>
     public static ScrollView ScrollHost(ScrollView scroll)
     {
