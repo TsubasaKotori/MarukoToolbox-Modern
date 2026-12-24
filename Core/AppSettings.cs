@@ -106,6 +106,7 @@ public sealed class AppSettings
     // ---- 批量默认 ----
     public bool VideoBatchMode { get; set; }
     public bool AudioBatchMode { get; set; }
+    public bool AudioMergeMode { get; set; }
     public bool MuxBatchMode { get; set; }
     public string OutputDir { get; set; } = "";
     public string AudioOutputDir { get; set; } = "";

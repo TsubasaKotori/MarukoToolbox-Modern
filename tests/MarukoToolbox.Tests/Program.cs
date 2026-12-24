@@ -172,6 +172,62 @@ internal static class Program
                 "AudioEncode should apply libopus, loudnorm, sample rate, and channels");
         });
 
+        Test("Cmd.AudioMerge: DefaultAudioMergeExtension, DefaultAudioMergePath, ResolveAudioMergeOutputs", () =>
+        {
+            AssertEq(Cmd.AudioMergeSuffix, "_合并音频");
+            AssertEq(Cmd.DefaultAudioMergeExtension(Array.Empty<string>(), "FLAC"), ".flac");
+            AssertEq(Cmd.DefaultAudioMergeExtension(new[] { @"C:\a\one.mp3", @"C:\a\two.mp3" }, "FLAC"), ".mp3");
+            AssertEq(Cmd.DefaultAudioMergeExtension(new[] { @"C:\a\one.mp3", @"C:\a\two.flac" }, "FLAC"), ".flac");
+            AssertEq(Cmd.DefaultAudioMergePath(Array.Empty<string>(), "AAC", ""), "");
+
+            var tempDir = Path.Combine(Path.GetTempPath(), "maruko-merge-test-" + Guid.NewGuid().ToString("N")[..8]);
+            Directory.CreateDirectory(tempDir);
+            try
+            {
+                var first = Path.Combine(tempDir, "song1.mp3");
+                var second = Path.Combine(tempDir, "song2.mp3");
+                var outDir = Path.Combine(tempDir, "out");
+                Directory.CreateDirectory(outDir);
+
+                var defaultPath = Cmd.DefaultAudioMergePath(new[] { first, second }, "FLAC", outDir);
+                AssertEq(defaultPath, Path.Combine(outDir, "song1_合并音频.mp3"), "DefaultAudioMergePath should use outDir and _合并音频");
+
+                // Fallback to source dir when outDir does not exist
+                var fallbackPath = Cmd.DefaultAudioMergePath(new[] { first, second }, "FLAC", Path.Combine(tempDir, "missing"));
+                AssertEq(fallbackPath, Path.Combine(tempDir, "song1_合并音频.mp3"), "Fallback to source dir expected");
+
+                // Empty customOutput -> default lossless + reencode outputs
+                var (defLossless, defReencode) = Cmd.ResolveAudioMergeOutputs(first, "FLAC", outDir, "");
+                AssertEq(defLossless, Path.Combine(outDir, "song1_合并音频.mp3"));
+                AssertEq(defReencode, Path.Combine(outDir, "song1_合并音频.flac"));
+
+                // Bare filename without extension
+                var (bareLossless, bareReencode) = Cmd.ResolveAudioMergeOutputs(first, "Opus", outDir, "mix_final");
+                AssertEq(bareLossless, Path.Combine(outDir, "mix_final.mp3"));
+                AssertEq(bareReencode, Path.Combine(outDir, "mix_final.opus"));
+
+                // Bare filename with extension
+                var (bareExtLossless, bareExtReencode) = Cmd.ResolveAudioMergeOutputs(first, "Opus", outDir, "mix_final.mp3");
+                AssertEq(bareExtLossless, Path.Combine(outDir, "mix_final.mp3"));
+                AssertEq(bareExtReencode, Path.Combine(outDir, "mix_final.opus"));
+
+                // Directory path
+                var (dirLossless, dirReencode) = Cmd.ResolveAudioMergeOutputs(first, "MP3", "", outDir + Path.DirectorySeparatorChar);
+                AssertEq(dirLossless, Path.Combine(outDir, "song1_合并音频.mp3"));
+                AssertEq(dirReencode, Path.Combine(outDir, "song1_合并音频.mp3"));
+
+                // Full path + custom encoder keeps user extension on reencode
+                var fullCustom = Path.Combine(outDir, "custom_out.mka");
+                var (fullLossless, fullReencode) = Cmd.ResolveAudioMergeOutputs(first, "自定义", "", fullCustom);
+                AssertEq(fullLossless, Path.Combine(outDir, "custom_out.mp3"));
+                AssertEq(fullReencode, fullCustom);
+            }
+            finally
+            {
+                try { Directory.Delete(tempDir, true); } catch { }
+            }
+        });
+
         Test("Cmd.MuxTracks: Audio-less MKV + Subtitle maps input index 1:s:0? (NOT 2:s:0 or 1:0!)", () =>
         {
             var args = Cmd.Mux("v.mp4", null, "s.ass", "out.mkv", "原样", "原样");
@@ -481,6 +537,8 @@ internal static class Program
             AssertEq(L.T("批量换封装"), "Batch remux");
             AssertEq(L.T("设置已自动保存"), "Settings saved automatically");
             AssertEq(L.T("输出文件不能与输入文件相同"), "Output path cannot be the same as the input file");
+            AssertEq(L.T("输出文件名"), "Output file");
+            AssertEq(L.T("输出文件"), "Output file");
             AssertEq(L.T("取消下载"), "Cancel download");
             AssertEq(L.T("打开所在目录"), "Open folder");
             AssertEq(L.T("未检测到（留空自动探测）"), "Not detected (leave empty to auto-detect)");
@@ -497,6 +555,7 @@ internal static class Program
             {
                 MuxBatchMode = true,
                 AudioBatchMode = true,
+                AudioMergeMode = true,
                 VideoBatchMode = false,
                 AudioOutputDir = @"D:\AudioOut",
                 MuxOutputDir = @"D:\MuxOut",
@@ -505,6 +564,7 @@ internal static class Program
             var restored = System.Text.Json.JsonSerializer.Deserialize<AppSettings>(json)!;
             Assert(restored.MuxBatchMode, "MuxBatchMode must round-trip through JSON");
             Assert(restored.AudioBatchMode, "AudioBatchMode must round-trip through JSON");
+            Assert(restored.AudioMergeMode, "AudioMergeMode must round-trip through JSON");
             Assert(!restored.VideoBatchMode, "VideoBatchMode must remain false");
             AssertEq(restored.AudioOutputDir, @"D:\AudioOut");
             AssertEq(restored.MuxOutputDir, @"D:\MuxOut");

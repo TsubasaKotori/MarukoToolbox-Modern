@@ -535,6 +535,8 @@ public static class Cmd
     // Audio commands
     // =========================================================================
 
+    public const string AudioMergeSuffix = "_合并音频";
+
     public static string AudioExtensionFor(string encoder) => (encoder ?? "AAC").Trim().ToUpperInvariant() switch
     {
         "MP3" => ".mp3",
@@ -545,6 +547,79 @@ public static class Cmd
         "AAC" => ".m4a",
         _ => ".m4a",
     };
+
+    /// <summary>Determines the default output extension for merged audio: source extension when uniform, otherwise encoder extension.</summary>
+    public static string DefaultAudioMergeExtension(IReadOnlyList<string> files, string encoder)
+    {
+        var encExt = AudioExtensionFor(encoder);
+        if (files == null || files.Count == 0) return encExt;
+        var firstExt = Path.GetExtension(files[0]);
+        if (string.IsNullOrEmpty(firstExt)) return encExt;
+        for (int i = 1; i < files.Count; i++)
+        {
+            var ext = Path.GetExtension(files[i]);
+            if (!string.Equals(firstExt, ext, StringComparison.OrdinalIgnoreCase))
+                return encExt;
+        }
+        return firstExt;
+    }
+
+    /// <summary>Builds the default merged audio output path (<first file>_合并音频 + ext).</summary>
+    public static string DefaultAudioMergePath(IReadOnlyList<string> files, string encoder, string outputDir)
+    {
+        if (files == null || files.Count == 0 || string.IsNullOrWhiteSpace(files[0])) return "";
+        return OutputIn(files[0], AudioMergeSuffix, DefaultAudioMergeExtension(files, encoder), outputDir);
+    }
+
+    /// <summary>Resolves lossless and re-encoded output paths for audio merge based on optional user override.</summary>
+    public static (string LosslessPath, string ReencodePath) ResolveAudioMergeOutputs(
+        string firstInput,
+        string encoder,
+        string outputDir,
+        string? customOutput)
+    {
+        var encExt = AudioExtensionFor(encoder);
+        var firstExt = Path.GetExtension(firstInput);
+        var losslessExt = string.IsNullOrEmpty(firstExt) ? encExt : firstExt;
+
+        if (string.IsNullOrWhiteSpace(customOutput))
+            return (OutputIn(firstInput, AudioMergeSuffix, losslessExt, outputDir),
+                    OutputIn(firstInput, AudioMergeSuffix, encExt, outputDir));
+
+        var trimmed = customOutput.Trim();
+        if (trimmed.EndsWith('\\') || trimmed.EndsWith('/') || Directory.Exists(trimmed))
+            return (OutputIn(firstInput, AudioMergeSuffix, losslessExt, trimmed),
+                    OutputIn(firstInput, AudioMergeSuffix, encExt, trimmed));
+
+        var dirName = Path.GetDirectoryName(trimmed);
+        string resolved;
+        if (string.IsNullOrEmpty(dirName))
+        {
+            var baseDir = !string.IsNullOrWhiteSpace(outputDir) && Directory.Exists(outputDir)
+                ? outputDir
+                : Path.GetDirectoryName(firstInput) ?? ".";
+            resolved = Path.Combine(baseDir, trimmed);
+        }
+        else
+        {
+            resolved = trimmed;
+        }
+
+        var userExt = Path.GetExtension(resolved);
+        string losslessPath = string.IsNullOrEmpty(userExt)
+            ? resolved + losslessExt
+            : string.Equals(userExt, losslessExt, StringComparison.OrdinalIgnoreCase)
+                ? resolved
+                : ChangeExt(resolved, losslessExt);
+
+        string reencodePath = string.IsNullOrEmpty(userExt)
+            ? resolved + encExt
+            : encoder == "自定义" || string.Equals(userExt, encExt, StringComparison.OrdinalIgnoreCase)
+                ? resolved
+                : ChangeExt(resolved, encExt);
+
+        return (losslessPath, reencodePath);
+    }
 
     public static bool AudioEncoderUsesBitrate(string encoder) => (encoder ?? "AAC").Trim().ToUpperInvariant() switch
     {
