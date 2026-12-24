@@ -17,6 +17,8 @@
 
 ### 方式一：Microsoft Store（推荐，官方签名、支持自动更新）
 
+> Microsoft Store 审核上架中，暂请使用下方 GitHub Releases 下载.
+
 <a href="https://apps.microsoft.com/detail/9NH9L9SBQFQG?mode=direct">
   <img src="https://get.microsoft.com/images/zh-cn%20dark.svg" width="200" alt="从 Microsoft Store 获取"/>
 </a>
