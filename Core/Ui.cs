@@ -4,7 +4,6 @@ using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.UI;
-using Microsoft.UI.Composition;
 using Microsoft.UI.Text;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
@@ -407,6 +406,12 @@ public static class Ui
         }
 
         var panel = new StackPanel { Spacing = 6 };
+        // Same built-in reposition animation PowerToys uses for its settings cards
+        // (SettingsCardsAnimations): children that shift after a layout change glide into place.
+        panel.ChildrenTransitions = new TransitionCollection
+        {
+            new RepositionThemeTransition { IsStaggeringEnabled = false },
+        };
         panel.Children.Add(headerGrid);
         panel.Children.Add(content);
 
@@ -447,61 +452,32 @@ public static class Ui
         };
     }
 
-    /// <summary>DIPs scrolled per mouse wheel notch on page ScrollViews (~1.8× the classic ScrollViewer step,
-    /// matching the faster feel of native WinUI 3 apps such as Apple Music for Windows).</summary>
-    private const double WheelStep = 180.0;
-
-    /// <summary>
-    /// ScrollView's built-in mouse wheel step is about a third of the classic ScrollViewer / browsers
-    /// (microsoft-ui-xaml#9368). Have ScrollView ignore wheel input and drive the same animated scroll
-    /// ourselves at a snappier step; touch and keyboard scrolling stay native.
-    /// </summary>
-    public static ScrollView ScrollHost(ScrollView scroll)
-    {
-        scroll.IgnoredInputKinds = ScrollingInputKinds.MouseWheel;
-        scroll.PointerWheelChanged += OnScrollViewWheel;
-        // ScrollView's default wheel scroll eases out for ~0.6s; the classic ScrollViewer (and the WinUI 3
-        // apps people compare against) settle in ~0.3s. Shorten the same native animation.
-        scroll.ScrollAnimationStarting += OnScrollViewAnimationStarting;
-        return scroll;
-    }
-
-    private static void OnScrollViewAnimationStarting(ScrollView sender, ScrollingScrollAnimationStartingEventArgs args)
-    {
-        if (args.Animation is Vector3KeyFrameAnimation animation)
-            animation.Duration = TimeSpan.FromMilliseconds(250);
-    }
-
-    private static void OnScrollViewWheel(object sender, PointerRoutedEventArgs e)
-    {
-        if (sender is not ScrollView scroll || scroll.ScrollableHeight <= 0) return;
-        int delta = e.GetCurrentPoint(scroll).Properties.MouseWheelDelta;
-        if (delta == 0) return;
-        scroll.ScrollBy(0, -delta * WheelStep / 120.0, new ScrollingScrollOptions(ScrollingAnimationMode.Enabled));
-        e.Handled = true;
-    }
-
-    public static ScrollView Page(params UIElement[] children)
+    public static ScrollViewer Page(params UIElement[] children)
     {
         var panel = new StackPanel
         {
             Spacing = 12,
             Padding = new Thickness(20, 14, 20, 20),
         };
+        // Mirrors PowerToys' SettingsCardsAnimations on the settings page content: cards that
+        // move after a child is added/removed/resized animate to their new position. The page's
+        // own entrance transition comes from MainWindow.Host.ChildrenTransitions.
+        panel.ChildrenTransitions = new TransitionCollection
+        {
+            new RepositionThemeTransition { IsStaggeringEnabled = false },
+        };
         foreach (var c in children) panel.Children.Add(c);
 
-        // ScrollView (InteractionTracker based) is WinUI 3's native animated scroller: wheel, touch,
-        // keyboard and programmatic scrolling all go through the same compositor-driven animation.
-        return ScrollHost(new ScrollView
+        return new ScrollViewer
         {
             Content = panel,
-            ContentOrientation = ScrollingContentOrientation.Vertical,
-            VerticalScrollBarVisibility = ScrollingScrollBarVisibility.Auto,
-            HorizontalScrollBarVisibility = ScrollingScrollBarVisibility.Hidden,
-            VerticalScrollMode = ScrollingScrollMode.Auto,
-            HorizontalScrollMode = ScrollingScrollMode.Disabled,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            HorizontalScrollMode = ScrollMode.Disabled,
+            VerticalScrollMode = ScrollMode.Auto,
+            HorizontalContentAlignment = HorizontalAlignment.Stretch,
             Background = S.PageBg,
-        });
+        };
     }
 
     public static ListView List(double height = 200)
@@ -800,6 +776,6 @@ public sealed class NoWheelComboBox : ComboBox
 
         // Intentionally skip base.OnPointerWheelChanged(e) without marking e.Handled = true:
         // prevents WinUI 3's closed-ComboBox wheel selection cycling while allowing the event
-        // to bubble up to the parent ScrollView for normal page scrolling.
+        // to bubble up to the parent ScrollViewer for normal page scrolling.
     }
 }

@@ -23,14 +23,14 @@ public sealed class MediaInfoPage : UserControl
     private readonly PathRow _fileRow = new("选择视频", 96);
     private readonly StackPanel _badgeRow = new() { Orientation = Orientation.Horizontal, Spacing = 6 };
     private readonly StackPanel _sections = new() { Spacing = 6 };
-    private readonly ScrollView _scroll = Ui.ScrollHost(new()
+    private readonly ScrollViewer _scroll = new()
     {
-        ContentOrientation = ScrollingContentOrientation.Vertical,
-        VerticalScrollBarVisibility = ScrollingScrollBarVisibility.Auto,
-        HorizontalScrollBarVisibility = ScrollingScrollBarVisibility.Hidden,
-        VerticalScrollMode = ScrollingScrollMode.Auto,
-        HorizontalScrollMode = ScrollingScrollMode.Disabled,
-    });
+        VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+        HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+        VerticalScrollMode = ScrollMode.Auto,
+        HorizontalScrollMode = ScrollMode.Disabled,
+        HorizontalContentAlignment = HorizontalAlignment.Stretch,
+    };
     private readonly TextBlock _empty = Ui.Hint("把视频 / 音频文件拖进这个页面，或点右侧「选择视频」");
     private Grid? _treeHost;
 
@@ -363,7 +363,7 @@ public sealed class MediaInfoPage : UserControl
         _empty.Visibility = Visibility.Collapsed;
         ShowTreeChild(_scroll);
         SetButtonsEnabled(true);
-        _scroll.ScrollTo(0, 0, new ScrollingScrollOptions(ScrollingAnimationMode.Disabled));
+        _scroll.ChangeView(null, 0, null, true);
     }
 
     private void AddSection(string title, List<(string Key, string Value)> rows, StringBuilder plain, StringBuilder md)
