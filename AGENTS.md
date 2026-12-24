@@ -8,7 +8,7 @@
 2. [docs/架构与内存规范.md](docs/架构与内存规范.md)：资源分层、进程隔离、UI 线程、懒加载、列表虚拟化与 review checklist。
 3. [docs/架构体检报告.md](docs/架构体检报告.md)：2026-11-18 的历史体检快照，不要当作当前实测结论。
 4. [CREDITS.md](CREDITS.md) 与 [LICENSE](LICENSE)：原版致谢、第三方来源与 GPLv3 义务。
-5. [docs/版本与发布.md](docs/版本与发布.md)：0.x 早期预览的版本规则、pre-release 标记与稳定版条件。
+5. [docs/版本与发布.md](docs/版本与发布.md)：0.x 版本规则、发布标记与稳定版条件。
 6. [docs/协作与安全.md](docs/协作与安全.md) 与 [SECURITY.md](SECURITY.md)：分支保护、协作者权限、Actions、漏洞私密报告与凭据处理。
 
 ## 项目边界
@@ -53,7 +53,7 @@
 ## 文档与许可同步
 
 - 功能、构建步骤、已知限制、依赖或路由变化时同步更新 [README.md](README.md)、[使用说明.md](使用说明.md)、`docs/`、[CREDITS.md](CREDITS.md) 与本文件。
-- 发布遵守 [版本与发布策略](docs/版本与发布.md)：未达稳定条件前保持 `0.x.y` 与 pre-release。
+- 发布遵守 [版本与发布策略](docs/版本与发布.md)：使用 `0.x.y` 与 `v0.x.y` 标签；GitHub Release 不再强制 pre-release（0.1.0 已上架 Microsoft Store），由维护者按当次发布决定。
 - 原版致谢是仓库固定组成部分：`小丸工具箱原版作者 Maruko（小丸）与 LuneSeeker（月儿）、free077go（小⑦）`。修改文档时不要移除或削弱原版致谢。
 
 ## 完成定义（Definition of Done）
