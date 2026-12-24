@@ -18,6 +18,8 @@ public sealed class AudioPage : UserControl
     private readonly PathRow _in = new("输入");
     private readonly PathRow _out = new("输出");
     private readonly PathRow _batchOut = new("输出目录", 96);
+    private readonly PathRow _mergeOut = new("输出文件", 96);
+    private readonly CheckBox _batchMerge = Ui.Chk("合并音频");
     private readonly ComboBox _encoder = Ui.Combo(Cmd.AudioEncoders);
     private readonly ComboBox _bitrate = Ui.Combo("64", "96", "128", "160", "192", "256", "320");
     private readonly ComboBox _sampleRate = Ui.Combo("原样", "44100", "48000", "96000");
@@ -48,7 +50,9 @@ public sealed class AudioPage : UserControl
     private UIElement? _batchFilePanel;
     private Grid? _fileHost;
     private TextBlock? _batchHint;
-    private Button? _mergeBtn;
+    private UIElement? _batchDirRow;
+    private UIElement? _mergeFileRow;
+    private TextBlock? _batchNote;
     private Button? _encodeBtn;
     private string _statusNote = "";
 
@@ -102,7 +106,11 @@ public sealed class AudioPage : UserControl
         SetInput(path);
     });
 
-    private void OnBatchCollectionChanged(object? sender, NotifyCollectionChangedEventArgs e) => UpdateBatchUi();
+    private void OnBatchCollectionChanged(object? sender, NotifyCollectionChangedEventArgs e)
+    {
+        SyncMergeOutputDefault();
+        UpdateBatchUi();
+    }
 
     private void Build()
     {
@@ -136,6 +144,7 @@ public sealed class AudioPage : UserControl
             _statusNote = "";
             UpdateEncoderUi();
             SyncOutputExtension();
+            SyncMergeOutputDefault();
             PersistDefaults();
             UpdateSummary();
         };
@@ -245,7 +254,7 @@ public sealed class AudioPage : UserControl
         _clearBtn = Ui.ClearBtn();
         _clearBtn.Click += (_, _) => ClearCurrentFiles();
 
-        double lbl = L.IsEnglish ? 96 : 68;
+        double lbl = L.IsEnglish ? 104 : 78;
         var singleRows = new StackPanel { Spacing = 6 };
         singleRows.Children.Add(Ui.Row(8, (Ui.Px(lbl), Ui.Label("输入")), (Ui.Star(), _in)));
         singleRows.Children.Add(Ui.Row(8, (Ui.Px(lbl), Ui.Label("输出")), (Ui.Star(), _out)));
@@ -336,24 +345,96 @@ public sealed class AudioPage : UserControl
         var addBatchBtn = Ui.Btn("添加", double.NaN);
         addBatchBtn.HorizontalAlignment = HorizontalAlignment.Stretch;
         addBatchBtn.Click += async (_, _) => AddBatchFiles(await Pick.FilesAsync(Pick.AllFilters));
+
+        _batchMerge.Height = Ui.CtlH;
+        _batchMerge.VerticalAlignment = VerticalAlignment.Center;
+        _batchMerge.IsChecked = s.AudioMergeMode;
+        Ui.SetTip(_batchMerge, "勾选后将列表中的音频按顺序合并为一个文件；编码一致时无损拼接，不一致时自动转码拼接。");
+        _batchMerge.Checked += (_, _) =>
+        {
+            if (_suppressEvents) return;
+            _statusNote = "";
+            PersistDefaults();
+            if (!st.AudioMergeOutputManual || string.IsNullOrWhiteSpace(_mergeOut.Text))
+                SyncMergeOutputDefault(force: true);
+            UpdateMergeUi();
+            UpdateBatchUi();
+        };
+        _batchMerge.Unchecked += (_, _) =>
+        {
+            if (_suppressEvents) return;
+            _statusNote = "";
+            PersistDefaults();
+            UpdateMergeUi();
+            UpdateBatchUi();
+        };
+
         var batchCol = new StackPanel { Spacing = 6, Width = batchColW, VerticalAlignment = VerticalAlignment.Top };
         batchCol.Children.Add(addBatchBtn);
+        batchCol.Children.Add(_batchMerge);
 
         var batchGrid = Ui.Row(10, (Ui.Star(), listWithGrip), (Ui.Px(batchColW), batchCol));
+        double outBtnW = L.IsEnglish ? 104 : 96;
+        _batchOut.Button.Width = outBtnW;
         _batchOut.Text = s.AudioOutputDir;
         _batchOut.Box.PlaceholderText = L.T("留空则输出到源文件同目录");
         _batchOut.Button.Click += async (_, _) =>
         {
             var dir = await Pick.FolderAsync();
-            if (dir != null) { _batchOut.Text = dir; PersistDefaults(); }
+            if (dir != null)
+            {
+                _batchOut.Text = dir;
+                PersistDefaults();
+                SyncMergeOutputDefault();
+                UpdateSummary();
+            }
         };
         _batchOut.Box.LostFocus += (_, _) =>
         {
             if (!string.Equals(_batchOut.Text.Trim(), App.Settings.AudioOutputDir, StringComparison.Ordinal))
+            {
                 PersistDefaults();
+                SyncMergeOutputDefault();
+                UpdateSummary();
+            }
         };
-        var batchNote = Ui.Hint("新文件生成在指定输出目录或源文件目录；编码一致时无损合并，不一致时自动转码拼接。");
-        _batchFilePanel = Ui.VStack(6, batchGrid, Ui.Row(8, (Ui.Px(lbl), Ui.Label("输出目录")), (Ui.Star(), _batchOut)), batchNote);
+
+        _mergeOut.Button.Width = outBtnW;
+        _mergeOut.Box.PlaceholderText = L.T("默认为首个文件名+_合并音频，也可点击右侧「输出文件」修改");
+        _mergeOut.Box.TextChanged += (_, _) =>
+        {
+            if (_suppressEvents) return;
+            st.AudioMergeOutput = _mergeOut.Text;
+            st.AudioMergeOutputManual = !string.IsNullOrWhiteSpace(_mergeOut.Text);
+            _statusNote = "";
+            UpdateSummary();
+        };
+        _mergeOut.Button.Click += async (_, _) =>
+        {
+            var suggestedExt = Cmd.DefaultAudioMergeExtension(_batch, Encoder);
+            var suggestedName = !string.IsNullOrWhiteSpace(_mergeOut.Text)
+                ? Path.GetFileNameWithoutExtension(_mergeOut.Text)
+                : _batch.Count > 0
+                    ? Path.GetFileNameWithoutExtension(_batch[0]) + Cmd.AudioMergeSuffix
+                    : L.T("合并音频");
+            if (string.IsNullOrWhiteSpace(suggestedName)) suggestedName = L.T("合并音频");
+            var p = await Pick.SaveAsync(suggestedName, suggestedExt);
+            if (p != null)
+            {
+                _suppressEvents = true;
+                try { _mergeOut.Text = p; }
+                finally { _suppressEvents = false; }
+                st.AudioMergeOutput = p;
+                st.AudioMergeOutputManual = true;
+                _statusNote = "";
+                UpdateSummary();
+            }
+        };
+
+        _batchDirRow = Ui.Row(8, (Ui.Px(lbl), Ui.Label("输出目录")), (Ui.Star(), _batchOut));
+        _mergeFileRow = Ui.Row(8, (Ui.Px(lbl), Ui.Label("输出文件名")), (Ui.Star(), _mergeOut));
+        _batchNote = Ui.Hint("新文件生成在指定输出目录或源文件目录。");
+        _batchFilePanel = Ui.VStack(6, batchGrid, _batchDirRow, _mergeFileRow, _batchNote);
 
         var fileHost = Ui.EntranceChildren(new Grid(), 14);
         fileHost.Children.Add(_singleFilePanel);
@@ -409,12 +490,6 @@ public sealed class AudioPage : UserControl
             Ui.FlashButtonText(copyCmdBtn, "已复制");
         };
 
-        var mergeBtn = Ui.Btn("合并音频", double.NaN);
-        mergeBtn.MinWidth = 104;
-        mergeBtn.Padding = new Thickness(14, 4, 14, 4);
-        mergeBtn.Click += OnMerge;
-        _mergeBtn = mergeBtn;
-
         var encodeBtn = Ui.AccentBtn("开始压制", double.NaN);
         encodeBtn.MinWidth = 132;
         encodeBtn.Padding = new Thickness(16, 4, 16, 4);
@@ -429,7 +504,6 @@ public sealed class AudioPage : UserControl
         var actionRow = Ui.Row(10,
             (Ui.Star(), _summary),
             (Ui.Auto(), cmdToggleBtn),
-            (Ui.Auto(), mergeBtn),
             (Ui.Auto(), encodeBtn));
         actionRow.Margin = new Thickness(0);
 
@@ -451,7 +525,13 @@ public sealed class AudioPage : UserControl
 
         Content = root;
 
+        if (st.AudioMergeOutputManual && !string.IsNullOrWhiteSpace(st.AudioMergeOutput))
+            _mergeOut.Text = st.AudioMergeOutput;
+        else
+            SyncMergeOutputDefault(force: true);
+
         _suppressEvents = false;
+        UpdateMergeUi();
         SetMode(s.AudioBatchMode, save: false);
         UpdateSummary();
     }
@@ -461,6 +541,50 @@ public sealed class AudioPage : UserControl
     private int SampleRate => int.TryParse(_sampleRate.SelectedItem as string, out var v) ? v : 0;
     private int Channels => _channels.SelectedIndex switch { 1 => 1, 2 => 2, _ => 0 };
     private bool Loudnorm => _loudnorm.IsChecked == true;
+    private bool IsMergeMode => _isBatchMode && _batchMerge.IsChecked == true;
+
+    private void UpdateMergeUi()
+    {
+        bool merge = _batchMerge.IsChecked == true;
+        if (_batchDirRow != null)
+            _batchDirRow.Visibility = merge ? Visibility.Collapsed : Visibility.Visible;
+        if (_mergeFileRow != null)
+            _mergeFileRow.Visibility = merge ? Visibility.Visible : Visibility.Collapsed;
+        if (_batchNote != null)
+            _batchNote.Text = merge
+                ? L.T("默认保存至指定输出目录或首个文件所在目录；编码一致时无损合并，不一致时自动转码拼接。")
+                : L.T("新文件生成在指定输出目录或源文件目录。");
+    }
+
+    private void SyncMergeOutputDefault(bool force = false)
+    {
+        var st = AppState.Current;
+        if (_batch.Count == 0)
+        {
+            st.AudioMergeOutput = "";
+            st.AudioMergeOutputManual = false;
+            if (!string.IsNullOrEmpty(_mergeOut.Text))
+            {
+                bool prev = _suppressEvents;
+                _suppressEvents = true;
+                try { _mergeOut.Text = ""; }
+                finally { _suppressEvents = prev; }
+            }
+            return;
+        }
+
+        if (!force && st.AudioMergeOutputManual) return;
+
+        var next = Cmd.DefaultAudioMergePath(_batch, Encoder, _batchOut.Text.Trim());
+        st.AudioMergeOutput = next;
+        if (!string.Equals(_mergeOut.Text, next, StringComparison.Ordinal))
+        {
+            bool prev = _suppressEvents;
+            _suppressEvents = true;
+            try { _mergeOut.Text = next; }
+            finally { _suppressEvents = prev; }
+        }
+    }
 
     private void SetMode(bool batch, bool save = false)
     {
@@ -476,7 +600,7 @@ public sealed class AudioPage : UserControl
             if ((batch ? _batchFilePanel : _singleFilePanel) is { } panel) _fileHost.Children.Add(panel);
         }
         UpdateClearTip();
-        if (_mergeBtn != null) _mergeBtn.Visibility = batch ? Visibility.Visible : Visibility.Collapsed;
+        UpdateMergeUi();
         UpdateBatchUi();
         if (save)
         {
@@ -499,6 +623,12 @@ public sealed class AudioPage : UserControl
             if (!_isBatchMode)
             {
                 _encodeBtn.Content = L.T("开始压制");
+            }
+            else if (IsMergeMode)
+            {
+                _encodeBtn.Content = _batch.Count > 0
+                    ? (L.IsEnglish ? $"Merge audio ({_batch.Count})" : $"合并音频 ({_batch.Count})")
+                    : L.T("合并音频");
             }
             else
             {
@@ -536,7 +666,10 @@ public sealed class AudioPage : UserControl
         if (_isBatchMode)
         {
             _statusNote = "";
+            AppState.Current.AudioMergeOutput = "";
+            AppState.Current.AudioMergeOutputManual = false;
             _batch.Clear();
+            SyncMergeOutputDefault();
             UpdateBatchUi();
             return;
         }
@@ -563,7 +696,11 @@ public sealed class AudioPage : UserControl
             _batch.Add(f);
             added = true;
         }
-        if (added) _statusNote = "";
+        if (added)
+        {
+            _statusNote = "";
+            SyncMergeOutputDefault();
+        }
         UpdateBatchUi();
     }
 
@@ -633,7 +770,9 @@ public sealed class AudioPage : UserControl
             return;
         }
 
-        var parts = new List<string> { L.T(Encoder) };
+        var parts = new List<string>();
+        if (IsMergeMode) parts.Add(L.T("合并音频"));
+        parts.Add(L.T(Encoder));
         if (Cmd.AudioEncoderUsesBitrate(Encoder))
             parts.Add($"{Bitrate} kbps");
         if (SampleRate > 0)
@@ -658,6 +797,21 @@ public sealed class AudioPage : UserControl
     {
         try
         {
+            if (IsMergeMode)
+            {
+                var previewFiles = _batch.Count >= 2 ? _batch.ToArray() : new[] { "input1.mp3", "input2.mp3" };
+                var (outputLossless, outputReencode) = Cmd.ResolveAudioMergeOutputs(
+                    previewFiles[0], Encoder, _batchOut.Text.Trim(), _mergeOut.Text);
+                var firstExt = Path.GetExtension(previewFiles[0]);
+                bool sameExt = !string.IsNullOrEmpty(firstExt) &&
+                               previewFiles.All(f => string.Equals(Path.GetExtension(f), firstExt, StringComparison.OrdinalIgnoreCase));
+                var mergeArgs = sameExt
+                    ? Cmd.Concat("concat_list.txt", outputLossless)
+                    : Cmd.AudioConcatReencode(previewFiles, outputReencode, Encoder, Bitrate, _custom.Text);
+                _cmdPreviewBox.Text = Runner.FormatCommandLine(Tools.HasFfmpeg ? Tools.Ffmpeg : "ffmpeg", mergeArgs);
+                return;
+            }
+
             var ext = Cmd.AudioExtensionFor(Encoder);
             string inp = _isBatchMode ? (_batch.FirstOrDefault() ?? "input.mp4") : (string.IsNullOrWhiteSpace(_in.Text) ? "input.mp4" : _in.Text);
             string outp = _isBatchMode
@@ -677,16 +831,19 @@ public sealed class AudioPage : UserControl
         s.AudioLoudnorm = Loudnorm;
         s.AudioSampleRate = SampleRate;
         s.AudioChannels = Channels;
+        s.AudioMergeMode = _batchMerge.IsChecked == true;
         s.AudioOutputDir = _batchOut.Text.Trim();
         s.Save();
     }
 
     private void OnStartAction(object sender, RoutedEventArgs e)
     {
-        if (_isBatchMode)
-            OnBatchEncode(sender, e);
-        else
+        if (!_isBatchMode)
             OnEncode(sender, e);
+        else if (IsMergeMode)
+            OnMerge(sender, e);
+        else
+            OnBatchEncode(sender, e);
     }
 
     private void OnEncode(object sender, RoutedEventArgs e)
@@ -764,16 +921,36 @@ public sealed class AudioPage : UserControl
         var files = _batch.Where(File.Exists).ToArray();
         if (files.Length < 2) { Ui.ShowError("请至少添加两个文件（列表顺序即拼接顺序）"); return; }
         if (!Ui.CheckFfmpegAvailable()) return;
+        PersistDefaults();
 
         var first = files[0];
         var enc = Encoder;
         var br = Bitrate;
         var custom = _custom.Text;
-        var ext = Cmd.AudioExtensionFor(enc);
-        var firstExt = Path.GetExtension(first);
         var outDir = _batchOut.Text.Trim();
-        var outputLossless = Cmd.OutputIn(first, "_merged", string.IsNullOrEmpty(firstExt) ? ext : firstExt, outDir);
-        var outputReencode = Cmd.OutputIn(first, "_merged", ext, outDir);
+        string outputLossless;
+        string outputReencode;
+        try
+        {
+            (outputLossless, outputReencode) = Cmd.ResolveAudioMergeOutputs(first, enc, outDir, _mergeOut.Text);
+            var fullLossless = Path.GetFullPath(outputLossless);
+            var fullReencode = Path.GetFullPath(outputReencode);
+            if (files.Any(f =>
+                string.Equals(Path.GetFullPath(f), fullLossless, StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(Path.GetFullPath(f), fullReencode, StringComparison.OrdinalIgnoreCase)))
+            {
+                Ui.ShowError("输出文件不能与输入文件相同");
+                return;
+            }
+            var parentDir = Path.GetDirectoryName(fullLossless);
+            if (!string.IsNullOrEmpty(parentDir))
+                Directory.CreateDirectory(parentDir);
+        }
+        catch
+        {
+            Ui.ShowError("输出路径无效，请检查文件名或目录。");
+            return;
+        }
 
         TaskQueue.Current.Enqueue(
             L.T("合并音频") + $" ({files.Length})",

@@ -31,6 +31,8 @@ public sealed class AppState : ObservableObject
     // ---- Audio page state ----
     public string AudioInput { get; set; } = "";
     public string AudioOutput { get; set; } = "";
+    public string AudioMergeOutput { get; set; } = "";
+    public bool AudioMergeOutputManual { get; set; }
     public string AudioCustomArgs { get; set; } = "";
     public ObservableCollection<string> AudioBatch { get; } = new();
 
