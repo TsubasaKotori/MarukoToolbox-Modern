@@ -5,6 +5,7 @@ using System.IO;
 using System.IO.Compression;
 using System.Linq;
 using System.Net.Http;
+using System.Security.Cryptography;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
@@ -28,8 +29,26 @@ public static class ToolDownloader
 
     // Official Gyan.dev essentials release zip (stable redirect URL for latest Windows x64 FFmpeg).
     public const string FfmpegEssentialsUrl = "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip";
+    public const string FfmpegEssentialsSha256Url = "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip.sha256";
     // BtbN/FFmpeg-Builds GPL "latest" build (full codec set, mirrors GitHub Releases).
     public const string FfmpegBtbNUrl = "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip";
+    public const string FfmpegBtbNSha256Url = "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/checksums.sha256";
+
+    private const long MaxDownloadBytes = 2L * 1024 * 1024 * 1024; // 2 GiB
+    private const long MaxExtractedTotalBytes = 1536L * 1024 * 1024; // 1.5 GiB
+    private const long MaxExtractedEntryBytes = 512L * 1024 * 1024; // 512 MiB
+    private static int _downloadBusy;
+
+    /// <summary>True while any component download/install is currently running in this process.</summary>
+    public static bool IsDownloading => Volatile.Read(ref _downloadBusy) != 0;
+
+    private static void AcquireDownloadSlot()
+    {
+        if (Interlocked.CompareExchange(ref _downloadBusy, 1, 0) != 0)
+            throw new InvalidOperationException(L.T("已有组件正在下载，请等待当前下载完成后再试。"));
+    }
+
+    private static void ReleaseDownloadSlot() => Interlocked.Exchange(ref _downloadBusy, 0);
 
     public const string FfmpegOfficialSite = "https://ffmpeg.org/download.html";
     public const string FfmpegGyanSite = "https://www.gyan.dev/ffmpeg/builds/";
@@ -121,23 +140,59 @@ public static class ToolDownloader
 
     public readonly record struct DownloadProgress(double Fraction, long BytesReceived, long? TotalBytes, string Stage);
 
-    public static bool IsHttpUrl(string? url) =>
-        Uri.TryCreate(url, UriKind.Absolute, out var u) &&
-        (u.Scheme == Uri.UriSchemeHttp || u.Scheme == Uri.UriSchemeHttps);
+    public static bool IsHttpsUrl(string? url) =>
+        Uri.TryCreate(url, UriKind.Absolute, out var u) && u.Scheme == Uri.UriSchemeHttps;
 
-    /// <summary>Resolves the FFmpeg download URL for the chosen source (or a validated custom mirror URL).</summary>
+    /// <summary>Validates remote download URLs (HTTPS required to prevent MITM tampering).</summary>
+    public static bool IsHttpUrl(string? url) => IsHttpsUrl(url);
+
+    /// <summary>Resolves the FFmpeg download URL for the chosen source (or a validated HTTPS custom mirror URL).</summary>
     public static string ResolveFfmpegUrl(string? source, string? customUrl)
     {
         var key = string.IsNullOrWhiteSpace(source) ? FfmpegSourceGyan : source.Trim().ToLowerInvariant();
         if (key == FfmpegSourceCustom)
         {
             var url = (customUrl ?? "").Trim();
-            if (!IsHttpUrl(url))
-                throw new InvalidOperationException(L.T("下载地址无效（仅支持 http / https）。"));
+            if (!IsHttpsUrl(url))
+                throw new InvalidOperationException(L.T("下载地址无效（自定义镜像仅支持 https）。"));
             return url;
         }
         if (key == FfmpegSourceBtbN) return FfmpegBtbNUrl;
         return FfmpegEssentialsUrl;
+    }
+
+    /// <summary>Returns the official SHA-256 checksum URL for built-in FFmpeg sources, or null for custom mirrors.</summary>
+    public static string? ResolveFfmpegSha256Url(string? source)
+    {
+        var key = string.IsNullOrWhiteSpace(source) ? FfmpegSourceGyan : source.Trim().ToLowerInvariant();
+        return key switch
+        {
+            FfmpegSourceCustom => null,
+            FfmpegSourceBtbN => FfmpegBtbNSha256Url,
+            _ => FfmpegEssentialsSha256Url,
+        };
+    }
+
+    /// <summary>
+    /// Parses a single hex SHA-256 digest from either a bare hash file (gyan.dev .sha256)
+    /// or a multi-line checksum manifest (BtbN checksums.sha256).
+    /// </summary>
+    public static string? ParseSha256ForFile(string checksumText, string expectedFileName)
+    {
+        if (string.IsNullOrWhiteSpace(checksumText)) return null;
+        var lines = checksumText.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        foreach (var line in lines)
+        {
+            if (line.Length == 64 && line.All(Uri.IsHexDigit))
+                return line.ToLowerInvariant();
+            var m = Regex.Match(line, @"^([0-9a-fA-F]{64})\s+\*?(.+)$");
+            if (!m.Success) continue;
+            var file = m.Groups[2].Value.Trim();
+            var fileName = Path.GetFileName(file.Replace('\\', '/'));
+            if (string.Equals(fileName, expectedFileName, StringComparison.OrdinalIgnoreCase))
+                return m.Groups[1].Value.ToLowerInvariant();
+        }
+        return null;
     }
 
     /// <summary>
@@ -151,6 +206,8 @@ public static class ToolDownloader
         string? customUrl = null)
     {
         var url = ResolveFfmpegUrl(source, customUrl);
+        var shaUrl = ResolveFfmpegSha256Url(source);
+        AcquireDownloadSlot();
         var tempZip = AppPaths.NewTempFile("ffmpeg-dl", ".zip");
         var targetBin = FfmpegManagedBinDir;
         Directory.CreateDirectory(targetBin);
@@ -158,22 +215,44 @@ public static class ToolDownloader
         try
         {
             onProgress?.Invoke(new DownloadProgress(0, 0, null, L.T("正在连接官方 FFmpeg 发布源…")));
-            await DownloadToFileAsync(url, tempZip, L.T("正在下载 FFmpeg…"), 0, 0.85, onProgress, ct).ConfigureAwait(false);
+            await DownloadToFileAsync(url, tempZip, L.T("正在下载 FFmpeg…"), 0, 0.80, onProgress, ct).ConfigureAwait(false);
+
+            if (shaUrl != null)
+            {
+                onProgress?.Invoke(new DownloadProgress(0.83, 0, null, L.T("正在校验 FFmpeg SHA-256…")));
+                var checksumText = await GetStringAsync(shaUrl, ct).ConfigureAwait(false);
+                var expectedName = Path.GetFileName(new Uri(url).AbsolutePath);
+                var expectedHash = ParseSha256ForFile(checksumText, expectedName)
+                    ?? throw new InvalidOperationException(L.T("无法从官方校验文件解析 SHA-256 摘要，已取消安装。"));
+                await VerifySha256Async(tempZip, expectedHash, ct).ConfigureAwait(false);
+            }
 
             onProgress?.Invoke(new DownloadProgress(0.88, 0, null, L.T("正在解压 ffmpeg / ffprobe…")));
             using (var zip = ZipFile.OpenRead(tempZip))
             {
                 var wanted = new[] { "ffmpeg.exe", "ffprobe.exe", "ffplay.exe" };
                 int extracted = 0;
+                long totalExtracted = 0;
                 foreach (var entry in zip.Entries)
                 {
+                    if (IsZipSymlink(entry))
+                        throw new InvalidOperationException(L.T("压缩包中包含符号链接，已停止解压：") + entry.FullName);
                     var name = Path.GetFileName(entry.FullName);
                     if (!wanted.Contains(name, StringComparer.OrdinalIgnoreCase)) continue;
                     var outPath = Path.Combine(targetBin, name);
-                    var tmpOut = outPath + ".tmp";
-                    entry.ExtractToFile(tmpOut, overwrite: true);
-                    File.Move(tmpOut, outPath, overwrite: true);
-                    extracted++;
+                    if (!IsPathInside(targetBin, outPath))
+                        throw new InvalidOperationException(L.T("压缩包中包含不安全的路径，已停止解压：") + entry.FullName);
+                    var tmpOut = outPath + "." + Guid.NewGuid().ToString("N")[..8] + ".tmp";
+                    try
+                    {
+                        ExtractZipEntrySafely(entry, tmpOut, ref totalExtracted, ct);
+                        File.Move(tmpOut, outPath, overwrite: true);
+                        extracted++;
+                    }
+                    finally
+                    {
+                        try { if (File.Exists(tmpOut)) File.Delete(tmpOut); } catch { }
+                    }
                 }
                 if (extracted == 0)
                     throw new InvalidOperationException(L.T("下载包中未找到 ffmpeg.exe。"));
@@ -188,6 +267,7 @@ public static class ToolDownloader
         }
         finally
         {
+            ReleaseDownloadSlot();
             try { if (File.Exists(tempZip)) File.Delete(tempZip); } catch { }
         }
     }
@@ -218,9 +298,7 @@ public static class ToolDownloader
     /// </summary>
     public static async Task<string> DownloadMkvToolNixAsync(Action<DownloadProgress>? onProgress, CancellationToken ct)
     {
-        onProgress?.Invoke(new DownloadProgress(0, 0, null, L.T("正在获取 MKVToolNix 最新版本…")));
-        var version = await ResolveLatestMkvToolNixVersionAsync(ct).ConfigureAwait(false);
-        var url = MkvToolNixUrl(version);
+        AcquireDownloadSlot();
         var archive = AppPaths.NewTempFile("mkvtoolnix-dl", ".7z");
         var extractDir = Path.Combine(AppPaths.SessionTempDir, "mkvtoolnix-extract-" + Guid.NewGuid().ToString("N")[..8]);
         var target = MkvToolNixManagedDir;
@@ -228,10 +306,13 @@ public static class ToolDownloader
 
         try
         {
+            onProgress?.Invoke(new DownloadProgress(0, 0, null, L.T("正在获取 MKVToolNix 最新版本…")));
+            var version = await ResolveLatestMkvToolNixVersionAsync(ct).ConfigureAwait(false);
+            var url = MkvToolNixUrl(version);
             await DownloadToFileAsync(url, archive, L.T("正在下载 MKVToolNix…"), 0, 0.75, onProgress, ct).ConfigureAwait(false);
             onProgress?.Invoke(new DownloadProgress(0.8, 0, null, L.T("正在解压 MKVToolNix…")));
             Directory.CreateDirectory(extractDir);
-            await Task.Run(() => Extract7z(archive, extractDir), ct).ConfigureAwait(false);
+            await Task.Run(() => Extract7z(archive, extractDir, ct), ct).ConfigureAwait(false);
 
             var wanted = new[] { "mkvmerge.exe", "mkvextract.exe", "mkvinfo.exe", "mkvpropedit.exe" };
             int copied = 0;
@@ -239,6 +320,11 @@ public static class ToolDownloader
             {
                 var found = Directory.EnumerateFiles(extractDir, exe, SearchOption.AllDirectories).FirstOrDefault();
                 if (found == null) continue;
+                var attrs = File.GetAttributes(found);
+                if ((attrs & FileAttributes.ReparsePoint) != 0)
+                    throw new InvalidOperationException(L.T("压缩包中包含符号链接，已停止解压：") + exe);
+                if (!IsPathInside(extractDir, found))
+                    throw new InvalidOperationException(L.T("压缩包中包含不安全的路径，已停止解压：") + exe);
                 File.Copy(found, Path.Combine(target, exe), overwrite: true);
                 copied++;
             }
@@ -252,6 +338,7 @@ public static class ToolDownloader
         }
         finally
         {
+            ReleaseDownloadSlot();
             try { if (File.Exists(archive)) File.Delete(archive); } catch { }
             try { if (Directory.Exists(extractDir)) Directory.Delete(extractDir, true); } catch { }
         }
@@ -282,15 +369,16 @@ public static class ToolDownloader
     /// </summary>
     public static async Task<string> DownloadMediaInfoAsync(Action<DownloadProgress>? onProgress, CancellationToken ct)
     {
-        onProgress?.Invoke(new DownloadProgress(0, 0, null, L.T("正在获取 MediaInfo 最新版本…")));
-        var version = await ResolveLatestMediaInfoVersionAsync(ct).ConfigureAwait(false);
-        var url = MediaInfoZipUrl(version);
+        AcquireDownloadSlot();
         var tempZip = AppPaths.NewTempFile("mediainfo-dl", ".zip");
         var target = MediaInfoManagedDir;
         Directory.CreateDirectory(target);
 
         try
         {
+            onProgress?.Invoke(new DownloadProgress(0, 0, null, L.T("正在获取 MediaInfo 最新版本…")));
+            var version = await ResolveLatestMediaInfoVersionAsync(ct).ConfigureAwait(false);
+            var url = MediaInfoZipUrl(version);
             await DownloadToFileAsync(url, tempZip, L.T("正在下载 MediaInfo…"), 0, 0.85, onProgress, ct).ConfigureAwait(false);
             onProgress?.Invoke(new DownloadProgress(0.9, 0, null, L.T("正在解压 MediaInfo…")));
             using (var zip = ZipFile.OpenRead(tempZip))
@@ -298,6 +386,8 @@ public static class ToolDownloader
                 ZipArchiveEntry? dll = null;
                 foreach (var entry in zip.Entries)
                 {
+                    if (IsZipSymlink(entry))
+                        throw new InvalidOperationException(L.T("压缩包中包含符号链接，已停止解压：") + entry.FullName);
                     if (!string.Equals(Path.GetFileName(entry.FullName), "MediaInfo.dll", StringComparison.OrdinalIgnoreCase)) continue;
                     // Prefer an x64 path if the archive ever ships several architectures side by side.
                     if (dll == null || entry.FullName.Contains("x64", StringComparison.OrdinalIgnoreCase)) dll = entry;
@@ -305,11 +395,19 @@ public static class ToolDownloader
                 if (dll == null)
                     throw new InvalidOperationException(L.T("下载包中未找到 MediaInfo.dll。"));
                 var outPath = Path.Combine(target, "MediaInfo.dll");
-                var tmpOut = outPath + ".tmp";
-                dll.ExtractToFile(tmpOut, overwrite: true);
-                // A previous read may have loaded this DLL into the process; release it so the replace succeeds.
-                MediaInfoNative.Unload();
-                File.Move(tmpOut, outPath, overwrite: true);
+                var tmpOut = outPath + "." + Guid.NewGuid().ToString("N")[..8] + ".tmp";
+                try
+                {
+                    long totalExtracted = 0;
+                    ExtractZipEntrySafely(dll, tmpOut, ref totalExtracted, ct);
+                    // A previous read may have loaded this DLL into the process; release it so the replace succeeds.
+                    MediaInfoNative.Unload();
+                    File.Move(tmpOut, outPath, overwrite: true);
+                }
+                finally
+                {
+                    try { if (File.Exists(tmpOut)) File.Delete(tmpOut); } catch { }
+                }
             }
 
             var dllPath = Path.Combine(target, "MediaInfo.dll");
@@ -321,6 +419,7 @@ public static class ToolDownloader
         }
         finally
         {
+            ReleaseDownloadSlot();
             try { if (File.Exists(tempZip)) File.Delete(tempZip); } catch { }
         }
     }
@@ -352,15 +451,16 @@ public static class ToolDownloader
     /// </summary>
     public static async Task<string> DownloadHandBrakeAsync(Action<DownloadProgress>? onProgress, CancellationToken ct)
     {
-        onProgress?.Invoke(new DownloadProgress(0, 0, null, L.T("正在获取 HandBrake 最新版本…")));
-        var version = await ResolveLatestHandBrakeVersionAsync(ct).ConfigureAwait(false);
-        var url = HandBrakeZipUrl(version);
+        AcquireDownloadSlot();
         var tempZip = AppPaths.NewTempFile("handbrake-dl", ".zip");
         var target = HandBrakeManagedDir;
         Directory.CreateDirectory(target);
 
         try
         {
+            onProgress?.Invoke(new DownloadProgress(0, 0, null, L.T("正在获取 HandBrake 最新版本…")));
+            var version = await ResolveLatestHandBrakeVersionAsync(ct).ConfigureAwait(false);
+            var url = HandBrakeZipUrl(version);
             await DownloadToFileAsync(url, tempZip, L.T("正在下载 HandBrakeCLI…"), 0, 0.85, onProgress, ct).ConfigureAwait(false);
             onProgress?.Invoke(new DownloadProgress(0.9, 0, null, L.T("正在解压 HandBrakeCLI…")));
             using (var zip = ZipFile.OpenRead(tempZip))
@@ -368,6 +468,8 @@ public static class ToolDownloader
                 ZipArchiveEntry? exe = null;
                 foreach (var entry in zip.Entries)
                 {
+                    if (IsZipSymlink(entry))
+                        throw new InvalidOperationException(L.T("压缩包中包含符号链接，已停止解压：") + entry.FullName);
                     if (!string.Equals(Path.GetFileName(entry.FullName), "HandBrakeCLI.exe", StringComparison.OrdinalIgnoreCase)) continue;
                     // Prefer an x86_64 path if the archive ever ships several architectures side by side.
                     if (exe == null || entry.FullName.Contains("x86_64", StringComparison.OrdinalIgnoreCase) || entry.FullName.Contains("x64", StringComparison.OrdinalIgnoreCase))
@@ -376,9 +478,17 @@ public static class ToolDownloader
                 if (exe == null)
                     throw new InvalidOperationException(L.T("下载包中未找到 HandBrakeCLI.exe。"));
                 var outPath = Path.Combine(target, "HandBrakeCLI.exe");
-                var tmpOut = outPath + ".tmp";
-                exe.ExtractToFile(tmpOut, overwrite: true);
-                File.Move(tmpOut, outPath, overwrite: true);
+                var tmpOut = outPath + "." + Guid.NewGuid().ToString("N")[..8] + ".tmp";
+                try
+                {
+                    long totalExtracted = 0;
+                    ExtractZipEntrySafely(exe, tmpOut, ref totalExtracted, ct);
+                    File.Move(tmpOut, outPath, overwrite: true);
+                }
+                finally
+                {
+                    try { if (File.Exists(tmpOut)) File.Delete(tmpOut); } catch { }
+                }
             }
 
             var exePath = Path.Combine(target, "HandBrakeCLI.exe");
@@ -390,6 +500,7 @@ public static class ToolDownloader
         }
         finally
         {
+            ReleaseDownloadSlot();
             try { if (File.Exists(tempZip)) File.Delete(tempZip); } catch { }
         }
     }
@@ -400,7 +511,46 @@ public static class ToolDownloader
     {
         using var resp = await Http.GetAsync(url, HttpCompletionOption.ResponseContentRead, ct).ConfigureAwait(false);
         resp.EnsureSuccessStatusCode();
+        if (resp.RequestMessage?.RequestUri is { } finalUri && finalUri.Scheme != Uri.UriSchemeHttps)
+            throw new InvalidOperationException(L.T("下载连接被重定向至不安全的 HTTP 地址，已中止。"));
         return await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+    }
+
+    private static async Task VerifySha256Async(string filePath, string expectedHex, CancellationToken ct)
+    {
+        await using var fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.Read, 81920, true);
+        var hash = await SHA256.HashDataAsync(fs, ct).ConfigureAwait(false);
+        var actualHex = Convert.ToHexString(hash).ToLowerInvariant();
+        if (!string.Equals(actualHex, expectedHex, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException(L.F("SHA-256 校验失败（预期 {0}，实际 {1}），已删除下载文件。",
+                "SHA-256 verification failed (expected {0}, got {1}).", expectedHex[..Math.Min(12, expectedHex.Length)], actualHex[..Math.Min(12, actualHex.Length)]));
+    }
+
+    private static bool IsZipSymlink(ZipArchiveEntry entry)
+    {
+        var unixMode = (entry.ExternalAttributes >> 16) & 0xF000;
+        return unixMode == 0xA000;
+    }
+
+    private static void ExtractZipEntrySafely(ZipArchiveEntry entry, string destPath, ref long totalExtracted, CancellationToken ct)
+    {
+        if (entry.Length > MaxExtractedEntryBytes)
+            throw new InvalidOperationException(L.T("压缩包内单个文件超出大小限制，已停止解压：") + entry.FullName);
+
+        using var src = entry.Open();
+        using var dst = new FileStream(destPath, FileMode.Create, FileAccess.Write, FileShare.None, 81920);
+        var buf = new byte[81920];
+        long entryBytes = 0;
+        int read;
+        while ((read = src.Read(buf, 0, buf.Length)) > 0)
+        {
+            ct.ThrowIfCancellationRequested();
+            entryBytes += read;
+            totalExtracted += read;
+            if (entryBytes > MaxExtractedEntryBytes || totalExtracted > MaxExtractedTotalBytes)
+                throw new InvalidOperationException(L.T("解压总大小超出安全限制，已停止解压。"));
+            dst.Write(buf, 0, read);
+        }
     }
 
     private static async Task DownloadToFileAsync(
@@ -415,8 +565,12 @@ public static class ToolDownloader
         using var resp = await Http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
         if (!resp.IsSuccessStatusCode)
             throw new InvalidOperationException(L.F("下载失败（HTTP {0}）：{1}", "Download failed (HTTP {0}): {1}", (int)resp.StatusCode, url));
+        if (resp.RequestMessage?.RequestUri is { } finalUri && finalUri.Scheme != Uri.UriSchemeHttps)
+            throw new InvalidOperationException(L.T("下载连接被重定向至不安全的 HTTP 地址，已中止。"));
 
         var total = resp.Content.Headers.ContentLength;
+        if (total is > MaxDownloadBytes)
+            throw new InvalidOperationException(L.T("下载文件超出大小限制，已中止。"));
         await using var src = await resp.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
         await using var dst = new FileStream(dest, FileMode.Create, FileAccess.Write, FileShare.None, 81920, true);
         var buf = new byte[81920];
@@ -424,8 +578,10 @@ public static class ToolDownloader
         int read;
         while ((read = await src.ReadAsync(buf, ct).ConfigureAwait(false)) > 0)
         {
-            await dst.WriteAsync(buf.AsMemory(0, read), ct).ConfigureAwait(false);
             done += read;
+            if (done > MaxDownloadBytes)
+                throw new InvalidOperationException(L.T("下载文件超出大小限制，已中止。"));
+            await dst.WriteAsync(buf.AsMemory(0, read), ct).ConfigureAwait(false);
             var frac = total is > 0 ? Math.Clamp(from + (to - from) * ((double)done / total.Value), 0, to) : from;
             onProgress?.Invoke(new DownloadProgress(frac, done, total, stage));
         }
@@ -434,33 +590,72 @@ public static class ToolDownloader
             throw new InvalidOperationException(L.T("下载内容为空。"));
     }
 
+    /// <summary>Validates a `tar -tvf` listing for path traversal, link/special entries, and total extracted size.</summary>
+    public static void ValidateTarVerboseListing(string listOut, long maxTotalBytes = MaxExtractedTotalBytes)
+    {
+        long totalBytes = 0;
+        foreach (var raw in listOut.Split('\n'))
+        {
+            var line = raw.TrimEnd('\r');
+            if (string.IsNullOrWhiteSpace(line)) continue;
+
+            // bsdtar -tvf format: "<mode> <nlink> <user> <group> <size> <date...> <name>[ -> target | link to target]"
+            var typeChar = line[0];
+            if (typeChar is 'l' or 'h' or 'b' or 'c' or 'p' or 's')
+                throw new InvalidOperationException(L.T("压缩包中包含链接或特殊文件条目，已停止解压：") + line);
+
+            var m = Regex.Match(line, @"^[-d][rwxstST-]{9}\s+\d+\s+\S+\s+\S+\s+(\d+)\s+\S+\s+\S+\s+\S+\s+(.+)$");
+            if (m.Success)
+            {
+                if (long.TryParse(m.Groups[1].Value, out var entrySize) && entrySize > 0)
+                {
+                    if (entrySize > MaxExtractedEntryBytes)
+                        throw new InvalidOperationException(L.T("压缩包内单个文件超出大小限制，已停止解压：") + m.Groups[2].Value);
+                    totalBytes += entrySize;
+                    if (totalBytes > maxTotalBytes)
+                        throw new InvalidOperationException(L.T("解压总大小超出安全限制，已停止解压。"));
+                }
+                var entryName = m.Groups[2].Value.Trim();
+                ValidateTarEntryPath(entryName);
+                if (entryName.Contains(" -> ") || entryName.Contains(" link to ", StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidOperationException(L.T("压缩包中包含链接条目，已停止解压：") + entryName);
+            }
+            else
+            {
+                ValidateTarEntryPath(line.Trim());
+            }
+        }
+    }
+
+    private static void ValidateTarEntryPath(string entry)
+    {
+        if (entry.Length == 0) return;
+        var normalized = entry.Replace('\\', '/');
+        if (normalized.StartsWith('/') || normalized.Contains(':') || normalized.Split('/').Any(s => s == ".."))
+            throw new InvalidOperationException(L.T("压缩包中包含不安全的路径，已停止解压：") + entry);
+    }
+
     /// <summary>Extracts a .7z archive with the built-in Windows tar.exe (bsdtar / libarchive).</summary>
-    private static void Extract7z(string archive, string destDir)
+    private static void Extract7z(string archive, string destDir, CancellationToken ct)
     {
         var tar = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "tar.exe");
         if (!File.Exists(tar))
             throw new InvalidOperationException(L.T("未找到系统 tar.exe，无法解压 7z 压缩包；请从官网手动下载并指定路径。"));
 
-        // List the archive with the same bsdtar first and reject path-traversal entries before writing anything.
-        var (listCode, listOut, listErr) = RunTar(tar, "-tf", archive);
+        // Inspect verbose listing first to reject path traversal, symlinks/hardlinks, and excessive size.
+        var (listCode, listOut, listErr) = RunTar(tar, ct, "-tvf", archive);
         if (listCode != 0)
             throw new InvalidOperationException(L.T("解压失败：") + listErr.Trim());
-        foreach (var raw in listOut.Split('\n'))
-        {
-            var entry = raw.Trim();
-            if (entry.Length == 0) continue;
-            var normalized = entry.Replace('\\', '/');
-            if (normalized.StartsWith('/') || normalized.Contains(':') || normalized.Split('/').Any(s => s == ".."))
-                throw new InvalidOperationException(L.T("压缩包中包含不安全的路径，已停止解压：") + entry);
-        }
+        ValidateTarVerboseListing(listOut);
 
-        var (code, _, err) = RunTar(tar, "-xf", archive, "-C", destDir);
+        var (code, _, err) = RunTar(tar, ct, "-xf", archive, "-C", destDir);
         if (code != 0)
             throw new InvalidOperationException(L.T("解压失败：") + err.Trim());
     }
 
-    private static (int ExitCode, string StdOut, string StdErr) RunTar(string tar, params string[] args)
+    private static (int ExitCode, string StdOut, string StdErr) RunTar(string tar, CancellationToken ct, params string[] args)
     {
+        ct.ThrowIfCancellationRequested();
         var psi = new ProcessStartInfo
         {
             FileName = tar,
@@ -472,9 +667,21 @@ public static class ToolDownloader
         foreach (var a in args) psi.ArgumentList.Add(a);
 
         using var p = Process.Start(psi) ?? throw new InvalidOperationException(L.T("解压失败：") + " tar.exe");
+        using var reg = ct.Register(() =>
+        {
+            try { if (!p.HasExited) p.Kill(entireProcessTree: true); } catch { }
+        });
         var outTask = p.StandardOutput.ReadToEndAsync();
         var errTask = p.StandardError.ReadToEndAsync();
-        p.WaitForExit();
+        try
+        {
+            p.WaitForExitAsync(ct).GetAwaiter().GetResult();
+        }
+        catch (OperationCanceledException)
+        {
+            try { if (!p.HasExited) p.Kill(entireProcessTree: true); } catch { }
+            throw;
+        }
         return (p.ExitCode, outTask.GetAwaiter().GetResult(), errTask.GetAwaiter().GetResult());
     }
 }

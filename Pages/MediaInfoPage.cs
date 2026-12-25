@@ -46,6 +46,7 @@ public sealed class MediaInfoPage : UserControl
     private string _markdown = "";
     private bool _settingText;
     private int _requestVersion;
+    private int _textCheckVersion;
     private CancellationTokenSource? _probeCts;
 
     public MediaInfoPage()
@@ -61,12 +62,21 @@ public sealed class MediaInfoPage : UserControl
             var f = await Pick.FileAsync(Pick.AllFilters);
             if (f != null) await ShowAsync(f);
         };
-        _fileRow.Box.TextChanged += (_, _) =>
+        _fileRow.Box.TextChanged += async (_, _) =>
         {
             if (_settingText) return;
             var t = _fileRow.Text.Trim();
-            if (t.Length > 0 && File.Exists(t) && !string.Equals(t, _current, StringComparison.OrdinalIgnoreCase))
-                _ = ShowAsync(t);
+            if (t.Length == 0 || string.Equals(t, _current, StringComparison.OrdinalIgnoreCase)) return;
+            var checkVer = Interlocked.Increment(ref _textCheckVersion);
+            await Task.Delay(180);
+            if (checkVer != _textCheckVersion) return;
+            bool exists = await Task.Run(() =>
+            {
+                try { return File.Exists(t); } catch { return false; }
+            });
+            if (checkVer != _textCheckVersion || !exists) return;
+            if (!string.Equals(t, _current, StringComparison.OrdinalIgnoreCase))
+                await ShowAsync(t);
         };
 
         _sendVideoBtn.Click += (_, _) => { if (!string.IsNullOrEmpty(_current)) { AppState.Current.SendToVideo(_current); App.Window?.SelectTab("video"); } };

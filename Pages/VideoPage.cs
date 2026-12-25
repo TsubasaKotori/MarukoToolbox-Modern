@@ -440,6 +440,7 @@ public sealed class VideoPage : UserControl
         _audioBitrate.SelectionChanged += (_, _) => OnEncodingParamChanged();
         _audioTrack.SelectionChanged += (_, _) =>
         {
+            if (_suppressEvents) return;
             st.VideoAudioTrackIndex = _audioTrack.SelectedIndex == 0 ? -1 : _audioTrack.SelectedIndex - 1;
             UpdateSummary();
         };
@@ -447,6 +448,7 @@ public sealed class VideoPage : UserControl
         _rangeMode.SelectionChanged += (_, _) => ApplyRangeMode();
         _subTrack.SelectionChanged += (_, _) =>
         {
+            if (_suppressEvents) return;
             st.VideoSubtitleTrackIndex = Math.Max(0, _subTrack.SelectedIndex);
             UpdateSummary();
         };
@@ -1617,7 +1619,7 @@ public sealed class VideoPage : UserControl
             XamlRoot = root.XamlRoot,
         };
 
-        var res = await dlg.ShowAsync();
+        var res = await Ui.ShowCustomDialogAsync(dlg);
         var name = nameBox.Text.Trim();
         if (res != ContentDialogResult.Primary || string.IsNullOrWhiteSpace(name)) return;
 
@@ -2036,17 +2038,35 @@ public sealed class VideoPage : UserControl
         }
         _info.Text = mi.CompactSummary;
 
-        // Populate audio track dropdown
-        _audioTrack.Items.Clear();
-        _audioTrack.Items.Add(L.T("保留全部音轨"));
-        foreach (var a in mi.Audios) _audioTrack.Items.Add(a.ShortLabel);
-        _audioTrack.SelectedIndex = mi.Audios.Count == 1 ? 1 : 0;
+        // Preserve the user's selected audio/subtitle track indices across re-probes and page switches.
+        var savedAudio = AppState.Current.VideoAudioTrackIndex;
+        var savedSub = AppState.Current.VideoSubtitleTrackIndex;
+        bool prevSuppress = _suppressEvents;
+        _suppressEvents = true;
+        try
+        {
+            // Populate audio track dropdown
+            _audioTrack.Items.Clear();
+            _audioTrack.Items.Add(L.T("保留全部音轨"));
+            foreach (var a in mi.Audios) _audioTrack.Items.Add(a.ShortLabel);
+            int targetAudioIdx = savedAudio == -1
+                ? 0
+                : (savedAudio >= 0 && savedAudio < mi.Audios.Count)
+                    ? savedAudio + 1
+                    : (mi.Audios.Count == 1 ? 1 : 0);
+            _audioTrack.SelectedIndex = targetAudioIdx;
 
-        // Populate subtitle track dropdown
-        _subTrack.Items.Clear();
-        if (mi.Subs.Count == 0) _subTrack.Items.Add(L.T("无内嵌字幕轨"));
-        else foreach (var sub in mi.Subs) _subTrack.Items.Add(sub.ShortLabel);
-        _subTrack.SelectedIndex = 0;
+            // Populate subtitle track dropdown
+            _subTrack.Items.Clear();
+            if (mi.Subs.Count == 0) _subTrack.Items.Add(L.T("无内嵌字幕轨"));
+            else foreach (var sub in mi.Subs) _subTrack.Items.Add(sub.ShortLabel);
+            int targetSubIdx = mi.Subs.Count > 0 && savedSub >= 0 && savedSub < mi.Subs.Count ? savedSub : 0;
+            _subTrack.SelectedIndex = targetSubIdx;
+        }
+        finally
+        {
+            _suppressEvents = prevSuppress;
+        }
 
         UpdateSummary();
     }
@@ -2091,7 +2111,9 @@ public sealed class VideoPage : UserControl
     private Cmd.VideoJob BuildVideoJob(string input, string output, string? subtitle, MediaInfo? mi, bool? overrideBatchSub = null)
     {
         var enc = Encoders.Resolve(SelectedEncoderLabel);
-        var container = SelectedContainer;
+        // Derive actual container from the output file extension when present so manual edits stay consistent.
+        var outExt = Path.GetExtension(output ?? "").TrimStart('.').ToLowerInvariant();
+        var container = !string.IsNullOrEmpty(outExt) ? outExt : SelectedContainer;
         string subMode = _subMode.SelectedIndex switch
         {
             1 => "soft",
@@ -2382,11 +2404,13 @@ public sealed class VideoPage : UserControl
         var retries = App.Settings.BatchRetryCount;
 
         // Snapshot UI parameters once on UI thread, then hand the whole batch to the queue in one go.
+        // Reserve each planned output path so same-named files from different folders never collide.
+        var reserved = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var specs = new List<QueueJobSpec>(files.Length);
         for (int i = 0; i < files.Length; i++)
         {
             var file = files[i];
-            var output = Cmd.OutputIn(file, "_out", "." + format, outDir);
+            var output = Cmd.OutputIn(file, "_out", "." + format, outDir, reserved);
             var sidecar = embedSub ? FindSidecarSubtitle(file) : null;
             var job = BuildVideoJob(file, output, sidecar, null, overrideBatchSub: embedSub);
             job.Container = format;

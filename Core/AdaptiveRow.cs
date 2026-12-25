@@ -40,7 +40,27 @@ public sealed class AdaptiveRow : Panel
             Children.Add(c);
         }
         BuildTokens();
+        LinkAccessibilityLabels();
         _specs = new AdaptiveCellSpec[_cells.Count];
+    }
+
+    private void LinkAccessibilityLabels()
+    {
+        for (int i = 0; i + 1 < _cells.Count; i++)
+        {
+            if (_cells[i].Element is not TextBlock label || _cells[i].Width.IsStar) continue;
+            var nextEl = _cells[i + 1].Element;
+            if (nextEl is Border { Child: null }) continue;
+            var target = nextEl is PathRow pr ? (DependencyObject)pr.Box : nextEl;
+            if (target is TextBox or ComboBox or CheckBox or RadioButton or Slider or NumBox or ToggleSwitch or Button)
+            {
+                if (Microsoft.UI.Xaml.Automation.AutomationProperties.GetLabeledBy(target) is null &&
+                    string.IsNullOrEmpty(Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(target)))
+                {
+                    Microsoft.UI.Xaml.Automation.AutomationProperties.SetLabeledBy(target, label);
+                }
+            }
+        }
     }
 
     private void BuildTokens()
@@ -155,8 +175,15 @@ public sealed class AdaptiveRow : Panel
             double lineHeight = 0;
             for (int k = 0; k < line.Cells.Count; k++)
             {
-                var el = _cells[line.Cells[k]].Element;
-                el.Measure(new Size(Math.Max(0, line.Widths[k]), double.PositiveInfinity));
+                var cell = _cells[line.Cells[k]];
+                var el = cell.Element;
+                double targetW = Math.Max(0, line.Widths[k]);
+                // Skip the redundant second measure when the element already measured at its packed width
+                // and does not wrap text to a narrower constraint.
+                bool canReuse = Math.Abs(targetW - cell.Natural) < 0.5 &&
+                                (el is not TextBlock tb || tb.TextWrapping == TextWrapping.NoWrap);
+                if (!canReuse)
+                    el.Measure(new Size(targetW, double.PositiveInfinity));
                 lineHeight = Math.Max(lineHeight, el.DesiredSize.Height);
             }
             line.Height = lineHeight;

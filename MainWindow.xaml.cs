@@ -318,6 +318,12 @@ public sealed partial class MainWindow : Window
                 try { _bannerDlCts?.Cancel(); } catch { }
                 return;
             }
+            if (ToolDownloader.IsDownloading)
+            {
+                dlStatus.Visibility = Visibility.Visible;
+                dlStatus.Text = L.T("已有组件正在下载，请等待当前下载完成后再试。");
+                return;
+            }
             _downloadingFfmpeg = true;
             _bannerDlCts?.Dispose();
             _bannerDlCts = new CancellationTokenSource();
@@ -535,10 +541,9 @@ public sealed partial class MainWindow : Window
                 msg.Text = L.F("所有任务已完成，电脑将在 {0} 秒后关机。", "All tasks finished. Shutting down in {0} seconds.", remaining);
             }
         };
-        timer.Start();
         try
         {
-            await dlg.ShowAsync();
+            await Ui.ShowCustomDialogAsync(dlg, beforeShow: () => timer.Start(), afterHide: () => timer.Stop());
             if (remaining > 0) cancelled = true;
         }
         catch { cancelled = true; }
@@ -582,6 +587,7 @@ public sealed partial class MainWindow : Window
     {
         ApplyNavLabels();
         BuildBanner();
+        TaskQueue.Current.RefreshLanguage();
         _queueWindow?.ApplyLanguage();
         _pages.Clear();
         RebuildCurrentPage();
@@ -676,19 +682,20 @@ public sealed partial class MainWindow : Window
 
     private static int _gcQueued;
 
+    private static readonly bool ForceGcOnNavigate = Array.IndexOf(Environment.GetCommandLineArgs(), "--force-gc-nav") >= 0;
+
     /// <summary>
-    /// Dropping the previous page only frees memory once the GC actually runs. XAML wrappers
-    /// allocate very little managed pressure on their own, so nudge a (background) collection
-    /// after a switch. Runs off the UI thread and coalesces repeated switches into one pass.
+    /// Diagnostic-only GC hook (enabled solely via --force-gc-nav). During normal navigation the
+    /// .NET runtime manages collection without blocking the UI thread with full compacting pauses.
     /// </summary>
     private static void CollectReleasedPage()
     {
+        if (!ForceGcOnNavigate) return;
         if (Interlocked.Exchange(ref _gcQueued, 1) == 1) return;
         _ = Task.Run(async () =>
         {
             try
             {
-                // Let the detached page run its own Unloaded cleanup (WinUI raises it shortly after removal).
                 await Task.Delay(300).ConfigureAwait(false);
                 GC.Collect(GC.MaxGeneration, GCCollectionMode.Aggressive, blocking: true, compacting: true);
                 GC.WaitForPendingFinalizers();
@@ -740,6 +747,7 @@ public sealed partial class MainWindow : Window
         TaskQueue.Current.AllJobsCompleted -= OnAllJobsCompleted;
         Runner.ShellErrorHandler = null;
         TaskQueue.Current.CancelAll();
+        Runner.KillAllSync(1500);
 
         _queueWindow?.ForceClose();
         _queueWindow = null;
@@ -807,14 +815,14 @@ public sealed partial class MainWindow : Window
                 RequestedTheme = Root.RequestedTheme,
                 XamlRoot = Root.XamlRoot,
             };
-            var res = await dlg.ShowAsync();
+            var res = await Ui.ShowCustomDialogAsync(dlg);
             if (res == ContentDialogResult.Primary)
             {
                 _forceClosing = true;
                 _saveBoundsTimer?.Stop();
                 CaptureWindowPlacement();
                 SaveWindowPlacement();
-                TaskQueue.Current.CancelAll();
+                await TaskQueue.Current.CancelAllAndWaitAsync(TimeSpan.FromSeconds(4));
                 _queueWindow?.ForceClose();
                 try { Close(); } catch { }
             }

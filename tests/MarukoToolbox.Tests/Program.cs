@@ -905,6 +905,134 @@ internal static class Program
             AssertEq(string.Join(",", lines[1].Cells), "3", "third cell wraps and the trailing spacer gap is dropped");
         });
 
+        Test("Security: attachment filename sanitization prevents path traversal", () =>
+        {
+            AssertEq(Cmd.SanitizeAttachmentFileName(@"..\..\Windows\System32\evil.dll", "fallback.bin"), "evil.dll");
+            AssertEq(Cmd.SanitizeAttachmentFileName("/etc/passwd", "fallback.bin"), "passwd");
+            AssertEq(Cmd.SanitizeAttachmentFileName(@"C:\evil\payload.exe", "fallback.bin"), "payload.exe");
+            AssertEq(Cmd.SanitizeAttachmentFileName("normal:stream.txt", "fallback.bin"), "fallback.bin");
+            AssertEq(Cmd.SanitizeAttachmentFileName("CON.txt", "fallback.bin"), "fallback.bin");
+            AssertEq(Cmd.SanitizeAttachmentFileName("..", "fallback.bin"), "fallback.bin");
+            AssertEq(Cmd.SanitizeAttachmentFileName("font.ttf ", "fallback.bin"), "font.ttf");
+
+            var baseDir = Path.Combine(Path.GetTempPath(), "maruko-attach-test-" + Guid.NewGuid().ToString("N")[..8]);
+            Directory.CreateDirectory(baseDir);
+            try
+            {
+                var safe = Cmd.ResolveSafeAttachmentPath(baseDir, @"..\..\..\outside.txt", "safe_track1.bin");
+                Assert(Cmd.IsPathInside(baseDir, safe), $"Expected path inside {baseDir}, got {safe}");
+                AssertEq(Path.GetFileName(safe), "outside.txt");
+            }
+            finally { try { Directory.Delete(baseDir, true); } catch { } }
+        });
+
+        Test("Batch: UniquePath/OutputIn with reserved set prevents same-name overwrites", () =>
+        {
+            var dir = Path.Combine(Path.GetTempPath(), "maruko-batch-uniq-" + Guid.NewGuid().ToString("N")[..8]);
+            Directory.CreateDirectory(dir);
+            try
+            {
+                var reserved = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                var p1 = Cmd.OutputIn(@"C:\folderA\video.mp4", "_out", ".mp4", dir, reserved);
+                var p2 = Cmd.OutputIn(@"C:\folderB\video.mp4", "_out", ".mp4", dir, reserved);
+                var p3 = Cmd.OutputIn(@"C:\folderC\video.mp4", "_out", ".mp4", dir, reserved);
+                Assert(p1 != p2 && p2 != p3 && p1 != p3, $"Batch paths collided: {p1} | {p2} | {p3}");
+                AssertEq(Path.GetFileName(p1), "video_out.mp4");
+                AssertEq(Path.GetFileName(p2), "video_out_1.mp4");
+                AssertEq(Path.GetFileName(p3), "video_out_2.mp4");
+            }
+            finally { try { Directory.Delete(dir, true); } catch { } }
+        });
+
+        Test("ToolDownloader: HTTPS enforcement, SHA-256 parsing, and tar link/size guards", () =>
+        {
+            Assert(ToolDownloader.IsHttpsUrl("https://mirror.example.com/ffmpeg.zip"));
+            Assert(!ToolDownloader.IsHttpsUrl("http://mirror.example.com/ffmpeg.zip"));
+            Assert(!ToolDownloader.IsHttpUrl("http://mirror.example.com/ffmpeg.zip"));
+            bool threw = false;
+            try { ToolDownloader.ResolveFfmpegUrl("custom", "http://mirror.example.com/ffmpeg.zip"); }
+            catch (InvalidOperationException) { threw = true; }
+            Assert(threw, "Plain HTTP custom mirror URLs must be rejected");
+
+            var hash = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+            AssertEq(ToolDownloader.ParseSha256ForFile(hash, "ffmpeg-release-essentials.zip"), hash);
+            var manifest = $"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa  other.zip\n{hash} *ffmpeg-master-latest-win64-gpl.zip\n";
+            AssertEq(ToolDownloader.ParseSha256ForFile(manifest, "ffmpeg-master-latest-win64-gpl.zip"), hash);
+
+            ToolDownloader.ValidateTarVerboseListing("-rw-r--r-- 0 0 0 1024 Jan 1 00:00 mkvtoolnix/mkvmerge.exe\n");
+            foreach (var bad in new[]
+            {
+                "lrwxrwxrwx 0 0 0 0 Jan 1 00:00 link -> /etc/passwd",
+                "hrw-r--r-- 0 0 0 0 Jan 1 00:00 hard link to other",
+                "-rw-r--r-- 0 0 0 1024 Jan 1 00:00 ../escape.exe",
+                "-rw-r--r-- 0 0 0 9999999999 Jan 1 00:00 huge.bin",
+            })
+            {
+                bool rejected = false;
+                try { ToolDownloader.ValidateTarVerboseListing(bad); }
+                catch (InvalidOperationException) { rejected = true; }
+                Assert(rejected, $"Tar guard must reject: {bad}");
+            }
+        });
+
+        Test("Cmd: SubtitlesFilter escaping, burn-in seek placement, and container from extension", () =>
+        {
+            var filter = Cmd.SubtitlesFilter(@"C:\subs\it's [1],2.ass");
+            Assert(filter.Contains("C\\:/subs/it\\'\\''s [1],2.ass"), $"Unexpected filter escaping: {filter}");
+
+            var burnSeek = Cmd.VideoStages(new Cmd.VideoJob
+            {
+                Input = "in.mp4",
+                Output = "out.mp4",
+                StartSeconds = 12.5,
+                EndSeconds = 20,
+                SubtitleMode = "burn",
+                SubtitleFile = @"C:\subs\test.ass",
+            })[0];
+            int idxI = burnSeek.IndexOf("-i");
+            int idxSs = burnSeek.IndexOf("-ss");
+            Assert(idxI >= 0 && idxSs > idxI, "Burn-in subtitles must place -ss after -i to keep subtitle timeline aligned");
+
+            var mkvOverride = Cmd.VideoStages(new Cmd.VideoJob
+            {
+                Input = "in.mp4",
+                Output = "out.mkv",
+                Container = "mp4",
+                Encoder = "x265",
+            })[0];
+            Assert(!mkvOverride.Contains("-movflags"), ".mkv output must not get -movflags +faststart even when Container='mp4'");
+            Assert(!mkvOverride.Contains("hvc1"), ".mkv output must not get -tag:v hvc1");
+        });
+
+        Test("Runner.FormatCommandLine: Windows quoting handles spaces, quotes, &, %, and trailing backslash", () =>
+        {
+            var cmd = Runner.FormatCommandLine(@"C:\tools\ffmpeg.exe", new[] { "-i", @"C:\my dir\a&b%1""x\", "-y", "out.mp4" });
+            Assert(cmd.Contains("\"C:\\my dir\\a&b%1\"\"x\\\\\""), $"Unexpected quoted arg: {cmd}");
+        });
+
+        Test("TaskQueue: ClearCompletedKeepFailed retains failed jobs and ring buffer bounds logs", () =>
+        {
+            var q = new TaskQueue();
+            var okItem = q.Enqueue("ok", _ => System.Threading.Tasks.Task.CompletedTask, openWindow: false);
+            var failItem = q.Enqueue("fail", _ => throw new Exception("boom"), openWindow: false);
+            System.Threading.Tasks.Task.WhenAll(okItem.Completion.Task, failItem.Completion.Task).GetAwaiter().GetResult();
+
+            for (int i = 0; i < 350; i++) failItem.AppendLogLine($"line-{i}");
+            var snap = failItem.SnapshotLogs();
+            AssertEq(snap.Count, 300, "QueueItem ring buffer must cap at 300");
+            AssertEq(snap[0], "line-50", "Oldest retained line mismatch");
+            AssertEq(snap[^1], "line-349", "Newest retained line mismatch");
+
+            q.ClearCompletedKeepFailed();
+            Assert(!q.Items.Contains(okItem), "Completed item should be cleared");
+            Assert(q.Items.Contains(failItem), "Failed item must be preserved");
+
+            L.SetLanguage(L.English);
+            q.RefreshLanguage();
+            Assert(failItem.StatusText.StartsWith("Failed:"), $"Expected English status after RefreshLanguage, got {failItem.StatusText}");
+            L.SetLanguage(L.Chinese);
+        });
+
         Console.WriteLine($"-------------------------------");
         Console.WriteLine($"Total: {_passed + _failed}, Passed: {_passed}, Failed: {_failed}");
         return _failed == 0 ? 0 : 1;

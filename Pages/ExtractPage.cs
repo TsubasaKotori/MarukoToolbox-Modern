@@ -229,14 +229,21 @@ public sealed class ExtractPage : UserControl
         if (!string.IsNullOrEmpty(dir) && !Ui.ValidateOutputDirectory(dir, out dir)) return;
         var baseName = Path.GetFileNameWithoutExtension(src);
 
+        var reserved = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         for (int i = 0; i < selected.Count; i++)
         {
             var st = selected[i];
             var ext = Cmd.ExtractExtensionFor(st);
-            string outName = st.Type == "attachment" && !string.IsNullOrWhiteSpace(st.AttachmentFileName)
-                ? st.AttachmentFileName!
-                : $"{baseName}_{st.Type}_track{st.Index}{ext}";
-            var output = Cmd.UniquePath(Path.Combine(dir, outName));
+            var fallbackName = $"{baseName}_{st.Type}_track{st.Index}{ext}";
+            string candidate = st.Type == "attachment"
+                ? Cmd.ResolveSafeAttachmentPath(dir, st.AttachmentFileName, fallbackName)
+                : Path.Combine(dir, fallbackName);
+            var output = Cmd.UniquePath(candidate, reserved);
+            if (!Cmd.IsPathInside(dir, output))
+            {
+                Ui.ShowError(L.T("附件输出路径不安全，已阻止写入。"));
+                return;
+            }
             var args = Cmd.ExtractStream(src, st, output);
 
             TaskQueue.Current.Enqueue(

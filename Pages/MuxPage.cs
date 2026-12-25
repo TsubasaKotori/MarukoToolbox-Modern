@@ -315,8 +315,22 @@ public sealed class MuxPage : UserControl
         };
         Ui.AttachPathRowFileDrop(_outRow, files =>
         {
-            if (files.Count > 0) AddTrackByPath(files[0]);
-        }, "拖放轨道文件");
+            if (files.Count == 0) return;
+            var target = files[0];
+            _outRow.Text = target;
+            var ext = Path.GetExtension(target).TrimStart('.').ToLowerInvariant();
+            if (!string.IsNullOrEmpty(ext) && Cmd.RemuxContainers.Contains(ext, StringComparer.OrdinalIgnoreCase))
+            {
+                for (int idx = 0; idx < _container.Items.Count; idx++)
+                {
+                    if (string.Equals(_container.Items[idx] as string, ext, StringComparison.OrdinalIgnoreCase))
+                    {
+                        _container.SelectedIndex = idx;
+                        break;
+                    }
+                }
+            }
+        }, "拖放输出文件");
 
         _container.SelectionChanged += (_, _) =>
         {
@@ -842,12 +856,14 @@ public sealed class MuxPage : UserControl
         App.Settings.MuxOutputDir = outDir;
         App.Settings.Save();
 
+        var reserved = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var specs = new List<QueueJobSpec>(files.Length);
         for (int i = 0; i < files.Length; i++)
         {
             var file = files[i];
-            var output = Cmd.OutputIn(file, "_" + format, "." + format, outDir);
+            var output = Cmd.OutputIn(file, "_" + format, "." + format, outDir, reserved);
             var args = Cmd.Convert(file, output, format, toAac, 160, App.Settings.Threads);
-            TaskQueue.Current.Enqueue(
+            specs.Add(new QueueJobSpec(
                 $"{Path.GetFileName(file)} → .{format} ({i + 1}/{files.Length})",
                 async ctx =>
                 {
@@ -855,11 +871,11 @@ public sealed class MuxPage : UserControl
                     ctx.ExpectedSeconds = mi?.Duration ?? 0;
                     await ctx.RunFfmpegAsync(args).ConfigureAwait(false);
                 },
-                outputPath: output,
-                engineTag: "FFmpeg",
-                commandPreview: Runner.FormatCommandLine(Tools.HasFfmpeg ? Tools.Ffmpeg : "ffmpeg", args),
-                openWindow: i == 0);
+                OutputPath: output,
+                EngineTag: "FFmpeg",
+                CommandPreview: Runner.FormatCommandLine(Tools.HasFfmpeg ? Tools.Ffmpeg : "ffmpeg", args)));
         }
+        TaskQueue.Current.EnqueueRange(specs, openWindow: true);
         _statusNote = L.F("已加入批量封装队列：{0} 个文件", "Queued {0} remux jobs", files.Length);
         UpdateSummary();
     }

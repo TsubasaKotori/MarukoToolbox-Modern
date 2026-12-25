@@ -49,14 +49,20 @@ public static class Cmd
         "23.976", "24", "25", "29.97", "30", "48", "50", "59.94", "60", "72", "90", "120", "144", "240"
     };
 
-    /// <summary>Escapes a subtitle path for FFmpeg's libass/subtitles filter.</summary>
+    /// <summary>
+    /// Escapes a subtitle path for FFmpeg's libass/subtitles filter.
+    /// Applies level-2 (subtitles option parser) escaping first, then level-1 (filtergraph single-quoted token)
+    /// escaping so paths with apostrophes, colons, brackets, commas, or semicolons cannot break or inject filters.
+    /// </summary>
     public static string SubtitlesFilter(string path, int? streamIndex = null)
     {
-        var p = path.Replace("\\", "/")
+        var p = path.Replace("\r", "")
+                    .Replace("\n", "")
+                    .Replace("\\", "/")
                     .Replace(":", "\\:")
-                    .Replace("'", "\\'")
-                    .Replace("[", "\\[")
-                    .Replace("]", "\\]");
+                    .Replace("'", "\\'");
+        // Inside FFmpeg filtergraph single quotes, literal '\'' closes/escapes/reopens the quote.
+        p = p.Replace("'", "'\\''");
         return streamIndex is >= 0
             ? $"subtitles=filename='{p}':si={streamIndex.Value}"
             : $"subtitles=filename='{p}'";
@@ -226,10 +232,13 @@ public static class Cmd
     private static List<List<string>> BuildVideoStages(VideoJob j, bool firstStageOnly)
     {
         var enc = Encoders.Resolve(j.Encoder);
-        var container = !string.IsNullOrWhiteSpace(j.Container)
-            ? j.Container.Trim().ToLowerInvariant()
-            : Path.GetExtension(j.Output).TrimStart('.').ToLowerInvariant();
-        if (string.IsNullOrEmpty(container)) container = "mp4";
+        // Derive actual container from the output file extension first because FFmpeg selects the muxer from it.
+        var outExt = Path.GetExtension(j.Output).TrimStart('.').ToLowerInvariant();
+        var container = !string.IsNullOrEmpty(outExt)
+            ? outExt
+            : !string.IsNullOrWhiteSpace(j.Container)
+                ? j.Container.Trim().ToLowerInvariant()
+                : "mp4";
 
         var audioMode = VideoJob.NormalizeAudioMode(j.AudioMode);
         bool hasExternalSub = j.SubtitleMode != "none" && !string.IsNullOrWhiteSpace(j.SubtitleFile);
@@ -260,14 +269,15 @@ public static class Cmd
             inputArgs.AddRange(new[] { "-hwaccel", "auto" });
         }
 
-        // Fast input seek before -i
+        // Seek time: when burning subtitles, place -ss after -i so timestamps stay aligned with original subtitle events.
         double seekSec = 0;
         if (j.StartSeconds > 0)
             seekSec = j.StartSeconds;
         else if (j.StartFrame > 0 && j.SourceFps > 0)
             seekSec = j.StartFrame / j.SourceFps;
 
-        if (seekSec > 0)
+        bool accurateSeekForBurnSub = seekSec > 0 && j.SubtitleMode == "burn";
+        if (seekSec > 0 && !accurateSeekForBurnSub)
             inputArgs.AddRange(new[] { "-ss", seekSec.ToString(Inv, CultureInfo.InvariantCulture) });
 
         inputArgs.AddRange(new[] { "-i", j.Input });
@@ -277,6 +287,8 @@ public static class Cmd
 
         // ---- Output duration / frame count (ALWAYS after -i!) ----
         var outputRangeArgs = new List<string>();
+        if (accurateSeekForBurnSub)
+            outputRangeArgs.AddRange(new[] { "-ss", seekSec.ToString(Inv, CultureInfo.InvariantCulture) });
         if (j.EndSeconds > j.StartSeconds && j.EndSeconds > 0)
         {
             var dur = j.EndSeconds - Math.Max(0, j.StartSeconds);
@@ -1020,7 +1032,8 @@ public static class Cmd
         }
         if (s.Type == "attachment")
         {
-            var ext = Path.GetExtension(s.AttachmentFileName ?? "");
+            var safe = SanitizeAttachmentFileName(s.AttachmentFileName, "attachment.bin");
+            var ext = Path.GetExtension(safe);
             return string.IsNullOrEmpty(ext) ? ".bin" : ext;
         }
         if (s.IsAttachedPic)
@@ -1320,28 +1333,130 @@ public static class Cmd
         return string.IsNullOrEmpty(dir) ? name : Path.Combine(dir, name);
     }
 
-    public static string UniquePath(string path)
+    private static readonly HashSet<string> ReservedDeviceNames = new(StringComparer.OrdinalIgnoreCase)
     {
-        if (!File.Exists(path) && !Directory.Exists(path)) return path;
+        "CON", "PRN", "AUX", "NUL",
+        "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+        "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+    };
+
+    /// <summary>
+    /// Returns true when <paramref name="path"/> resolves to a strict descendant of <paramref name="dir"/>.
+    /// </summary>
+    public static bool IsPathInside(string? dir, string? path)
+    {
+        if (string.IsNullOrWhiteSpace(dir) || string.IsNullOrWhiteSpace(path)) return false;
+        try
+        {
+            var root = Path.GetFullPath(dir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            var full = Path.GetFullPath(path).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            if (root.Length == 0 || full.Length == 0) return false;
+            var prefix = root + Path.DirectorySeparatorChar;
+            return full.Length > prefix.Length && full.StartsWith(prefix, StringComparison.OrdinalIgnoreCase);
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Sanitizes an untrusted attachment filename from media metadata to a safe single-segment filename.
+    /// Strips directory traversal components, drive prefixes, control/invalid characters, and Windows reserved names.
+    /// </summary>
+    public static string SanitizeAttachmentFileName(string? rawName, string fallbackName)
+    {
+        if (string.IsNullOrWhiteSpace(rawName)) return fallbackName;
+
+        // Split on both Windows and POSIX separators and keep only the final non-empty segment.
+        var s = rawName.Replace('\\', '/');
+        var lastSlash = s.LastIndexOf('/');
+        if (lastSlash >= 0) s = s[(lastSlash + 1)..];
+
+        // Reject NTFS Alternate Data Streams / drive qualifiers.
+        if (s.Contains(':') || s.Contains("..")) return fallbackName;
+
+        var invalid = Path.GetInvalidFileNameChars();
+        if (s.IndexOfAny(invalid) >= 0) return fallbackName;
+        foreach (var ch in s)
+        {
+            if (char.IsControl(ch)) return fallbackName;
+        }
+
+        s = s.Trim().TrimEnd('.', ' ');
+        if (s.Length == 0 || s is "." or "..") return fallbackName;
+
+        var stem = Path.GetFileNameWithoutExtension(s);
+        if (ReservedDeviceNames.Contains(stem)) return fallbackName;
+
+        return s;
+    }
+
+    /// <summary>Combines <paramref name="dir"/> and a sanitized filename, verifying the final path stays inside <paramref name="dir"/>.</summary>
+    public static string ResolveSafeAttachmentPath(string dir, string? rawName, string fallbackName)
+    {
+        var safeName = SanitizeAttachmentFileName(rawName, fallbackName);
+        var root = Path.GetFullPath(string.IsNullOrWhiteSpace(dir) ? "." : dir);
+        var combined = Path.GetFullPath(Path.Combine(root, safeName));
+        if (!IsPathInside(root, combined))
+        {
+            combined = Path.GetFullPath(Path.Combine(root, SanitizeAttachmentFileName(fallbackName, "attachment.bin")));
+            if (!IsPathInside(root, combined))
+                throw new InvalidOperationException(L.T("附件输出路径不安全，已阻止写入。"));
+        }
+        return combined;
+    }
+
+    private static string NormalizeForReserve(string path)
+    {
+        try { return Path.GetFullPath(path); }
+        catch { return path; }
+    }
+
+    public static string UniquePath(string path) => UniquePath(path, reserved: null);
+
+    public static string UniquePath(string path, ISet<string>? reserved)
+    {
+        bool IsTaken(string candidate)
+        {
+            if (File.Exists(candidate) || Directory.Exists(candidate)) return true;
+            if (reserved != null && reserved.Contains(NormalizeForReserve(candidate))) return true;
+            return false;
+        }
+
+        if (!IsTaken(path))
+        {
+            reserved?.Add(NormalizeForReserve(path));
+            return path;
+        }
         var dir = Path.GetDirectoryName(path) ?? ".";
         var name = Path.GetFileNameWithoutExtension(path);
         var ext = Path.GetExtension(path);
-        for (int i = 1; i < 1000; i++)
+        for (int i = 1; i < 10_000; i++)
         {
             var candidate = Path.Combine(dir, $"{name}_{i}{ext}");
-            if (!File.Exists(candidate)) return candidate;
+            if (!IsTaken(candidate))
+            {
+                reserved?.Add(NormalizeForReserve(candidate));
+                return candidate;
+            }
         }
-        return path;
+        var fallback = Path.Combine(dir, $"{name}_{Guid.NewGuid().ToString("N")[..6]}{ext}");
+        reserved?.Add(NormalizeForReserve(fallback));
+        return fallback;
     }
 
-    public static string OutputIn(string input, string suffix, string ext, string outputDir)
+    public static string OutputIn(string input, string suffix, string ext, string outputDir) =>
+        OutputIn(input, suffix, ext, outputDir, reserved: null);
+
+    public static string OutputIn(string input, string suffix, string ext, string outputDir, ISet<string>? reserved)
     {
         var dir = !string.IsNullOrWhiteSpace(outputDir) && Directory.Exists(outputDir)
             ? outputDir
             : Path.GetDirectoryName(input) ?? ".";
         var name = Path.GetFileNameWithoutExtension(input) + suffix;
         if (!ext.StartsWith('.')) ext = "." + ext;
-        return UniquePath(Path.Combine(dir, name + ext));
+        return UniquePath(Path.Combine(dir, name + ext), reserved);
     }
 
     /// <summary>Trims whitespace and removes a single matching pair of outer double quotes (e.g. Explorer "Copy as path").</summary>

@@ -431,10 +431,17 @@ public static class Ui
         g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
         var icon = Icon(glyph, 16, 0.82);
+        var titleLabel = Label(title, 0, true);
         var textStack = new StackPanel { Spacing = 2, VerticalAlignment = VerticalAlignment.Center };
-        textStack.Children.Add(Label(title, 0, true));
+        textStack.Children.Add(titleLabel);
         if (!string.IsNullOrEmpty(description))
             textStack.Children.Add(Hint(description));
+
+        if (Microsoft.UI.Xaml.Automation.AutomationProperties.GetLabeledBy(control) is null &&
+            string.IsNullOrEmpty(Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(control)))
+        {
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetLabeledBy(control, titleLabel);
+        }
 
         control.VerticalAlignment = VerticalAlignment.Center;
         Grid.SetColumn(icon, 0);
@@ -503,6 +510,25 @@ public static class Ui
             Clipboard.SetContent(dp);
         }
         catch { }
+    }
+
+    /// <summary>
+    /// Shows any caller-constructed <see cref="ContentDialog"/> serialized through the global <see cref="DialogGate"/>
+    /// so overlapping dialogs across windows/pages never throw WinUI's single-dialog exception.
+    /// </summary>
+    public static async Task<ContentDialogResult> ShowCustomDialogAsync(ContentDialog dialog, Action? beforeShow = null, Action? afterHide = null)
+    {
+        await DialogGate.WaitAsync();
+        try
+        {
+            beforeShow?.Invoke();
+            return await dialog.ShowAsync();
+        }
+        finally
+        {
+            afterHide?.Invoke();
+            DialogGate.Release();
+        }
     }
 
     public static async void ShowError(string message) => await ShowDialog("提示", message);

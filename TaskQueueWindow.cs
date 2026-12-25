@@ -1266,8 +1266,6 @@ public sealed class TaskQueueWindow : Window
                 IsTextSelectionEnabled = true,
             };
             _logListView.Items.Add(tb);
-            while (_logListView.Items.Count > MaxLogBlocks)
-                _logListView.Items.RemoveAt(0);
             lastAdded = tb;
         }
 
@@ -1281,12 +1279,20 @@ public sealed class TaskQueueWindow : Window
         }
         EmitGroup();
 
+        // Trim in one batched snapshot pass instead of calling RemoveAt(0) on every appended block.
+        if (_logListView.Items.Count > MaxLogBlocks + 50)
+        {
+            var keep = new List<object>(MaxLogBlocks);
+            int start = _logListView.Items.Count - MaxLogBlocks;
+            for (int i = start; i < _logListView.Items.Count; i++)
+                keep.Add(_logListView.Items[i]);
+            _logListView.Items.Clear();
+            foreach (var item in keep)
+                _logListView.Items.Add(item);
+        }
+
         if (lastAdded != null && shouldAutoScroll)
         {
-            // Scrolling right after Items.Add is a no-op until the list has laid out the new
-            // containers (the initial snapshot is flushed in the constructor, before the window is
-            // shown), so defer it to the Low-priority dispatcher pass and retry on the next
-            // activation if the list still has no layout yet.
             _logScrollToEndPending = true;
             if (!DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, ScrollLogToEnd))
                 ScrollLogToEnd();
@@ -1301,12 +1307,11 @@ public sealed class TaskQueueWindow : Window
             return;
         try
         {
-            _logListView.UpdateLayout();
             var sv = _logScrollViewer ??= FindDescendant<ScrollViewer>(_logListView);
-            // ScrollIntoView alone stops at the pre-measure position of the last block (block
-            // heights are only estimated when the items are added) and never catches up with
-            // later blocks; setting the pixel offset to ScrollableHeight reaches the true end.
-            sv?.ChangeView(null, sv.ScrollableHeight, null, disableAnimation: true);
+            if (sv != null && sv.ScrollableHeight > 0)
+                sv.ChangeView(null, sv.ScrollableHeight, null, disableAnimation: true);
+            else
+                _logListView.ScrollIntoView(_logListView.Items[^1]);
         }
         catch { }
     }
@@ -1386,7 +1391,8 @@ public sealed class TaskQueueWindow : Window
         if (_closed) return;
         if (TaskQueue.Current.ActiveCount == 0)
         {
-            TaskQueue.Current.ClearFinished();
+            // Keep failed items so users don't lose error summaries or retry actions when closing the window.
+            TaskQueue.Current.ClearCompletedKeepFailed();
             _forceClosing = true;
             try { Close(); } catch { }
         }
@@ -1400,7 +1406,7 @@ public sealed class TaskQueueWindow : Window
     {
         _closing = true;
         DetachQueueSource();
-        TaskQueue.Current.ClearFinished();
+        TaskQueue.Current.ClearCompletedKeepFailed();
     }
 
     private void OnAppWindowClosing(AppWindow sender, AppWindowClosingEventArgs args)
@@ -1461,7 +1467,7 @@ public sealed class TaskQueueWindow : Window
                 XamlRoot = _root.XamlRoot,
             };
 
-            var res = await dlg.ShowAsync();
+            var res = await Ui.ShowCustomDialogAsync(dlg);
             if (res == ContentDialogResult.Primary && !_closed)
             {
                 _closeAfterStop = true;

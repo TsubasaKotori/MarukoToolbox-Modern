@@ -119,6 +119,9 @@ public sealed class AppSettings
 
     public static string Dir => AppPaths.DataDir;
     public static string FilePath => Path.Combine(Dir, "settings.json");
+    public static Action<string>? DiagnosticsLogger { get; set; }
+
+    private static readonly object SaveGate = new();
 
     public static AppSettings Load()
     {
@@ -133,9 +136,19 @@ public sealed class AppSettings
                     s.Normalize();
                     return s;
                 }
+                DiagnosticsLogger?.Invoke("AppSettings.Load: settings.json deserialized to null; using defaults.");
             }
         }
-        catch { }
+        catch (Exception ex)
+        {
+            DiagnosticsLogger?.Invoke($"AppSettings.Load: failed to read settings.json ({ex.Message}); backing up and using defaults.");
+            try
+            {
+                if (File.Exists(FilePath))
+                    File.Copy(FilePath, FilePath + ".corrupt.bak", overwrite: true);
+            }
+            catch { }
+        }
         return new AppSettings();
     }
 
@@ -157,13 +170,33 @@ public sealed class AppSettings
 
     public void Save()
     {
+        string? tmpPath = null;
         try
         {
-            Normalize();
-            ShutdownWhenDone = PostJobAction == "shutdown";
-            Directory.CreateDirectory(Dir);
-            File.WriteAllText(FilePath, JsonSerializer.Serialize(this, JsonOpts));
+            lock (SaveGate)
+            {
+                Normalize();
+                ShutdownWhenDone = PostJobAction == "shutdown";
+                Directory.CreateDirectory(Dir);
+                var payload = JsonSerializer.Serialize(this, JsonOpts);
+                tmpPath = $"{FilePath}.{Environment.ProcessId}.{Guid.NewGuid().ToString("N")[..6]}.tmp";
+                var bytes = System.Text.Encoding.UTF8.GetBytes(payload);
+                using (var fs = new FileStream(tmpPath, FileMode.CreateNew, FileAccess.Write, FileShare.None, 4096, FileOptions.WriteThrough))
+                {
+                    fs.Write(bytes, 0, bytes.Length);
+                    fs.Flush(flushToDisk: true);
+                }
+                File.Move(tmpPath, FilePath, overwrite: true);
+                tmpPath = null;
+            }
         }
-        catch { }
+        catch (Exception ex)
+        {
+            DiagnosticsLogger?.Invoke($"AppSettings.Save: failed ({ex.Message}).");
+            if (tmpPath != null)
+            {
+                try { if (File.Exists(tmpPath)) File.Delete(tmpPath); } catch { }
+            }
+        }
     }
 }

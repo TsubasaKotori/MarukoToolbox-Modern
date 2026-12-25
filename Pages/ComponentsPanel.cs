@@ -94,9 +94,10 @@ public sealed class ComponentsPanel : UserControl
             new Border { Style = S.AppStyle("CardBorderStyle"), Child = list },
             _info);
 
-        Loaded += (_, _) =>
+        Loaded += async (_, _) =>
         {
-            Tools.Refresh(App.Settings);
+            var settings = App.Settings;
+            await Task.Run(() => Tools.Refresh(settings));
             RefreshStatus();
         };
         RefreshStatus();
@@ -551,9 +552,9 @@ public sealed class ComponentsPanel : UserControl
         var url = await Ui.ShowPromptAsync(L.T("自定义镜像地址"), "https://example.com/ffmpeg-release-essentials.zip",
             App.Settings.FfmpegMirrorUrl ?? "");
         if (url == null) return;
-        if (!ToolDownloader.IsHttpUrl(url))
+        if (!ToolDownloader.IsHttpsUrl(url))
         {
-            Ui.ShowError(L.T("下载地址无效（仅支持 http / https）。"));
+            Ui.ShowError(L.T("下载地址无效（自定义镜像仅支持 https）。"));
             return;
         }
         await DownloadFfmpegFromAsync(ToolDownloader.FfmpegSourceCustom, url);
@@ -562,6 +563,11 @@ public sealed class ComponentsPanel : UserControl
     private async Task RunDownloadAsync(ComponentRow row, string? source = null, string? customUrl = null)
     {
         if (_downloading) return;
+        if (ToolDownloader.IsDownloading)
+        {
+            SetInfo(L.T("已有组件正在下载，请等待当前下载完成后再试。"));
+            return;
+        }
         var btn = row.Download;
         if (btn == null) return;
 
