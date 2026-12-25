@@ -38,6 +38,7 @@ public partial class App : Application
         Trace("ctor: start");
         InitializeComponent();
 
+        AppSettings.DiagnosticsLogger = Trace;
         Settings = AppSettings.Load();
         Tools.SettingsProvider = () => Settings;
         TaskQueue.SettingsProvider = () => Settings;

@@ -146,6 +146,49 @@ public sealed class ProcessController
 
 public static class Runner
 {
+    private static readonly object ActiveGate = new();
+    private static readonly HashSet<Process> ActiveProcesses = new();
+
+    private static void RegisterProcess(Process p)
+    {
+        lock (ActiveGate) ActiveProcesses.Add(p);
+    }
+
+    private static void UnregisterProcess(Process p)
+    {
+        lock (ActiveGate) ActiveProcesses.Remove(p);
+    }
+
+    /// <summary>Kills all currently tracked child processes and waits up to <paramref name="timeout"/> for exit.</summary>
+    public static Task KillAndWaitAllAsync(TimeSpan timeout)
+    {
+        return Task.Run(() => KillAllSync((int)Math.Clamp(timeout.TotalMilliseconds, 0, 60_000)));
+    }
+
+    /// <summary>Synchronously terminates all tracked child processes with a bounded wait.</summary>
+    public static void KillAllSync(int timeoutMs = 2000)
+    {
+        Process[] snapshot;
+        lock (ActiveGate)
+        {
+            if (ActiveProcesses.Count == 0) return;
+            snapshot = new Process[ActiveProcesses.Count];
+            ActiveProcesses.CopyTo(snapshot);
+        }
+
+        foreach (var p in snapshot)
+        {
+            try { if (!p.HasExited) p.Kill(entireProcessTree: true); } catch { }
+        }
+
+        var deadline = Environment.TickCount64 + Math.Max(0, timeoutMs);
+        foreach (var p in snapshot)
+        {
+            var rem = (int)Math.Max(0, deadline - Environment.TickCount64);
+            try { if (!p.HasExited) p.WaitForExit(rem); } catch { }
+        }
+    }
+
     public static ProcessPriorityClass ParsePriority(string? setting) => setting switch
     {
         "low" or "低" => ProcessPriorityClass.BelowNormal,
@@ -186,6 +229,7 @@ public static class Runner
         using var p = new Process { StartInfo = psi };
         if (!p.Start()) throw new InvalidOperationException(L.T("无法启动进程：") + exe);
 
+        RegisterProcess(p);
         if (priority is { } prio && prio != ProcessPriorityClass.Normal)
         {
             try { p.PriorityClass = prio; } catch { }
@@ -202,12 +246,14 @@ public static class Runner
         catch (OperationCanceledException)
         {
             controller?.Resume();
-            try { p.Kill(true); } catch { }
+            try { if (!p.HasExited) p.Kill(entireProcessTree: true); } catch { }
+            try { await p.WaitForExitAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false); } catch { }
             throw;
         }
         finally
         {
             controller?.Detach();
+            UnregisterProcess(p);
         }
         await Task.WhenAll(errTask, outTask).ConfigureAwait(false);
         return p.ExitCode;
@@ -332,14 +378,26 @@ public static class Runner
         return result;
     }
 
-    /// <summary>Formats an executable + argument list into a copyable shell command line.</summary>
+    /// <summary>Formats an executable + argument list into a Windows cmd/PowerShell-safer command line.</summary>
     public static string FormatCommandLine(string exe, IReadOnlyList<string> args)
     {
-        static string Q(string s) =>
-            string.IsNullOrEmpty(s) ? "\"\"" :
-            s.IndexOfAny(new[] { ' ', '\t', '"', '&', '|', '<', '>', ';', '^' }) >= 0
-                ? "\"" + s.Replace("\"", "\\\"") + "\""
-                : s;
+        static string Q(string s)
+        {
+            if (string.IsNullOrEmpty(s)) return "\"\"";
+            if (s.IndexOfAny(new[] { ' ', '\t', '"', '&', '|', '<', '>', ';', '^', '(', ')', '%', '!', '$', '`', '{', '}' }) < 0)
+                return s;
+
+            // Escape embedded quotes with doubled quotes ("") so both Windows cmd.exe quote toggling
+            // and modern MSVC CommandLineToArgvW / PowerShell stay balanced; double trailing backslashes
+            // so the closing quote is never treated as an escaped character.
+            var escaped = s.Replace("\"", "\"\"");
+            int trailingBackslashes = 0;
+            for (int i = escaped.Length - 1; i >= 0 && escaped[i] == '\\'; i--)
+                trailingBackslashes++;
+            if (trailingBackslashes > 0)
+                escaped += new string('\\', trailingBackslashes);
+            return "\"" + escaped + "\"";
+        }
 
         var sb = new StringBuilder();
         sb.Append(Q(string.IsNullOrWhiteSpace(exe) ? "ffmpeg" : Path.GetFileName(exe)));
@@ -463,11 +521,6 @@ public static class Runner
     public static void OpenWithShell(string target)
     {
         if (string.IsNullOrWhiteSpace(target)) return;
-        if (Directory.Exists(target))
-        {
-            OpenFolder(target);
-            return;
-        }
         if (IsLowIntegrityProcess())
         {
             ReportLowIntegrity(target);
@@ -475,7 +528,15 @@ public static class Runner
         }
         Task.Run(() =>
         {
-            try { using var _ = Process.Start(new ProcessStartInfo(target) { UseShellExecute = true }); }
+            try
+            {
+                if (Directory.Exists(target))
+                {
+                    LaunchExplorerFolder(target);
+                    return;
+                }
+                using var _ = Process.Start(new ProcessStartInfo(target) { UseShellExecute = true });
+            }
             catch (Exception ex)
             {
                 ShellErrorHandler?.Invoke(L.F("无法打开：{0}\n{1}", "Failed to open: {0}\n{1}", target, ex.Message));

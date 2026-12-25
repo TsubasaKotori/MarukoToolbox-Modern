@@ -898,13 +898,15 @@ public sealed class AudioPage : UserControl
         var sr = SampleRate;
         var ch = Channels;
 
+        var reserved = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var specs = new List<QueueJobSpec>(files.Length);
         for (int i = 0; i < files.Length; i++)
         {
             var file = files[i];
-            var output = Cmd.OutputIn(file, "_audio", ext, outDir);
+            var output = Cmd.OutputIn(file, "_audio", ext, outDir, reserved);
             var args = Cmd.AudioEncode(file, output, enc, br, custom, ln, sr, ch);
             var cmdStr = Runner.FormatCommandLine(Tools.HasFfmpeg ? Tools.Ffmpeg : "ffmpeg", args);
-            TaskQueue.Current.Enqueue(
+            specs.Add(new QueueJobSpec(
                 $"{Path.GetFileName(file)} ({i + 1}/{files.Length})",
                 async ctx =>
                 {
@@ -912,12 +914,12 @@ public sealed class AudioPage : UserControl
                     ctx.ExpectedSeconds = mi?.Duration ?? 0;
                     await ctx.RunFfmpegAsync(args).ConfigureAwait(false);
                 },
-                fileName: Path.GetFileName(file),
-                outputPath: output,
-                engineTag: "FFmpeg",
-                commandPreview: cmdStr,
-                openWindow: i == 0);
+                FileName: Path.GetFileName(file),
+                OutputPath: output,
+                EngineTag: "FFmpeg",
+                CommandPreview: cmdStr));
         }
+        TaskQueue.Current.EnqueueRange(specs, openWindow: true);
         _statusNote = L.F("已加入批量队列：{0} 个文件", "Queued {0} audio files", files.Length);
         UpdateSummary();
     }

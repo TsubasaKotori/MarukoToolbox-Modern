@@ -350,7 +350,9 @@ public sealed class QueueItem : ObservableObject
     private const int MaxLineChars = 8000;
 
     private readonly object _logGate = new();
-    private readonly List<string> _logBuffer = new();
+    private readonly string[] _logBuffer = new string[MaxLogLines];
+    private int _logHead;
+    private int _logCount;
     private JobStatus _status = JobStatus.Pending;
     private double _progress;
     private string _statsText = "";
@@ -426,20 +428,54 @@ public sealed class QueueItem : ObservableObject
         var safe = line.Length > MaxLineChars ? line[..MaxLineChars] : line;
         lock (_logGate)
         {
-            _logBuffer.Add(safe);
-            if (_logBuffer.Count > MaxLogLines) _logBuffer.RemoveAt(0);
+            int writeIdx = (_logHead + _logCount) % MaxLogLines;
+            _logBuffer[writeIdx] = safe;
+            if (_logCount < MaxLogLines) _logCount++;
+            else _logHead = (_logHead + 1) % MaxLogLines;
         }
         LogAppended?.Invoke(safe);
     }
 
     public IReadOnlyList<string> SnapshotLogs()
     {
-        lock (_logGate) return _logBuffer.ToArray();
+        lock (_logGate)
+        {
+            if (_logCount == 0) return Array.Empty<string>();
+            var copy = new string[_logCount];
+            for (int i = 0; i < _logCount; i++)
+                copy[i] = _logBuffer[(_logHead + i) % MaxLogLines];
+            return copy;
+        }
     }
 
     internal void ClearLogs()
     {
-        lock (_logGate) _logBuffer.Clear();
+        lock (_logGate)
+        {
+            Array.Clear(_logBuffer, 0, _logBuffer.Length);
+            _logHead = 0;
+            _logCount = 0;
+        }
+    }
+
+    internal void RefreshLanguage()
+    {
+        var elapsed = (FinishedAt ?? DateTime.Now) - (StartedAt ?? DateTime.Now);
+        StatusText = Status switch
+        {
+            JobStatus.Pending => L.T("等待中"),
+            JobStatus.Paused => L.T("已暂停"),
+            JobStatus.Completed => FinishedAt.HasValue
+                ? L.F("完成 · {0}", "Done · {0}", TaskQueue.FormatDuration(elapsed))
+                : L.T("已完成"),
+            JobStatus.Cancelled => FinishedAt.HasValue
+                ? L.F("已取消 · {0}", "Cancelled · {0}", TaskQueue.FormatDuration(elapsed))
+                : L.T("已取消"),
+            JobStatus.Failed => L.F("失败：{0}", "Failed: {0}",
+                string.IsNullOrEmpty(ErrorMessage) ? L.T("未知错误") : ErrorMessage.Split('\n').FirstOrDefault()?.Trim() ?? ErrorMessage),
+            _ => StatusText,
+        };
+        OnPropertyChanged(nameof(StatusBadge));
     }
 }
 
@@ -629,6 +665,26 @@ public sealed class TaskQueue : ObservableObject
             CancelItem(item);
     }
 
+    /// <summary>Cancels all active items and waits for their child processes to terminate (force-killing on timeout).</summary>
+    public async Task CancelAllAndWaitAsync(TimeSpan timeout)
+    {
+        var active = Items.Where(i => i.IsActive).ToList();
+        if (active.Count == 0)
+        {
+            await Runner.KillAndWaitAllAsync(timeout).ConfigureAwait(false);
+            return;
+        }
+
+        var completions = active.Select(i => i.Completion.Task).ToArray();
+        foreach (var item in active)
+            CancelItem(item);
+
+        var allDone = Task.WhenAll(completions);
+        var finished = await Task.WhenAny(allDone, Task.Delay(timeout)).ConfigureAwait(false);
+        if (finished != allDone)
+            await Runner.KillAndWaitAllAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false);
+    }
+
     public void TogglePause(QueueItem item)
     {
         if (item.Status == JobStatus.Running && item.Controller != null)
@@ -694,6 +750,30 @@ public sealed class TaskQueue : ObservableObject
                 Items.Remove(item);
             if (SelectedItem != null && !Items.Contains(SelectedItem))
                 SelectedItem = Items.FirstOrDefault();
+            NotifySummary();
+        });
+    }
+
+    /// <summary>Clears completed and cancelled items while retaining failed ones so users keep error details and retry actions.</summary>
+    public void ClearCompletedKeepFailed()
+    {
+        OnUi(() =>
+        {
+            foreach (var item in Items.Where(i => i.Status is JobStatus.Completed or JobStatus.Cancelled).ToList())
+                Items.Remove(item);
+            if (SelectedItem != null && !Items.Contains(SelectedItem))
+                SelectedItem = Items.FirstOrDefault();
+            NotifySummary();
+        });
+    }
+
+    /// <summary>Re-localizes cached status labels on existing queue items after a runtime language switch.</summary>
+    public void RefreshLanguage()
+    {
+        OnUi(() =>
+        {
+            foreach (var item in Items)
+                item.RefreshLanguage();
             NotifySummary();
         });
     }
@@ -905,27 +985,32 @@ public sealed class TaskQueue : ObservableObject
 
             lock (_gate) _running.Remove(item);
 
-            item.Completion.TrySetResult(new JobRunResult(finalStatus, errMsg, logPath));
-
             OnUi(() =>
             {
-                item.Status = finalStatus;
-                if (finalStatus == JobStatus.Completed)
+                try
                 {
-                    item.Progress = 1;
-                    item.StatusText = L.F("完成 · {0}", "Done · {0}", FormatDuration(elapsed));
+                    item.Status = finalStatus;
+                    if (finalStatus == JobStatus.Completed)
+                    {
+                        item.Progress = 1;
+                        item.StatusText = L.F("完成 · {0}", "Done · {0}", FormatDuration(elapsed));
+                    }
+                    else if (finalStatus == JobStatus.Cancelled)
+                    {
+                        item.StatusText = L.F("已取消 · {0}", "Cancelled · {0}", FormatDuration(elapsed));
+                    }
+                    else
+                    {
+                        item.ErrorMessage = errMsg ?? L.T("未知错误");
+                        item.StatusText = L.F("失败：{0}", "Failed: {0}", ShortLine(item.ErrorMessage));
+                    }
+                    NotifySummary();
+                    Pump();
                 }
-                else if (finalStatus == JobStatus.Cancelled)
+                finally
                 {
-                    item.StatusText = L.F("已取消 · {0}", "Cancelled · {0}", FormatDuration(elapsed));
+                    item.Completion.TrySetResult(new JobRunResult(finalStatus, errMsg, logPath));
                 }
-                else
-                {
-                    item.ErrorMessage = errMsg ?? L.T("未知错误");
-                    item.StatusText = L.F("失败：{0}", "Failed: {0}", ShortLine(item.ErrorMessage));
-                }
-                NotifySummary();
-                Pump();
 
                 bool allDone;
                 lock (_gate) allDone = _running.Count == 0 && Items.All(i => !i.IsActive);
