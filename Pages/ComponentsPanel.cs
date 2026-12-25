@@ -96,11 +96,9 @@ public sealed class ComponentsPanel : UserControl
 
         Loaded += async (_, _) =>
         {
-            var settings = App.Settings;
-            await Task.Run(() => Tools.Refresh(settings));
-            RefreshStatus();
+            await RefreshStatusAsync(rescanTools: true);
         };
-        RefreshStatus();
+        _ = RefreshStatusAsync(rescanTools: false);
     }
 
     private static ComponentRow CreateRow(Part kind, string glyph, string title, string description, string ext, Button? download)
@@ -359,31 +357,64 @@ public sealed class ComponentsPanel : UserControl
         if (!string.IsNullOrEmpty(path) && File.Exists(path)) Runner.RevealInExplorer(path);
     }
 
-    private void RefreshStatus()
+    private readonly record struct RowProbeResult(bool ManualMissing, bool HasResolved, bool HasManaged);
+
+    private static RowProbeResult ProbeRowDisk(Part kind, string? configured, string? resolved)
+    {
+        var manual = NullIfBlank(configured);
+        bool manualMissing = manual != null && !File.Exists(manual);
+        bool hasResolved = !string.IsNullOrEmpty(resolved) && File.Exists(resolved);
+        var managedDir = ManagedDirOf(kind);
+        bool hasManaged = managedDir != null && Directory.Exists(managedDir);
+        return new RowProbeResult(manualMissing, hasResolved, hasManaged);
+    }
+
+    private async Task RefreshStatusAsync(bool rescanTools)
     {
         var s = App.Settings;
+        var probes = await Task.Run(() =>
+        {
+            if (rescanTools) Tools.Refresh(s);
+            return new Dictionary<Part, RowProbeResult>
+            {
+                [Part.Ffmpeg] = ProbeRowDisk(Part.Ffmpeg, s.FfmpegPath, ResolvedPath(_ffmpeg)),
+                [Part.MkvToolNix] = ProbeRowDisk(Part.MkvToolNix, s.MkvMergePath, ResolvedPath(_mkv)),
+                [Part.MediaInfo] = ProbeRowDisk(Part.MediaInfo, s.MediaInfoPath, ResolvedPath(_mediaInfo)),
+                [Part.HandBrake] = ProbeRowDisk(Part.HandBrake, s.HandBrakePath, ResolvedPath(_handBrake)),
+                [Part.Player] = ProbeRowDisk(Part.Player, s.PlayerPath, ResolvedPath(_player)),
+            };
+        });
+        ApplyStatusProbes(s, probes);
+    }
 
+    private void RefreshStatus()
+    {
+        _ = RefreshStatusAsync(rescanTools: false);
+    }
+
+    private void ApplyStatusProbes(AppSettings s, IReadOnlyDictionary<Part, RowProbeResult> probes)
+    {
         bool ffmpegOk = Tools.HasFfmpeg && Tools.HasFfprobe;
         SetBadge(_ffmpeg, ffmpegOk ? L.T("已安装") : Tools.HasFfmpeg ? L.T("缺少 ffprobe") : L.T("未安装"), ffmpegOk);
-        ApplyRow(_ffmpeg, s.FfmpegPath, ResolvedPath(_ffmpeg));
+        ApplyRow(_ffmpeg, s.FfmpegPath, ResolvedPath(_ffmpeg), probes[Part.Ffmpeg]);
         UpdateActionButton(_ffmpeg, Tools.HasFfmpeg, accentWhenMissing: true);
 
         if (Tools.HasMkvMerge && Tools.HasMkvExtract) SetBadge(_mkv, L.T("已安装"), true);
         else if (Tools.HasMkvMerge) SetBadge(_mkv, L.T("部分可用"), false);
         else SetBadge(_mkv, L.T("未安装"), false);
-        ApplyRow(_mkv, s.MkvMergePath, ResolvedPath(_mkv));
+        ApplyRow(_mkv, s.MkvMergePath, ResolvedPath(_mkv), probes[Part.MkvToolNix]);
         UpdateActionButton(_mkv, Tools.HasMkvMerge, accentWhenMissing: false);
 
         SetBadge(_mediaInfo, Tools.HasMediaInfoDll ? L.T("已安装") : L.T("未安装"), Tools.HasMediaInfoDll);
-        ApplyRow(_mediaInfo, s.MediaInfoPath, ResolvedPath(_mediaInfo));
+        ApplyRow(_mediaInfo, s.MediaInfoPath, ResolvedPath(_mediaInfo), probes[Part.MediaInfo]);
         UpdateActionButton(_mediaInfo, Tools.HasMediaInfoDll, accentWhenMissing: false);
 
         SetBadge(_handBrake, Tools.HasHandBrakeCli ? L.T("已安装") : L.T("未安装"), Tools.HasHandBrakeCli);
-        ApplyRow(_handBrake, s.HandBrakePath, ResolvedPath(_handBrake));
+        ApplyRow(_handBrake, s.HandBrakePath, ResolvedPath(_handBrake), probes[Part.HandBrake]);
         UpdateActionButton(_handBrake, Tools.HasHandBrakeCli, accentWhenMissing: false);
 
         SetBadge(_player, Tools.HasPlayer ? L.T("已检测") : L.T("未设置"), Tools.HasPlayer);
-        ApplyRow(_player, s.PlayerPath, ResolvedPath(_player));
+        ApplyRow(_player, s.PlayerPath, ResolvedPath(_player), probes[Part.Player]);
     }
 
     /// <summary>已安装的组件显示「重新安装」，未安装显示「下载」；只有缺失的 FFmpeg 用强调样式。</summary>
@@ -400,11 +431,11 @@ public sealed class ComponentsPanel : UserControl
         btn.Content = installed ? L.T("重新安装") : L.T("下载");
     }
 
-    private static void ApplyRow(ComponentRow row, string? configured, string? resolved)
+    private static void ApplyRow(ComponentRow row, string? configured, string? resolved, RowProbeResult probe)
     {
         var manual = NullIfBlank(configured);
-        bool manualMissing = manual != null && !File.Exists(manual);
-        bool hasResolved = !string.IsNullOrEmpty(resolved) && File.Exists(resolved);
+        bool manualMissing = probe.ManualMissing;
+        bool hasResolved = probe.HasResolved;
 
         string subtitle;
         string tip;
@@ -440,7 +471,7 @@ public sealed class ComponentsPanel : UserControl
         // clearing it would only fall back to the very same downloaded copy, so offer「删除」instead.
         var managedDir = ManagedDirOf(row.Kind);
         bool manualIsManaged = managedDir != null && ToolDownloader.IsPathInside(managedDir, manual);
-        bool hasManaged = managedDir != null && Directory.Exists(managedDir);
+        bool hasManaged = probe.HasManaged;
         row.ClearPath.Visibility = manual != null && !manualIsManaged ? Visibility.Visible : Visibility.Collapsed;
         row.Delete.Visibility = hasManaged ? Visibility.Visible : Visibility.Collapsed;
     }

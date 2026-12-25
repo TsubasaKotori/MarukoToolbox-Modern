@@ -224,12 +224,12 @@ public sealed class ExtractPage : UserControl
         if (selected.Count == 0) { Ui.ShowError("请至少勾选一条要抽取的轨道"); return; }
         if (!Ui.CheckFfmpegAvailable()) return;
 
-        var src = _mi.Path;
+        var src = Path.GetFullPath(_mi.Path);
         var dir = Path.GetDirectoryName(src) ?? "";
         if (!string.IsNullOrEmpty(dir) && !Ui.ValidateOutputDirectory(dir, out dir)) return;
         var baseName = Path.GetFileNameWithoutExtension(src);
 
-        var reserved = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var reserved = TaskQueue.Current.GetReservedOutputPaths();
         for (int i = 0; i < selected.Count; i++)
         {
             var st = selected[i];

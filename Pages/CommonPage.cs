@@ -715,11 +715,30 @@ public sealed class CommonPage : UserControl
             : L.T("已加入任务队列");
     }
 
-    private void OnExportGif(object sender, RoutedEventArgs e)
+    private async void OnExportGif(object sender, RoutedEventArgs e)
     {
         var fmt = _gifFmt.SelectedIndex == 1 ? "webp" : "gif";
+        bool outWasBlank = string.IsNullOrWhiteSpace(_gifOut.Text);
         if (!Ui.TryResolveAndValidateIoPaths(_gifIn.Text, _gifOut.Text, "_anim", "." + fmt, out var input, out var output, "视频", "输出")) return;
         if (!Ui.CheckFfmpegAvailable()) return;
+
+        if (!outWasBlank)
+        {
+            var (proceed, chosenFmt, chosenOut) = await Ui.ResolveFormatExtensionMismatchAsync(
+                fmt, "." + fmt, output, new[] { "gif", "webp" }, input, "_anim", new[] { input });
+            if (!proceed) return;
+            if (!string.Equals(chosenFmt, fmt, StringComparison.OrdinalIgnoreCase))
+            {
+                fmt = chosenFmt.ToLowerInvariant();
+                _gifFmt.SelectedIndex = fmt == "webp" ? 1 : 0;
+                _gifOut.Text = chosenOut;
+            }
+            else if (!string.Equals(chosenOut, output, StringComparison.Ordinal))
+            {
+                output = chosenOut;
+                _gifOut.Text = chosenOut;
+            }
+        }
 
         var startSec = Math.Max(0, Runner.ParseHms(_gifStart.Text));
         var dur = Ui.Val(_gifDur);

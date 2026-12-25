@@ -22,6 +22,7 @@ public sealed class AdaptiveRow : Panel
         public bool IsGap;
         public double Natural;
         public double Nominal;
+        public double MeasuredWidth;
     }
 
     private readonly List<Cell> _cells = new();
@@ -141,25 +142,41 @@ public sealed class AdaptiveRow : Panel
         int n = _cells.Count;
         if (n == 0) return new Size(0, 0);
 
-        foreach (var cell in _cells)
-            cell.Element.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
-
         double sumNominal = 0;
         for (int i = 0; i < n; i++)
         {
             var cell = _cells[i];
-            double natural = cell.Element.DesiredSize.Width;
-            if (double.IsNaN(natural) || double.IsInfinity(natural) || natural < 0) natural = 0;
-            cell.Natural = natural;
-            if (cell.Width.IsAbsolute) cell.Nominal = cell.Width.Value;
-            else if (cell.Width.IsAuto) cell.Nominal = natural;
-            else cell.Nominal = StarNominal(cell.Element, natural);
+            if (cell.IsGap)
+            {
+                cell.Natural = 0;
+                cell.MeasuredWidth = 0;
+                cell.Nominal = cell.Width.IsAbsolute ? cell.Width.Value : 0;
+            }
+            else if (cell.Width.IsAbsolute)
+            {
+                // Fixed-pixel cells always pack at Width.Value (AdaptiveRowLayout never reads Natural for Pixel cells),
+                // so measure them directly at their final pixel width once instead of measuring at Infinity and re-measuring.
+                double px = Math.Max(0, cell.Width.Value);
+                cell.Element.Measure(new Size(px, double.PositiveInfinity));
+                cell.Natural = px;
+                cell.MeasuredWidth = px;
+                cell.Nominal = px;
+            }
+            else
+            {
+                cell.Element.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+                double natural = cell.Element.DesiredSize.Width;
+                if (double.IsNaN(natural) || double.IsInfinity(natural) || natural < 0) natural = 0;
+                cell.Natural = natural;
+                cell.MeasuredWidth = natural;
+                cell.Nominal = cell.Width.IsAuto ? natural : StarNominal(cell.Element, natural);
+            }
             sumNominal += cell.Nominal;
 
             var kind = cell.Width.IsAbsolute ? AdaptiveCellKind.Pixel
                 : cell.Width.IsAuto ? AdaptiveCellKind.Auto
                 : AdaptiveCellKind.Star;
-            _specs[i] = new AdaptiveCellSpec(kind, cell.Width.Value, natural, cell.Nominal, cell.IsGap);
+            _specs[i] = new AdaptiveCellSpec(kind, cell.Width.Value, cell.Natural, cell.Nominal, cell.IsGap);
         }
 
         double width = availableSize.Width;
@@ -176,12 +193,11 @@ public sealed class AdaptiveRow : Panel
             for (int k = 0; k < line.Cells.Count; k++)
             {
                 var cell = _cells[line.Cells[k]];
+                if (cell.IsGap) continue;
                 var el = cell.Element;
                 double targetW = Math.Max(0, line.Widths[k]);
-                // Skip the redundant second measure when the element already measured at its packed width
-                // and does not wrap text to a narrower constraint.
-                bool canReuse = Math.Abs(targetW - cell.Natural) < 0.5 &&
-                                (el is not TextBlock tb || tb.TextWrapping == TextWrapping.NoWrap);
+                bool canReuse = Math.Abs(targetW - cell.MeasuredWidth) < 0.5 &&
+                                (cell.Width.IsAbsolute || el is not TextBlock tb || tb.TextWrapping == TextWrapping.NoWrap);
                 if (!canReuse)
                     el.Measure(new Size(targetW, double.PositiveInfinity));
                 lineHeight = Math.Max(lineHeight, el.DesiredSize.Height);

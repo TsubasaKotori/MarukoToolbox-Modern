@@ -24,8 +24,10 @@ public sealed class AppState : ObservableObject
     public bool VideoUseTimeRange { get; set; }
     public string VideoStartTime { get; set; } = "00:00:00";
     public string VideoEndTime { get; set; } = "00:00:00";
-    public int VideoAudioTrackIndex { get; set; } = 0;
-    public int VideoSubtitleTrackIndex { get; set; } = 0;
+    /// <summary>Explicit user-selected audio track (-1 = all, 0..N = specific track), or null to use smart default.</summary>
+    public int? VideoAudioTrackIndex { get; set; }
+    /// <summary>Explicit user-selected subtitle track (0..N), or null to use default track 0.</summary>
+    public int? VideoSubtitleTrackIndex { get; set; }
     public ObservableCollection<string> VideoBatch { get; } = new();
 
     // ---- Audio page state ----
@@ -103,6 +105,12 @@ public sealed class AppState : ObservableObject
 
     public void SendToVideo(string filePath)
     {
+        if (!string.Equals(VideoInput, filePath, StringComparison.OrdinalIgnoreCase))
+        {
+            VideoAudioTrackIndex = null;
+            VideoSubtitleTrackIndex = null;
+            VideoMediaInfo = null;
+        }
         VideoInput = filePath;
         VideoInputRequested?.Invoke(filePath);
     }

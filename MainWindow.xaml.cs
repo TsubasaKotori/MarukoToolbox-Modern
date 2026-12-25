@@ -73,6 +73,7 @@ public sealed partial class MainWindow : Window
     private bool _closed;
     private bool _forceClosing;
     private bool _confirmingClose;
+    private bool _stoppingForExit;
 
     public MainWindow()
     {
@@ -746,6 +747,7 @@ public sealed partial class MainWindow : Window
         TaskQueue.Current.QueueOpenedRequested -= OnQueueOpenedRequested;
         TaskQueue.Current.AllJobsCompleted -= OnAllJobsCompleted;
         Runner.ShellErrorHandler = null;
+        ToolDownloader.CancelActiveDownload();
         TaskQueue.Current.CancelAll();
         Runner.KillAllSync(1500);
 
@@ -773,6 +775,11 @@ public sealed partial class MainWindow : Window
 
     private void OnAppWindowClosing(AppWindow sender, AppWindowClosingEventArgs args)
     {
+        if (_stoppingForExit)
+        {
+            args.Cancel = true;
+            return;
+        }
         if (!_forceClosing && TaskQueue.Current.ActiveCount > 0)
         {
             args.Cancel = true;
@@ -787,7 +794,7 @@ public sealed partial class MainWindow : Window
 
     private async Task ConfirmCloseMainWindowAsync()
     {
-        if (_confirmingClose || Root.XamlRoot is null) return;
+        if (_confirmingClose || _stoppingForExit || Root.XamlRoot is null) return;
         _confirmingClose = true;
         try
         {
@@ -818,16 +825,22 @@ public sealed partial class MainWindow : Window
             var res = await Ui.ShowCustomDialogAsync(dlg);
             if (res == ContentDialogResult.Primary)
             {
-                _forceClosing = true;
+                _stoppingForExit = true;
                 _saveBoundsTimer?.Stop();
                 CaptureWindowPlacement();
                 SaveWindowPlacement();
+                ToolDownloader.CancelActiveDownload();
                 await TaskQueue.Current.CancelAllAndWaitAsync(TimeSpan.FromSeconds(4));
+                _stoppingForExit = false;
+                _forceClosing = true;
                 _queueWindow?.ForceClose();
                 try { Close(); } catch { }
             }
         }
-        catch { }
+        catch
+        {
+            _stoppingForExit = false;
+        }
         finally { _confirmingClose = false; }
     }
 

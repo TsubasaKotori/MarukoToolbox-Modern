@@ -38,17 +38,40 @@ public static class ToolDownloader
     private const long MaxExtractedTotalBytes = 1536L * 1024 * 1024; // 1.5 GiB
     private const long MaxExtractedEntryBytes = 512L * 1024 * 1024; // 512 MiB
     private static int _downloadBusy;
+    private static readonly object ActiveDlCtsGate = new();
+    private static CancellationTokenSource? _activeLinkedCts;
 
     /// <summary>True while any component download/install is currently running in this process.</summary>
     public static bool IsDownloading => Volatile.Read(ref _downloadBusy) != 0;
 
-    private static void AcquireDownloadSlot()
+    /// <summary>Cancels any in-flight component download (called during application shutdown).</summary>
+    public static void CancelActiveDownload()
+    {
+        lock (ActiveDlCtsGate)
+        {
+            try { _activeLinkedCts?.Cancel(); } catch { }
+        }
+    }
+
+    private static CancellationToken AcquireDownloadSlot(CancellationToken callerCt, out CancellationTokenSource linkedCts)
     {
         if (Interlocked.CompareExchange(ref _downloadBusy, 1, 0) != 0)
             throw new InvalidOperationException(L.T("已有组件正在下载，请等待当前下载完成后再试。"));
+        linkedCts = CancellationTokenSource.CreateLinkedTokenSource(callerCt);
+        lock (ActiveDlCtsGate) _activeLinkedCts = linkedCts;
+        return linkedCts.Token;
     }
 
-    private static void ReleaseDownloadSlot() => Interlocked.Exchange(ref _downloadBusy, 0);
+    private static void ReleaseDownloadSlot(CancellationTokenSource? linkedCts)
+    {
+        lock (ActiveDlCtsGate)
+        {
+            if (ReferenceEquals(_activeLinkedCts, linkedCts))
+                _activeLinkedCts = null;
+        }
+        linkedCts?.Dispose();
+        Interlocked.Exchange(ref _downloadBusy, 0);
+    }
 
     public const string FfmpegOfficialSite = "https://ffmpeg.org/download.html";
     public const string FfmpegGyanSite = "https://www.gyan.dev/ffmpeg/builds/";
@@ -207,7 +230,7 @@ public static class ToolDownloader
     {
         var url = ResolveFfmpegUrl(source, customUrl);
         var shaUrl = ResolveFfmpegSha256Url(source);
-        AcquireDownloadSlot();
+        ct = AcquireDownloadSlot(ct, out var linkedCts);
         var tempZip = AppPaths.NewTempFile("ffmpeg-dl", ".zip");
         var targetBin = FfmpegManagedBinDir;
         Directory.CreateDirectory(targetBin);
@@ -267,7 +290,7 @@ public static class ToolDownloader
         }
         finally
         {
-            ReleaseDownloadSlot();
+            ReleaseDownloadSlot(linkedCts);
             try { if (File.Exists(tempZip)) File.Delete(tempZip); } catch { }
         }
     }
@@ -298,7 +321,7 @@ public static class ToolDownloader
     /// </summary>
     public static async Task<string> DownloadMkvToolNixAsync(Action<DownloadProgress>? onProgress, CancellationToken ct)
     {
-        AcquireDownloadSlot();
+        ct = AcquireDownloadSlot(ct, out var linkedCts);
         var archive = AppPaths.NewTempFile("mkvtoolnix-dl", ".7z");
         var extractDir = Path.Combine(AppPaths.SessionTempDir, "mkvtoolnix-extract-" + Guid.NewGuid().ToString("N")[..8]);
         var target = MkvToolNixManagedDir;
@@ -314,15 +337,14 @@ public static class ToolDownloader
             Directory.CreateDirectory(extractDir);
             await Task.Run(() => Extract7z(archive, extractDir, ct), ct).ConfigureAwait(false);
 
+            ValidateExtractedDirectory(extractDir);
+
             var wanted = new[] { "mkvmerge.exe", "mkvextract.exe", "mkvinfo.exe", "mkvpropedit.exe" };
             int copied = 0;
             foreach (var exe in wanted)
             {
                 var found = Directory.EnumerateFiles(extractDir, exe, SearchOption.AllDirectories).FirstOrDefault();
                 if (found == null) continue;
-                var attrs = File.GetAttributes(found);
-                if ((attrs & FileAttributes.ReparsePoint) != 0)
-                    throw new InvalidOperationException(L.T("压缩包中包含符号链接，已停止解压：") + exe);
                 if (!IsPathInside(extractDir, found))
                     throw new InvalidOperationException(L.T("压缩包中包含不安全的路径，已停止解压：") + exe);
                 File.Copy(found, Path.Combine(target, exe), overwrite: true);
@@ -338,7 +360,7 @@ public static class ToolDownloader
         }
         finally
         {
-            ReleaseDownloadSlot();
+            ReleaseDownloadSlot(linkedCts);
             try { if (File.Exists(archive)) File.Delete(archive); } catch { }
             try { if (Directory.Exists(extractDir)) Directory.Delete(extractDir, true); } catch { }
         }
@@ -369,7 +391,7 @@ public static class ToolDownloader
     /// </summary>
     public static async Task<string> DownloadMediaInfoAsync(Action<DownloadProgress>? onProgress, CancellationToken ct)
     {
-        AcquireDownloadSlot();
+        ct = AcquireDownloadSlot(ct, out var linkedCts);
         var tempZip = AppPaths.NewTempFile("mediainfo-dl", ".zip");
         var target = MediaInfoManagedDir;
         Directory.CreateDirectory(target);
@@ -419,7 +441,7 @@ public static class ToolDownloader
         }
         finally
         {
-            ReleaseDownloadSlot();
+            ReleaseDownloadSlot(linkedCts);
             try { if (File.Exists(tempZip)) File.Delete(tempZip); } catch { }
         }
     }
@@ -451,7 +473,7 @@ public static class ToolDownloader
     /// </summary>
     public static async Task<string> DownloadHandBrakeAsync(Action<DownloadProgress>? onProgress, CancellationToken ct)
     {
-        AcquireDownloadSlot();
+        ct = AcquireDownloadSlot(ct, out var linkedCts);
         var tempZip = AppPaths.NewTempFile("handbrake-dl", ".zip");
         var target = HandBrakeManagedDir;
         Directory.CreateDirectory(target);
@@ -500,7 +522,7 @@ public static class ToolDownloader
         }
         finally
         {
-            ReleaseDownloadSlot();
+            ReleaseDownloadSlot(linkedCts);
             try { if (File.Exists(tempZip)) File.Delete(tempZip); } catch { }
         }
     }
@@ -590,7 +612,21 @@ public static class ToolDownloader
             throw new InvalidOperationException(L.T("下载内容为空。"));
     }
 
-    /// <summary>Validates a `tar -tvf` listing for path traversal, link/special entries, and total extracted size.</summary>
+    /// <summary>Validates a plain `tar -tf` path listing (locale-independent, one entry path per line).</summary>
+    public static void ValidateTarPathListing(string listOut)
+    {
+        foreach (var raw in listOut.Split('\n'))
+        {
+            var entry = raw.TrimEnd('\r').Trim();
+            if (entry.Length == 0) continue;
+            ValidateTarEntryPath(entry);
+        }
+    }
+
+    /// <summary>
+    /// Validates a `tar -tvf` verbose listing for link/special entries and total extracted size without
+    /// assuming how many whitespace tokens the OS locale uses to format timestamps.
+    /// </summary>
     public static void ValidateTarVerboseListing(string listOut, long maxTotalBytes = MaxExtractedTotalBytes)
     {
         long totalBytes = 0;
@@ -599,31 +635,71 @@ public static class ToolDownloader
             var line = raw.TrimEnd('\r');
             if (string.IsNullOrWhiteSpace(line)) continue;
 
-            // bsdtar -tvf format: "<mode> <nlink> <user> <group> <size> <date...> <name>[ -> target | link to target]"
             var typeChar = line[0];
             if (typeChar is 'l' or 'h' or 'b' or 'c' or 'p' or 's')
                 throw new InvalidOperationException(L.T("压缩包中包含链接或特殊文件条目，已停止解压：") + line);
 
-            var m = Regex.Match(line, @"^[-d][rwxstST-]{9}\s+\d+\s+\S+\s+\S+\s+(\d+)\s+\S+\s+\S+\s+\S+\s+(.+)$");
-            if (m.Success)
-            {
-                if (long.TryParse(m.Groups[1].Value, out var entrySize) && entrySize > 0)
-                {
-                    if (entrySize > MaxExtractedEntryBytes)
-                        throw new InvalidOperationException(L.T("压缩包内单个文件超出大小限制，已停止解压：") + m.Groups[2].Value);
-                    totalBytes += entrySize;
-                    if (totalBytes > maxTotalBytes)
-                        throw new InvalidOperationException(L.T("解压总大小超出安全限制，已停止解压。"));
-                }
-                var entryName = m.Groups[2].Value.Trim();
-                ValidateTarEntryPath(entryName);
-                if (entryName.Contains(" -> ") || entryName.Contains(" link to ", StringComparison.OrdinalIgnoreCase))
-                    throw new InvalidOperationException(L.T("压缩包中包含链接条目，已停止解压：") + entryName);
-            }
-            else
+            if (line.Contains(" -> ", StringComparison.Ordinal) || line.Contains(" link to ", StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException(L.T("压缩包中包含链接条目，已停止解压：") + line);
+
+            // Fixed leading columns of bsdtar -tvf: "<mode> <nlink> <user> <group> <size> <locale-date...> <path>"
+            var head = Regex.Match(line, @"^[-d][rwxstST-]{9}\s+\d+\s+\S+\s+\S+\s+(\d+)\s+(.+)$");
+            if (!head.Success)
             {
                 ValidateTarEntryPath(line.Trim());
+                continue;
             }
+
+            if (long.TryParse(head.Groups[1].Value, out var entrySize) && entrySize > 0)
+            {
+                if (entrySize > MaxExtractedEntryBytes)
+                    throw new InvalidOperationException(L.T("压缩包内单个文件超出大小限制，已停止解压：") + line);
+                totalBytes += entrySize;
+                if (totalBytes > maxTotalBytes)
+                    throw new InvalidOperationException(L.T("解压总大小超出安全限制，已停止解压。"));
+            }
+
+            // Also catch traversal if ValidateTarVerboseListing is called standalone (without -tf) on standard 3-token dates.
+            var standardTail = Regex.Match(head.Groups[2].Value, @"^\S+\s+\S+\s+\S+\s+(.+)$");
+            if (standardTail.Success)
+            {
+                var candidatePath = standardTail.Groups[1].Value.Trim();
+                if (!candidatePath.Contains(':'))
+                {
+                    var norm = candidatePath.Replace('\\', '/');
+                    if (norm.StartsWith('/') || norm.Split('/').Any(s => s == ".."))
+                        throw new InvalidOperationException(L.T("压缩包中包含不安全的路径，已停止解压：") + candidatePath);
+                }
+                else if (Regex.IsMatch(candidatePath, @"^[A-Za-z]:"))
+                {
+                    throw new InvalidOperationException(L.T("压缩包中包含不安全的路径，已停止解压：") + candidatePath);
+                }
+            }
+        }
+    }
+
+    private static void ValidateExtractedDirectory(string rootDir)
+    {
+        var rootInfo = new DirectoryInfo(rootDir);
+        if ((rootInfo.Attributes & FileAttributes.ReparsePoint) != 0)
+            throw new InvalidOperationException(L.T("压缩包中包含符号链接，已停止解压：") + rootDir);
+
+        foreach (var dir in rootInfo.EnumerateDirectories("*", SearchOption.AllDirectories))
+        {
+            if ((dir.Attributes & FileAttributes.ReparsePoint) != 0)
+                throw new InvalidOperationException(L.T("压缩包中包含符号链接，已停止解压：") + dir.Name);
+        }
+
+        long totalDiskBytes = 0;
+        foreach (var file in rootInfo.EnumerateFiles("*", SearchOption.AllDirectories))
+        {
+            if ((file.Attributes & FileAttributes.ReparsePoint) != 0)
+                throw new InvalidOperationException(L.T("压缩包中包含符号链接，已停止解压：") + file.Name);
+            if (file.Length > MaxExtractedEntryBytes)
+                throw new InvalidOperationException(L.T("压缩包内单个文件超出大小限制，已停止解压：") + file.Name);
+            totalDiskBytes += file.Length;
+            if (totalDiskBytes > MaxExtractedTotalBytes)
+                throw new InvalidOperationException(L.T("解压总大小超出安全限制，已停止解压。"));
         }
     }
 
@@ -642,7 +718,13 @@ public static class ToolDownloader
         if (!File.Exists(tar))
             throw new InvalidOperationException(L.T("未找到系统 tar.exe，无法解压 7z 压缩包；请从官网手动下载并指定路径。"));
 
-        // Inspect verbose listing first to reject path traversal, symlinks/hardlinks, and excessive size.
+        // 1) Plain -tf listing checks exact entry paths cleanly regardless of locale timestamp formatting.
+        var (tfCode, tfOut, tfErr) = RunTar(tar, ct, "-tf", archive);
+        if (tfCode != 0)
+            throw new InvalidOperationException(L.T("解压失败：") + tfErr.Trim());
+        ValidateTarPathListing(tfOut);
+
+        // 2) Verbose -tvf listing checks link/special entries and uncompressed byte sizes before writing anything.
         var (listCode, listOut, listErr) = RunTar(tar, ct, "-tvf", archive);
         if (listCode != 0)
             throw new InvalidOperationException(L.T("解压失败：") + listErr.Trim());
@@ -667,6 +749,7 @@ public static class ToolDownloader
         foreach (var a in args) psi.ArgumentList.Add(a);
 
         using var p = Process.Start(psi) ?? throw new InvalidOperationException(L.T("解压失败：") + " tar.exe");
+        Runner.RegisterProcess(p);
         using var reg = ct.Register(() =>
         {
             try { if (!p.HasExited) p.Kill(entireProcessTree: true); } catch { }
@@ -681,6 +764,10 @@ public static class ToolDownloader
         {
             try { if (!p.HasExited) p.Kill(entireProcessTree: true); } catch { }
             throw;
+        }
+        finally
+        {
+            Runner.UnregisterProcess(p);
         }
         return (p.ExitCode, outTask.GetAwaiter().GetResult(), errTask.GetAwaiter().GetResult());
     }

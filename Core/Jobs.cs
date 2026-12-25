@@ -458,8 +458,32 @@ public sealed class QueueItem : ObservableObject
         }
     }
 
+    internal JobProgress? LastProgress { get; set; }
+    internal Func<string>? TitleFactory { get; init; }
+
+    internal static string FormatProgressStats(JobProgress info)
+    {
+        var parts = new List<string>();
+        if (info.FramesTotal > 0 && info.FramesDone > 0)
+            parts.Add(L.F("{0:0}/{1:0} 帧", "{0:0}/{1:0} f", info.FramesDone, info.FramesTotal));
+        if (info.Fps > 0.1)
+            parts.Add($"{info.Fps:0.0} fps");
+        if (info.Speed > 0.01)
+            parts.Add($"{info.Speed:0.00}x");
+        if (info.Eta > TimeSpan.Zero && info.Eta < TimeSpan.FromDays(2))
+            parts.Add(L.F("剩余 {0}", "ETA {0}", TaskQueue.FormatDuration(info.Eta)));
+        if (info.EstimatedOutputBytes > 0)
+            parts.Add($"≈{info.EstimatedOutputBytes / 1024.0 / 1024.0:0.0} MB");
+        return string.Join(" · ", parts);
+    }
+
     internal void RefreshLanguage()
     {
+        if (TitleFactory != null)
+            Title = TitleFactory();
+        if (LastProgress is { } lp && !string.IsNullOrEmpty(StatsText))
+            StatsText = FormatProgressStats(lp);
+
         var elapsed = (FinishedAt ?? DateTime.Now) - (StartedAt ?? DateTime.Now);
         StatusText = Status switch
         {
@@ -767,6 +791,22 @@ public sealed class TaskQueue : ObservableObject
         });
     }
 
+    /// <summary>
+    /// Returns normalized full output paths currently reserved by active (Pending / Running / Paused) queue items
+    /// so subsequent batches or auto-named jobs never collide with in-flight outputs not yet written to disk.
+    /// </summary>
+    public HashSet<string> GetReservedOutputPaths()
+    {
+        var set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var item in Items.ToArray())
+        {
+            if (!item.IsActive || string.IsNullOrWhiteSpace(item.OutputPath)) continue;
+            try { set.Add(Path.GetFullPath(item.OutputPath)); }
+            catch { set.Add(item.OutputPath); }
+        }
+        return set;
+    }
+
     /// <summary>Re-localizes cached status labels on existing queue items after a runtime language switch.</summary>
     public void RefreshLanguage()
     {
@@ -883,25 +923,14 @@ public sealed class TaskQueue : ObservableObject
             if (now - lastUiTick < 140 && info.Fraction < 1) return;
             lastUiTick = now;
 
-            var parts = new List<string>();
-            if (info.FramesTotal > 0 && info.FramesDone > 0)
-                parts.Add(L.F("{0:0}/{1:0} 帧", "{0:0}/{1:0} f", info.FramesDone, info.FramesTotal));
-            if (info.Fps > 0.1)
-                parts.Add($"{info.Fps:0.0} fps");
-            if (info.Speed > 0.01)
-                parts.Add($"{info.Speed:0.00}x");
-            if (info.Eta > TimeSpan.Zero && info.Eta < TimeSpan.FromDays(2))
-                parts.Add(L.F("剩余 {0}", "ETA {0}", FormatDuration(info.Eta)));
-            if (info.EstimatedOutputBytes > 0)
-                parts.Add($"≈{info.EstimatedOutputBytes / 1024.0 / 1024.0:0.0} MB");
-
-            var statsStr = string.Join(" · ", parts);
+            var statsStr = QueueItem.FormatProgressStats(info);
             var frac = Math.Clamp(info.Fraction, 0, 1);
 
             OnUi(() =>
             {
                 if (item.Status is JobStatus.Running or JobStatus.Paused)
                 {
+                    item.LastProgress = info;
                     item.Progress = frac;
                     item.StatsText = statsStr;
                     item.StatusText = item.Status == JobStatus.Paused
@@ -985,8 +1014,10 @@ public sealed class TaskQueue : ObservableObject
 
             lock (_gate) _running.Remove(item);
 
+            bool uiRan = false;
             OnUi(() =>
             {
+                uiRan = true;
                 try
                 {
                     item.Status = finalStatus;
@@ -1028,6 +1059,14 @@ public sealed class TaskQueue : ObservableObject
                     }
                 }
             });
+
+            // Fallback when UI DispatcherQueue is already torn down during window close: never leave awaiters hanging.
+            if (!uiRan && UiDispatcher != null)
+            {
+                _ = Task.Delay(250).ContinueWith(_ =>
+                    item.Completion.TrySetResult(new JobRunResult(finalStatus, errMsg, logPath)),
+                    TaskScheduler.Default);
+            }
         }
     }
 

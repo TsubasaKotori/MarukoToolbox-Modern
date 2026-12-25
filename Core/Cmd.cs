@@ -103,13 +103,83 @@ public static class Cmd
         return Math.Clamp(videoKbps, 100, 150_000);
     }
 
+    private static readonly HashSet<string> KnownContainers = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "mp4", "m4v", "mkv", "webm", "mov", "ts", "flv", "avi",
+    };
+
+    /// <summary>Normalizes a file extension or container token into a canonical muxer container key, or null if unknown.</summary>
+    public static string? TryNormalizeKnownContainer(string? extOrContainer)
+    {
+        if (string.IsNullOrWhiteSpace(extOrContainer)) return null;
+        var s = extOrContainer.Trim().TrimStart('.').ToLowerInvariant();
+        if (!KnownContainers.Contains(s)) return null;
+        return s == "m4v" ? "mp4" : s;
+    }
+
+    /// <summary>Checks whether an output file extension matches the selected format/container (or audio encoder).</summary>
+    public static bool IsExtensionMatchingFormat(string selectedFormat, string? outputFilePath, bool isAudioEncoder = false)
+    {
+        if (string.IsNullOrWhiteSpace(selectedFormat) || string.IsNullOrWhiteSpace(outputFilePath)) return true;
+        var rawExt = Path.GetExtension(outputFilePath);
+        if (string.IsNullOrWhiteSpace(rawExt)) return true;
+        var ext = rawExt.TrimStart('.').ToLowerInvariant();
+        var fmt = selectedFormat.Trim();
+
+        if (isAudioEncoder)
+        {
+            var upper = fmt.ToUpperInvariant();
+            if (upper == "自定义") return true;
+            return upper switch
+            {
+                "AAC" => ext is "m4a" or "aac" or "mp4",
+                "ALAC" => ext is "m4a" or "mov" or "caf",
+                "OPUS" => ext is "opus" or "ogg" or "webm" or "mka",
+                "MP3" => ext == "mp3",
+                "FLAC" => ext is "flac" or "ogg" or "mka",
+                "WAV" => ext == "wav",
+                _ => true,
+            };
+        }
+
+        var normFmt = fmt.TrimStart('.').ToLowerInvariant();
+        if (normFmt == "mp4" && ext is "mp4" or "m4v") return true;
+        return string.Equals(normFmt, ext, StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>Maps a file extension (e.g. ".mkv" or "mp3") to a supported option in <paramref name="supportedOptions"/>, or null.</summary>
+    public static string? MatchFormatOptionForExtension(string? fileExt, IEnumerable<string> supportedOptions, bool isAudioEncoder = false)
+    {
+        if (string.IsNullOrWhiteSpace(fileExt)) return null;
+        var ext = fileExt.Trim().TrimStart('.').ToLowerInvariant();
+        if (ext.Length == 0) return null;
+
+        if (isAudioEncoder)
+        {
+            string? target = ext switch
+            {
+                "m4a" or "aac" => "AAC",
+                "opus" or "ogg" => "Opus",
+                "mp3" => "MP3",
+                "flac" => "FLAC",
+                "wav" => "WAV",
+                _ => null,
+            };
+            return target == null ? null : supportedOptions.FirstOrDefault(o => string.Equals(o, target, StringComparison.OrdinalIgnoreCase));
+        }
+
+        var canonical = ext == "m4v" ? "mp4" : ext;
+        return supportedOptions.FirstOrDefault(o => string.Equals(o.Trim().TrimStart('.'), canonical, StringComparison.OrdinalIgnoreCase));
+    }
+
     /// <summary>Validates encoder/container/audio/subtitle compatibility and suggests clean fixes.</summary>
     public static CompatibilityCheck ValidateCompatibility(
         string encoderKey,
         string container,
         string audioMode,
         string subtitleMode,
-        string? externalSubtitlePath = null)
+        string? externalSubtitlePath = null,
+        string engine = "ffmpeg")
     {
         var enc = Encoders.Resolve(encoderKey);
         var c = (container ?? "mp4").Trim().ToLowerInvariant();
@@ -126,6 +196,14 @@ public static class Cmd
                 return new CompatibilityCheck(false,
                     L.T("WebM 容器不支持 AAC/FLAC 音频，建议改为 Opus 音频或切换 MKV 容器。"),
                     SuggestedAudioMode: "压制音频 (Opus)");
+        }
+
+        if (Encoders.GetCompatibility(enc.Id, c, engine) == EncoderCompatibility.Unsupported)
+        {
+            var suggested = Encoders.PreferredContainerFor(enc.Id, engine);
+            var tip = Encoders.CompatibilityTip(enc.Id, c, forContainerOption: true, engine: engine)
+                      ?? L.T("当前容器与编码器不兼容，已建议切换为受支持的容器。");
+            return new CompatibilityCheck(false, tip, SuggestedContainer: suggested);
         }
 
         if (subtitleMode == "soft" && c == "mp4")
@@ -232,13 +310,10 @@ public static class Cmd
     private static List<List<string>> BuildVideoStages(VideoJob j, bool firstStageOnly)
     {
         var enc = Encoders.Resolve(j.Encoder);
-        // Derive actual container from the output file extension first because FFmpeg selects the muxer from it.
-        var outExt = Path.GetExtension(j.Output).TrimStart('.').ToLowerInvariant();
-        var container = !string.IsNullOrEmpty(outExt)
-            ? outExt
-            : !string.IsNullOrWhiteSpace(j.Container)
-                ? j.Container.Trim().ToLowerInvariant()
-                : "mp4";
+        // Derive actual container from the output file extension when it is a known container format.
+        var knownFromOut = TryNormalizeKnownContainer(Path.GetExtension(j.Output));
+        var container = knownFromOut
+            ?? (!string.IsNullOrWhiteSpace(j.Container) ? (TryNormalizeKnownContainer(j.Container) ?? j.Container.Trim().ToLowerInvariant()) : "mp4");
 
         var audioMode = VideoJob.NormalizeAudioMode(j.AudioMode);
         bool hasExternalSub = j.SubtitleMode != "none" && !string.IsNullOrWhiteSpace(j.SubtitleFile);
@@ -269,7 +344,8 @@ public static class Cmd
             inputArgs.AddRange(new[] { "-hwaccel", "auto" });
         }
 
-        // Seek time: when burning subtitles, place -ss after -i so timestamps stay aligned with original subtitle events.
+        // Seek time: when burning subtitles, combine fast input keyframe seek (-ss <t> -copyts before -i)
+        // with accurate output trim (-ss <t> after -i) so subtitle timestamps stay aligned without decoding from 0s.
         double seekSec = 0;
         if (j.StartSeconds > 0)
             seekSec = j.StartSeconds;
@@ -277,8 +353,12 @@ public static class Cmd
             seekSec = j.StartFrame / j.SourceFps;
 
         bool accurateSeekForBurnSub = seekSec > 0 && j.SubtitleMode == "burn";
-        if (seekSec > 0 && !accurateSeekForBurnSub)
+        if (seekSec > 0)
+        {
             inputArgs.AddRange(new[] { "-ss", seekSec.ToString(Inv, CultureInfo.InvariantCulture) });
+            if (accurateSeekForBurnSub)
+                inputArgs.Add("-copyts");
+        }
 
         inputArgs.AddRange(new[] { "-i", j.Input });
 
@@ -846,7 +926,8 @@ public static class Cmd
         string? fps = null,
         string? dar = null)
     {
-        var c = (container ?? "mp4").Trim().ToLowerInvariant();
+        var c = TryNormalizeKnownContainer(Path.GetExtension(output))
+                ?? (container ?? "mp4").Trim().ToLowerInvariant();
         var a = new List<string> { "-y", "-hide_banner", "-nostdin" };
 
         // Each track entry maps to its own input index so per-track -itsoffset works cleanly.
@@ -1337,7 +1418,9 @@ public static class Cmd
     {
         "CON", "PRN", "AUX", "NUL",
         "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+        "COM\u00B9", "COM\u00B2", "COM\u00B3",
         "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+        "LPT\u00B9", "LPT\u00B2", "LPT\u00B3",
     };
 
     /// <summary>
@@ -1374,7 +1457,7 @@ public static class Cmd
         if (lastSlash >= 0) s = s[(lastSlash + 1)..];
 
         // Reject NTFS Alternate Data Streams / drive qualifiers.
-        if (s.Contains(':') || s.Contains("..")) return fallbackName;
+        if (s.Contains(':')) return fallbackName;
 
         var invalid = Path.GetInvalidFileNameChars();
         if (s.IndexOfAny(invalid) >= 0) return fallbackName;
@@ -1386,8 +1469,10 @@ public static class Cmd
         s = s.Trim().TrimEnd('.', ' ');
         if (s.Length == 0 || s is "." or "..") return fallbackName;
 
-        var stem = Path.GetFileNameWithoutExtension(s);
-        if (ReservedDeviceNames.Contains(stem)) return fallbackName;
+        // Win32 treats the prefix before the FIRST dot (e.g. "CON.foo.ttf") as a DOS device name.
+        var firstDot = s.IndexOf('.');
+        var devPrefix = (firstDot >= 0 ? s[..firstDot] : s).TrimEnd(' ');
+        if (ReservedDeviceNames.Contains(devPrefix)) return fallbackName;
 
         return s;
     }
@@ -1499,7 +1584,8 @@ public static class Cmd
         string? defaultSourceFile,
         string defaultSuffix,
         string defaultExt,
-        IEnumerable<string>? inputFilesToAvoid = null)
+        IEnumerable<string>? inputFilesToAvoid = null,
+        ISet<string>? reserved = null)
     {
         var trimmedOut = NormalizePath(outputPath);
         var trimmedSrc = NormalizePath(defaultSourceFile);
@@ -1521,7 +1607,7 @@ public static class Cmd
             if (string.IsNullOrEmpty(srcDir) || !Directory.Exists(srcDir))
                 return new OutputPathResolution("", OutputPathError.DirectoryNotFound, srcDir ?? trimmedSrc);
 
-            candidate = OutputIn(fullSrc, defaultSuffix, defaultExt, srcDir);
+            candidate = OutputIn(fullSrc, defaultSuffix, defaultExt, srcDir, reserved);
         }
         else if (trimmedOut.EndsWith('\\') || trimmedOut.EndsWith('/') || Directory.Exists(trimmedOut))
         {
@@ -1538,7 +1624,7 @@ public static class Cmd
             if (string.IsNullOrEmpty(trimmedSrc))
                 return new OutputPathResolution("", OutputPathError.InvalidPath, trimmedOut);
 
-            candidate = OutputIn(trimmedSrc, defaultSuffix, defaultExt, fullDir);
+            candidate = OutputIn(trimmedSrc, defaultSuffix, defaultExt, fullDir, reserved);
         }
         else
         {

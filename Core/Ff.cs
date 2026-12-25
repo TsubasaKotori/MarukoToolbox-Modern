@@ -432,12 +432,19 @@ public static class Ff
         var scaleExpr = $"scale='min({maxWidth},iw)':-2";
         var vf = !string.IsNullOrWhiteSpace(extraFilter) ? extraFilter + "," + scaleExpr : scaleExpr;
 
+        bool preserveTimestampsForSubs = seconds > 0 &&
+            !string.IsNullOrWhiteSpace(extraFilter) &&
+            (extraFilter.Contains("subtitles=", StringComparison.OrdinalIgnoreCase) ||
+             extraFilter.Contains("ass=", StringComparison.OrdinalIgnoreCase));
+
         var args = new List<string>
         {
             "-y", "-hide_banner", "-loglevel", "error", "-nostdin",
             "-ss", Math.Max(0, seconds).ToString("0.###", CultureInfo.InvariantCulture),
-            "-i", file,
         };
+        if (preserveTimestampsForSubs)
+            args.Add("-copyts");
+        args.AddRange(new[] { "-i", file });
 
         if (!string.IsNullOrWhiteSpace(watermarkPath) && File.Exists(watermarkPath))
         {

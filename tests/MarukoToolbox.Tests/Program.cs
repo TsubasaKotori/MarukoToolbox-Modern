@@ -912,6 +912,9 @@ internal static class Program
             AssertEq(Cmd.SanitizeAttachmentFileName(@"C:\evil\payload.exe", "fallback.bin"), "payload.exe");
             AssertEq(Cmd.SanitizeAttachmentFileName("normal:stream.txt", "fallback.bin"), "fallback.bin");
             AssertEq(Cmd.SanitizeAttachmentFileName("CON.txt", "fallback.bin"), "fallback.bin");
+            AssertEq(Cmd.SanitizeAttachmentFileName("CON.foo.ttf", "fallback.bin"), "fallback.bin");
+            AssertEq(Cmd.SanitizeAttachmentFileName("COM\u00B9.ttf", "fallback.bin"), "fallback.bin");
+            AssertEq(Cmd.SanitizeAttachmentFileName("Font..Bold.ttf", "fallback.bin"), "Font..Bold.ttf");
             AssertEq(Cmd.SanitizeAttachmentFileName("..", "fallback.bin"), "fallback.bin");
             AssertEq(Cmd.SanitizeAttachmentFileName("font.ttf ", "fallback.bin"), "font.ttf");
 
@@ -960,6 +963,11 @@ internal static class Program
             AssertEq(ToolDownloader.ParseSha256ForFile(manifest, "ffmpeg-master-latest-win64-gpl.zip"), hash);
 
             ToolDownloader.ValidateTarVerboseListing("-rw-r--r-- 0 0 0 1024 Jan 1 00:00 mkvtoolnix/mkvmerge.exe\n");
+            // Locale timestamp variants (2-token ISO, Chinese month, 4-token German date) must NOT false-positive on the ':' in HH:mm.
+            ToolDownloader.ValidateTarVerboseListing("-rw-rw-rw- 0 0 0 2048 2026-12-26 01:28 mkvtoolnix/mkvmerge.exe\n");
+            ToolDownloader.ValidateTarVerboseListing("-rw-rw-rw- 0 0 0 2048 12月 26 01:28 mkvtoolnix/mkvmerge.exe\n");
+            ToolDownloader.ValidateTarVerboseListing("-rw-rw-rw- 0 0 0 2048 26. Dez. 2026 01:28 mkvtoolnix/mkvmerge.exe\n");
+            ToolDownloader.ValidateTarPathListing("mkvtoolnix/\nmkvtoolnix/mkvmerge.exe\n");
             foreach (var bad in new[]
             {
                 "lrwxrwxrwx 0 0 0 0 Jan 1 00:00 link -> /etc/passwd",
@@ -990,8 +998,11 @@ internal static class Program
                 SubtitleFile = @"C:\subs\test.ass",
             })[0];
             int idxI = burnSeek.IndexOf("-i");
-            int idxSs = burnSeek.IndexOf("-ss");
-            Assert(idxI >= 0 && idxSs > idxI, "Burn-in subtitles must place -ss after -i to keep subtitle timeline aligned");
+            int idxCopyTs = burnSeek.IndexOf("-copyts");
+            int idxFirstSs = burnSeek.IndexOf("-ss");
+            int idxLastSs = burnSeek.LastIndexOf("-ss");
+            Assert(idxI >= 0 && idxFirstSs >= 0 && idxFirstSs < idxI && idxCopyTs > idxFirstSs && idxCopyTs < idxI && idxLastSs > idxI,
+                $"Burn-in subtitles must use fast -ss -copyts before -i AND accurate -ss after -i: {string.Join(" ", burnSeek)}");
 
             var mkvOverride = Cmd.VideoStages(new Cmd.VideoJob
             {
@@ -1002,6 +1013,43 @@ internal static class Program
             })[0];
             Assert(!mkvOverride.Contains("-movflags"), ".mkv output must not get -movflags +faststart even when Container='mp4'");
             Assert(!mkvOverride.Contains("hvc1"), ".mkv output must not get -tag:v hvc1");
+
+            // Arbitrary dotted stem without known container ext falls back to j.Container; .m4v maps to mp4 family.
+            var m4vOut = Cmd.VideoStages(new Cmd.VideoJob { Input = "in.mkv", Output = "out.m4v", Container = "mkv", Encoder = "x265" })[0];
+            Assert(m4vOut.Contains("-movflags") && m4vOut.Contains("hvc1"), ".m4v must normalize to mp4 muxer flags");
+            var dottedOut = Cmd.VideoStages(new Cmd.VideoJob { Input = "in.mkv", Output = "movie.cut1", Container = "mkv", Encoder = "x265" })[0];
+            Assert(!dottedOut.Contains("-movflags"), "Unknown extension must fall back to j.Container ('mkv')");
+        });
+
+        Test("Format vs extension matching, full compatibility matrix, and AppState track defaults", () =>
+        {
+            Assert(Cmd.IsExtensionMatchingFormat("mp4", @"D:\a\out.mp4"));
+            Assert(Cmd.IsExtensionMatchingFormat("MP4", @"D:\a\out.m4v"));
+            Assert(!Cmd.IsExtensionMatchingFormat("mp4", @"D:\a\out.mkv"));
+            AssertEq(Cmd.MatchFormatOptionForExtension(".mkv", Cmd.Containers), "mkv");
+            AssertEq(Cmd.MatchFormatOptionForExtension("m4v", Cmd.Containers), "mp4");
+            AssertEq(Cmd.MatchFormatOptionForExtension(".avi", Cmd.Containers), null);
+
+            Assert(Cmd.IsExtensionMatchingFormat("AAC", @"D:\a\song.m4a", isAudioEncoder: true));
+            Assert(Cmd.IsExtensionMatchingFormat("AAC", @"D:\a\song.aac", isAudioEncoder: true));
+            Assert(!Cmd.IsExtensionMatchingFormat("AAC", @"D:\a\song.mp3", isAudioEncoder: true));
+            Assert(Cmd.IsExtensionMatchingFormat("自定义", @"D:\a\song.anything", isAudioEncoder: true));
+            AssertEq(Cmd.MatchFormatOptionForExtension(".mp3", Cmd.AudioEncoders, isAudioEncoder: true), "MP3");
+            AssertEq(Cmd.MatchFormatOptionForExtension(".flac", Cmd.AudioEncoders, isAudioEncoder: true), "FLAC");
+
+            var badVp9Mp4 = Cmd.ValidateCompatibility("vp9", "mp4", "压制音频 (Opus)", "none");
+            Assert(!badVp9Mp4.Ok && badVp9Mp4.SuggestedContainer == "mkv", "VP9 in MP4 must be caught by ValidateCompatibility");
+            var badHbMov = Cmd.ValidateCompatibility("x264", "mov", "压制音频 (AAC)", "none", engine: "handbrake");
+            Assert(!badHbMov.Ok && badHbMov.SuggestedContainer == "mp4", "MOV under HandBrake must be caught");
+
+            var st = new AppState();
+            Assert(st.VideoAudioTrackIndex is null && st.VideoSubtitleTrackIndex is null, "Fresh AppState must default track selection to null");
+            st.SendToVideo(@"C:\a\one.mkv");
+            st.VideoAudioTrackIndex = 2;
+            st.SendToVideo(@"C:\a\one.mkv");
+            AssertEq(st.VideoAudioTrackIndex, 2, "Re-sending same video path must preserve explicit audio track");
+            st.SendToVideo(@"C:\a\two.mkv");
+            Assert(st.VideoAudioTrackIndex is null, "Switching to a different video path must reset audio track override");
         });
 
         Test("Runner.FormatCommandLine: Windows quoting handles spaces, quotes, &, %, and trailing backslash", () =>
@@ -1028,9 +1076,21 @@ internal static class Program
             Assert(q.Items.Contains(failItem), "Failed item must be preserved");
 
             L.SetLanguage(L.English);
+            failItem.LastProgress = new JobProgress(0.5, Fps: 60, FramesDone: 120, FramesTotal: 240, Eta: TimeSpan.FromSeconds(5));
+            failItem.StatsText = "120/240 帧 · 60.0 fps · 剩余 00:05";
             q.RefreshLanguage();
             Assert(failItem.StatusText.StartsWith("Failed:"), $"Expected English status after RefreshLanguage, got {failItem.StatusText}");
+            Assert(failItem.StatsText.Contains("120/240 f") && failItem.StatsText.Contains("ETA 00:05"),
+                $"Expected English stats after RefreshLanguage, got {failItem.StatsText}");
             L.SetLanguage(L.Chinese);
+
+            // Active pending/running items reserve their OutputPath across subsequent submissions.
+            var gateTcs = new System.Threading.Tasks.TaskCompletionSource();
+            var inFlight = q.Enqueue("inflight", _ => gateTcs.Task, outputPath: @"D:\out\clip_out.mp4", openWindow: false);
+            var activeReserved = q.GetReservedOutputPaths();
+            Assert(activeReserved.Contains(Path.GetFullPath(@"D:\out\clip_out.mp4")), "Active queue item output must be reserved");
+            gateTcs.SetResult();
+            inFlight.Completion.Task.GetAwaiter().GetResult();
         });
 
         Console.WriteLine($"-------------------------------");

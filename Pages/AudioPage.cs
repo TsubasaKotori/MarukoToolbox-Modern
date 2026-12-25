@@ -4,6 +4,7 @@ using System.Collections.ObjectModel;
 using System.Collections.Specialized;
 using System.IO;
 using System.Linq;
+using System.Threading.Tasks;
 using MarukoToolbox.Core;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
@@ -843,20 +844,48 @@ public sealed class AudioPage : UserControl
         s.Save();
     }
 
-    private void OnStartAction(object sender, RoutedEventArgs e)
+    private async void OnStartAction(object sender, RoutedEventArgs e)
     {
         if (!_isBatchMode)
-            OnEncode(sender, e);
+            await OnEncodeAsync();
         else if (IsMergeMode)
             OnMerge(sender, e);
         else
             OnBatchEncode(sender, e);
     }
 
-    private void OnEncode(object sender, RoutedEventArgs e)
+    private async Task OnEncodeAsync()
     {
-        if (!Ui.TryResolveAndValidateIoPaths(_in.Text, _out.Text, "_audio", Cmd.AudioExtensionFor(Encoder), out var input, out var output, "输入", "输出")) return;
+        bool outWasBlank = string.IsNullOrWhiteSpace(_out.Text);
+        var expectedExt = Cmd.AudioExtensionFor(Encoder);
+        if (!Ui.TryResolveAndValidateIoPaths(_in.Text, _out.Text, "_audio", expectedExt, out var input, out var output, "输入", "输出")) return;
         if (!Ui.CheckFfmpegAvailable()) return;
+
+        if (!outWasBlank && Encoder != "自定义")
+        {
+            var supported = new[] { "AAC", "Opus", "MP3", "FLAC", "ALAC", "WAV" };
+            var curEnc = Encoder;
+            var (proceed, chosenEnc, chosenOut) = await Ui.ResolveFormatExtensionMismatchAsync(
+                curEnc, expectedExt, output, supported, input, "_audio", new[] { input }, isAudioEncoder: true);
+            if (!proceed) return;
+            if (!string.Equals(chosenEnc, curEnc, StringComparison.OrdinalIgnoreCase))
+            {
+                for (int idx = 0; idx < _encoder.Items.Count; idx++)
+                {
+                    if (string.Equals(_encoder.Items[idx] as string, chosenEnc, StringComparison.OrdinalIgnoreCase))
+                    {
+                        _encoder.SelectedIndex = idx;
+                        break;
+                    }
+                }
+                _out.Text = chosenOut;
+            }
+            else if (!string.Equals(chosenOut, output, StringComparison.Ordinal))
+            {
+                output = chosenOut;
+                _out.Text = chosenOut;
+            }
+        }
         PersistDefaults();
 
         var args = Cmd.AudioEncode(input, output, Encoder, Bitrate, _custom.Text, Loudnorm, SampleRate, Channels);
@@ -898,7 +927,7 @@ public sealed class AudioPage : UserControl
         var sr = SampleRate;
         var ch = Channels;
 
-        var reserved = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var reserved = TaskQueue.Current.GetReservedOutputPaths();
         var specs = new List<QueueJobSpec>(files.Length);
         for (int i = 0; i < files.Length; i++)
         {
