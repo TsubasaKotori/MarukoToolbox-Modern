@@ -621,6 +621,138 @@ public static class Cmd
         return (losslessPath, reencodePath);
     }
 
+    /// <summary>
+    /// Validates and resolves lossless & re-encoded output paths for audio merge without creating missing directories.
+    /// </summary>
+    public static OutputPathResolution ResolveAudioMergeOutputPair(
+        string firstInput,
+        string encoder,
+        string? outputDir,
+        string? customOutput,
+        IEnumerable<string> allInputs,
+        out string losslessPath,
+        out string reencodePath)
+    {
+        losslessPath = "";
+        reencodePath = "";
+
+        var normFirst = NormalizePath(firstInput);
+        if (string.IsNullOrEmpty(normFirst))
+            return new OutputPathResolution("", OutputPathError.Empty);
+
+        string fullFirst;
+        try { fullFirst = Path.GetFullPath(normFirst); }
+        catch { return new OutputPathResolution("", OutputPathError.InvalidPath, normFirst); }
+
+        var encExt = AudioExtensionFor(encoder);
+        var firstExt = Path.GetExtension(fullFirst);
+        var losslessExt = string.IsNullOrEmpty(firstExt) ? encExt : firstExt;
+
+        var trimmedOut = NormalizePath(customOutput);
+        var trimmedDir = NormalizePath(outputDir);
+
+        if (string.IsNullOrEmpty(trimmedOut))
+        {
+            string? baseDir = null;
+            if (!string.IsNullOrEmpty(trimmedDir))
+            {
+                var dirRes = ValidateOutputDirectory(trimmedDir);
+                if (!dirRes.Ok) return dirRes;
+                baseDir = dirRes.Path;
+            }
+            else
+            {
+                baseDir = Path.GetDirectoryName(fullFirst);
+                if (string.IsNullOrEmpty(baseDir) || !Directory.Exists(baseDir))
+                    return new OutputPathResolution("", OutputPathError.DirectoryNotFound, baseDir ?? fullFirst);
+            }
+
+            losslessPath = OutputIn(fullFirst, AudioMergeSuffix, losslessExt, baseDir);
+            reencodePath = OutputIn(fullFirst, AudioMergeSuffix, encExt, baseDir);
+        }
+        else if (trimmedOut.EndsWith('\\') || trimmedOut.EndsWith('/') || Directory.Exists(trimmedOut))
+        {
+            var dirRes = ValidateOutputDirectory(trimmedOut);
+            if (!dirRes.Ok) return dirRes;
+            losslessPath = OutputIn(fullFirst, AudioMergeSuffix, losslessExt, dirRes.Path);
+            reencodePath = OutputIn(fullFirst, AudioMergeSuffix, encExt, dirRes.Path);
+        }
+        else
+        {
+            if (trimmedOut.IndexOfAny(Path.GetInvalidPathChars()) >= 0)
+                return new OutputPathResolution("", OutputPathError.InvalidPath, trimmedOut);
+
+            var dirName = Path.GetDirectoryName(trimmedOut);
+            string resolved;
+            if (string.IsNullOrEmpty(dirName) && !trimmedOut.Contains(':'))
+            {
+                string? baseDir;
+                if (!string.IsNullOrEmpty(trimmedDir))
+                {
+                    var dirRes = ValidateOutputDirectory(trimmedDir);
+                    if (!dirRes.Ok) return dirRes;
+                    baseDir = dirRes.Path;
+                }
+                else
+                {
+                    baseDir = Path.GetDirectoryName(fullFirst);
+                    if (string.IsNullOrEmpty(baseDir) || !Directory.Exists(baseDir))
+                        return new OutputPathResolution("", OutputPathError.DirectoryNotFound, baseDir ?? fullFirst);
+                }
+                resolved = Path.Combine(baseDir, trimmedOut);
+            }
+            else
+            {
+                resolved = trimmedOut;
+            }
+
+            string fullResolved;
+            try { fullResolved = Path.GetFullPath(resolved); }
+            catch { return new OutputPathResolution("", OutputPathError.InvalidPath, resolved); }
+
+            var fileName = Path.GetFileName(fullResolved);
+            if (string.IsNullOrWhiteSpace(fileName) || fileName.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
+                return new OutputPathResolution("", OutputPathError.InvalidPath, fullResolved);
+
+            var parentDir = Path.GetDirectoryName(fullResolved);
+            if (string.IsNullOrEmpty(parentDir) || !Directory.Exists(parentDir))
+                return new OutputPathResolution("", OutputPathError.DirectoryNotFound, parentDir ?? fullResolved);
+
+            var userExt = Path.GetExtension(fullResolved);
+            losslessPath = string.IsNullOrEmpty(userExt)
+                ? fullResolved + losslessExt
+                : string.Equals(userExt, losslessExt, StringComparison.OrdinalIgnoreCase)
+                    ? fullResolved
+                    : ChangeExt(fullResolved, losslessExt);
+
+            reencodePath = string.IsNullOrEmpty(userExt)
+                ? fullResolved + encExt
+                : encoder == "自定义" || string.Equals(userExt, encExt, StringComparison.OrdinalIgnoreCase)
+                    ? fullResolved
+                    : ChangeExt(fullResolved, encExt);
+        }
+
+        var fullLossless = Path.GetFullPath(losslessPath);
+        var fullReencode = Path.GetFullPath(reencodePath);
+        foreach (var rawInput in allInputs)
+        {
+            var normInput = NormalizePath(rawInput);
+            if (string.IsNullOrEmpty(normInput)) continue;
+            string fullInput;
+            try { fullInput = Path.GetFullPath(normInput); }
+            catch { continue; }
+            if (string.Equals(fullInput, fullLossless, StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(fullInput, fullReencode, StringComparison.OrdinalIgnoreCase))
+            {
+                losslessPath = "";
+                reencodePath = "";
+                return new OutputPathResolution("", OutputPathError.SameAsInput, fullLossless);
+            }
+        }
+
+        return new OutputPathResolution(fullLossless);
+    }
+
     public static bool AudioEncoderUsesBitrate(string encoder) => (encoder ?? "AAC").Trim().ToUpperInvariant() switch
     {
         "FLAC" or "ALAC" or "WAV" => false,
@@ -1211,4 +1343,156 @@ public static class Cmd
         if (!ext.StartsWith('.')) ext = "." + ext;
         return UniquePath(Path.Combine(dir, name + ext));
     }
+
+    /// <summary>Trims whitespace and removes a single matching pair of outer double quotes (e.g. Explorer "Copy as path").</summary>
+    public static string NormalizePath(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path)) return "";
+        var trimmed = path.Trim();
+        if (trimmed.Length >= 2 && trimmed[0] == '"' && trimmed[^1] == '"')
+            trimmed = trimmed[1..^1].Trim();
+        return trimmed;
+    }
+
+    /// <summary>Validates that an output directory string is syntactically valid and already exists on disk.</summary>
+    public static OutputPathResolution ValidateOutputDirectory(string? directoryPath)
+    {
+        var trimmed = NormalizePath(directoryPath);
+        if (string.IsNullOrEmpty(trimmed))
+            return new OutputPathResolution("", OutputPathError.Empty);
+
+        if (trimmed.IndexOfAny(Path.GetInvalidPathChars()) >= 0)
+            return new OutputPathResolution("", OutputPathError.InvalidPath, trimmed);
+
+        string full;
+        try { full = Path.GetFullPath(trimmed); }
+        catch { return new OutputPathResolution("", OutputPathError.InvalidPath, trimmed); }
+
+        if (!Directory.Exists(full))
+            return new OutputPathResolution("", OutputPathError.DirectoryNotFound, full);
+
+        return new OutputPathResolution(full);
+    }
+
+    /// <summary>
+    /// Resolves and validates an output file path. When <paramref name="outputPath"/> is empty and
+    /// <paramref name="defaultSourceFile"/> is provided, defaults to <c>&lt;sourceDir&gt;/&lt;stem&gt;&lt;suffix&gt;&lt;ext&gt;</c>.
+    /// Never creates missing directories; returns <see cref="OutputPathError.DirectoryNotFound"/> if the target folder does not exist.
+    /// </summary>
+    public static OutputPathResolution ResolveOutputFile(
+        string? outputPath,
+        string? defaultSourceFile,
+        string defaultSuffix,
+        string defaultExt,
+        IEnumerable<string>? inputFilesToAvoid = null)
+    {
+        var trimmedOut = NormalizePath(outputPath);
+        var trimmedSrc = NormalizePath(defaultSourceFile);
+        string candidate;
+
+        if (string.IsNullOrEmpty(trimmedOut))
+        {
+            if (string.IsNullOrEmpty(trimmedSrc))
+                return new OutputPathResolution("", OutputPathError.Empty);
+
+            if (trimmedSrc.IndexOfAny(Path.GetInvalidPathChars()) >= 0)
+                return new OutputPathResolution("", OutputPathError.InvalidPath, trimmedSrc);
+
+            string fullSrc;
+            try { fullSrc = Path.GetFullPath(trimmedSrc); }
+            catch { return new OutputPathResolution("", OutputPathError.InvalidPath, trimmedSrc); }
+
+            var srcDir = Path.GetDirectoryName(fullSrc);
+            if (string.IsNullOrEmpty(srcDir) || !Directory.Exists(srcDir))
+                return new OutputPathResolution("", OutputPathError.DirectoryNotFound, srcDir ?? trimmedSrc);
+
+            candidate = OutputIn(fullSrc, defaultSuffix, defaultExt, srcDir);
+        }
+        else if (trimmedOut.EndsWith('\\') || trimmedOut.EndsWith('/') || Directory.Exists(trimmedOut))
+        {
+            if (trimmedOut.IndexOfAny(Path.GetInvalidPathChars()) >= 0)
+                return new OutputPathResolution("", OutputPathError.InvalidPath, trimmedOut);
+
+            string fullDir;
+            try { fullDir = Path.GetFullPath(trimmedOut); }
+            catch { return new OutputPathResolution("", OutputPathError.InvalidPath, trimmedOut); }
+
+            if (!Directory.Exists(fullDir))
+                return new OutputPathResolution("", OutputPathError.DirectoryNotFound, fullDir);
+
+            if (string.IsNullOrEmpty(trimmedSrc))
+                return new OutputPathResolution("", OutputPathError.InvalidPath, trimmedOut);
+
+            candidate = OutputIn(trimmedSrc, defaultSuffix, defaultExt, fullDir);
+        }
+        else
+        {
+            if (trimmedOut.IndexOfAny(Path.GetInvalidPathChars()) >= 0)
+                return new OutputPathResolution("", OutputPathError.InvalidPath, trimmedOut);
+
+            var pathToResolve = trimmedOut;
+            if (string.IsNullOrEmpty(Path.GetDirectoryName(trimmedOut)) && !trimmedOut.Contains(':'))
+            {
+                if (!string.IsNullOrEmpty(trimmedSrc))
+                {
+                    try
+                    {
+                        var srcDir = Path.GetDirectoryName(Path.GetFullPath(trimmedSrc));
+                        if (!string.IsNullOrEmpty(srcDir))
+                            pathToResolve = Path.Combine(srcDir, trimmedOut);
+                    }
+                    catch { }
+                }
+            }
+
+            string fullOut;
+            try { fullOut = Path.GetFullPath(pathToResolve); }
+            catch { return new OutputPathResolution("", OutputPathError.InvalidPath, trimmedOut); }
+
+            var fileName = Path.GetFileName(fullOut);
+            if (string.IsNullOrWhiteSpace(fileName) || fileName.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
+                return new OutputPathResolution("", OutputPathError.InvalidPath, fullOut);
+
+            var parentDir = Path.GetDirectoryName(fullOut);
+            if (string.IsNullOrEmpty(parentDir) || !Directory.Exists(parentDir))
+                return new OutputPathResolution("", OutputPathError.DirectoryNotFound, parentDir ?? fullOut);
+
+            candidate = fullOut;
+        }
+
+        string fullCandidate;
+        try { fullCandidate = Path.GetFullPath(candidate); }
+        catch { return new OutputPathResolution("", OutputPathError.InvalidPath, candidate); }
+
+        var avoidList = inputFilesToAvoid ?? (!string.IsNullOrEmpty(trimmedSrc) ? new[] { trimmedSrc } : Array.Empty<string>());
+        foreach (var raw in avoidList)
+        {
+            var norm = NormalizePath(raw);
+            if (string.IsNullOrEmpty(norm)) continue;
+            string fullIn;
+            try { fullIn = Path.GetFullPath(norm); }
+            catch { continue; }
+            if (string.Equals(fullCandidate, fullIn, StringComparison.OrdinalIgnoreCase))
+                return new OutputPathResolution("", OutputPathError.SameAsInput, fullCandidate);
+        }
+
+        return new OutputPathResolution(fullCandidate);
+    }
+}
+
+public enum OutputPathError
+{
+    None,
+    Empty,
+    InvalidPath,
+    DirectoryNotFound,
+    SameAsInput,
+}
+
+public readonly record struct OutputPathResolution(
+    string Path,
+    OutputPathError Error = OutputPathError.None,
+    string? ErrorDetail = null)
+{
+    public bool Ok => Error == OutputPathError.None;
 }

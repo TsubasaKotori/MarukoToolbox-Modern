@@ -758,8 +758,9 @@ public sealed class AudioPage : UserControl
 
     private void SyncOutputExtension()
     {
-        if (string.IsNullOrWhiteSpace(_out.Text) || Encoder == "自定义") return;
-        _out.Text = Cmd.ChangeExt(_out.Text, Cmd.AudioExtensionFor(Encoder));
+        var raw = Cmd.NormalizePath(_out.Text);
+        if (string.IsNullOrEmpty(raw) || raw.EndsWith('\\') || raw.EndsWith('/') || Directory.Exists(raw) || Encoder == "自定义") return;
+        _out.Text = Cmd.ChangeExt(raw, Cmd.AudioExtensionFor(Encoder));
     }
 
     private void UpdateSummary()
@@ -813,10 +814,16 @@ public sealed class AudioPage : UserControl
             }
 
             var ext = Cmd.AudioExtensionFor(Encoder);
-            string inp = _isBatchMode ? (_batch.FirstOrDefault() ?? "input.mp4") : (string.IsNullOrWhiteSpace(_in.Text) ? "input.mp4" : _in.Text);
+            var rawIn = Cmd.NormalizePath(_in.Text);
+            var rawOut = Cmd.NormalizePath(_out.Text);
+            string inp = _isBatchMode ? (_batch.FirstOrDefault() ?? "input.mp4") : (string.IsNullOrWhiteSpace(rawIn) ? "input.mp4" : rawIn);
             string outp = _isBatchMode
                 ? Cmd.OutputIn(inp, "_audio", ext, _batchOut.Text.Trim())
-                : (string.IsNullOrWhiteSpace(_out.Text) ? "output" + ext : _out.Text);
+                : !string.IsNullOrWhiteSpace(rawOut)
+                    ? rawOut
+                    : !string.IsNullOrWhiteSpace(rawIn)
+                        ? Cmd.OutputIn(rawIn, "_audio", ext, "")
+                        : "output" + ext;
             var args = Cmd.AudioEncode(inp, outp, Encoder, Bitrate, _custom.Text, Loudnorm, SampleRate, Channels);
             _cmdPreviewBox.Text = Runner.FormatCommandLine(Tools.HasFfmpeg ? Tools.Ffmpeg : "ffmpeg", args);
         }
@@ -848,12 +855,10 @@ public sealed class AudioPage : UserControl
 
     private void OnEncode(object sender, RoutedEventArgs e)
     {
-        if (!Ui.ValidateIoPaths(_in.Text, _out.Text, "输入", "输出")) return;
+        if (!Ui.TryResolveAndValidateIoPaths(_in.Text, _out.Text, "_audio", Cmd.AudioExtensionFor(Encoder), out var input, out var output, "输入", "输出")) return;
         if (!Ui.CheckFfmpegAvailable()) return;
         PersistDefaults();
 
-        var input = _in.Text;
-        var output = _out.Text;
         var args = Cmd.AudioEncode(input, output, Encoder, Bitrate, _custom.Text, Loudnorm, SampleRate, Channels);
         var cmdStr = Runner.FormatCommandLine(Tools.HasFfmpeg ? Tools.Ffmpeg : "ffmpeg", args);
 
@@ -878,10 +883,12 @@ public sealed class AudioPage : UserControl
     {
         if (_batch.Count == 0) { Ui.ShowError("列表为空"); return; }
         if (!Ui.CheckFfmpegAvailable()) return;
-        PersistDefaults();
 
         var files = _batch.Where(File.Exists).ToArray();
         if (files.Length == 0) { Ui.ShowError("列表中没有有效文件"); return; }
+
+        if (!Ui.ValidateOutputDirectory(_batchOut.Text, out var outDir)) return;
+        PersistDefaults();
 
         var ext = Cmd.AudioExtensionFor(Encoder);
         var enc = Encoder;
@@ -891,7 +898,6 @@ public sealed class AudioPage : UserControl
         var sr = SampleRate;
         var ch = Channels;
 
-        var outDir = _batchOut.Text.Trim();
         for (int i = 0; i < files.Length; i++)
         {
             var file = files[i];
@@ -921,36 +927,19 @@ public sealed class AudioPage : UserControl
         var files = _batch.Where(File.Exists).ToArray();
         if (files.Length < 2) { Ui.ShowError("请至少添加两个文件（列表顺序即拼接顺序）"); return; }
         if (!Ui.CheckFfmpegAvailable()) return;
-        PersistDefaults();
 
         var first = files[0];
         var enc = Encoder;
         var br = Bitrate;
         var custom = _custom.Text;
         var outDir = _batchOut.Text.Trim();
-        string outputLossless;
-        string outputReencode;
-        try
+        var res = Cmd.ResolveAudioMergeOutputPair(first, enc, outDir, _mergeOut.Text, files, out var outputLossless, out var outputReencode);
+        if (!res.Ok)
         {
-            (outputLossless, outputReencode) = Cmd.ResolveAudioMergeOutputs(first, enc, outDir, _mergeOut.Text);
-            var fullLossless = Path.GetFullPath(outputLossless);
-            var fullReencode = Path.GetFullPath(outputReencode);
-            if (files.Any(f =>
-                string.Equals(Path.GetFullPath(f), fullLossless, StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(Path.GetFullPath(f), fullReencode, StringComparison.OrdinalIgnoreCase)))
-            {
-                Ui.ShowError("输出文件不能与输入文件相同");
-                return;
-            }
-            var parentDir = Path.GetDirectoryName(fullLossless);
-            if (!string.IsNullOrEmpty(parentDir))
-                Directory.CreateDirectory(parentDir);
-        }
-        catch
-        {
-            Ui.ShowError("输出路径无效，请检查文件名或目录。");
+            Ui.ShowOutputPathError(res, "输出文件");
             return;
         }
+        PersistDefaults();
 
         TaskQueue.Current.Enqueue(
             L.T("合并音频") + $" ({files.Length})",

@@ -1834,8 +1834,14 @@ public sealed class VideoPage : UserControl
             }
             else
             {
-                inp = string.IsNullOrWhiteSpace(_in.Text) ? "input.mp4" : _in.Text;
-                outp = string.IsNullOrWhiteSpace(_out.Text) ? "output." + SelectedContainer : _out.Text;
+                var rawIn = Cmd.NormalizePath(_in.Text);
+                inp = string.IsNullOrWhiteSpace(rawIn) ? "input.mp4" : rawIn;
+                var rawOut = Cmd.NormalizePath(_out.Text);
+                outp = !string.IsNullOrWhiteSpace(rawOut)
+                    ? rawOut
+                    : !string.IsNullOrWhiteSpace(rawIn)
+                        ? Cmd.OutputIn(rawIn, "_out", "." + SelectedContainer, "")
+                        : "output." + SelectedContainer;
                 sub = _sub.Text;
             }
             var job = BuildVideoJob(inp, outp, sub, _isBatchMode ? null : _mediaInfo, batchSubOverride);
@@ -1848,9 +1854,10 @@ public sealed class VideoPage : UserControl
 
     private void UpdateOutputExtension()
     {
-        if (string.IsNullOrWhiteSpace(_out.Text)) return;
+        var raw = Cmd.NormalizePath(_out.Text);
+        if (string.IsNullOrEmpty(raw) || raw.EndsWith('\\') || raw.EndsWith('/') || Directory.Exists(raw)) return;
         var ext = "." + SelectedContainer;
-        _out.Text = Cmd.ChangeExt(_out.Text, ext);
+        _out.Text = Cmd.ChangeExt(raw, ext);
     }
 
     private FrameworkElement MakeResolutionHost()
@@ -1933,9 +1940,10 @@ public sealed class VideoPage : UserControl
 
     private async void OnPickOut(object sender, RoutedEventArgs e)
     {
-        if (string.IsNullOrWhiteSpace(_in.Text)) { Ui.ShowError("请先选择视频"); return; }
+        var rawIn = Cmd.NormalizePath(_in.Text);
+        if (string.IsNullOrWhiteSpace(rawIn)) { Ui.ShowError("请先选择视频"); return; }
         var ext = "." + SelectedContainer;
-        var p = await Pick.SaveAsync(Path.GetFileNameWithoutExtension(_in.Text) + "_out", ext);
+        var p = await Pick.SaveAsync(Path.GetFileNameWithoutExtension(rawIn) + "_out", ext);
         if (p != null) _out.Text = p;
     }
 
@@ -2045,7 +2053,8 @@ public sealed class VideoPage : UserControl
 
     private async void OnDetectCrop(object sender, RoutedEventArgs e)
     {
-        if (string.IsNullOrWhiteSpace(_in.Text) || !File.Exists(_in.Text))
+        var rawIn = Cmd.NormalizePath(_in.Text);
+        if (string.IsNullOrWhiteSpace(rawIn) || !File.Exists(rawIn))
         {
             Ui.ShowError("请先选择视频");
             return;
@@ -2059,7 +2068,7 @@ public sealed class VideoPage : UserControl
         try
         {
             _info.Text = L.T("正在检测黑边…");
-            var crop = await Ff.DetectCropAsync(_in.Text, _mediaInfo?.Duration ?? 0, ct);
+            var crop = await Ff.DetectCropAsync(rawIn, _mediaInfo?.Duration ?? 0, ct);
             if (ct.IsCancellationRequested) return;
             if (!string.IsNullOrEmpty(crop))
             {
@@ -2243,7 +2252,8 @@ public sealed class VideoPage : UserControl
 
     private async Task OnEncodeAsync()
     {
-        if (!Ui.ValidateIoPaths(_in.Text, _out.Text, "视频", "输出")) return;
+        bool outWasBlank = string.IsNullOrWhiteSpace(_out.Text);
+        if (!Ui.TryResolveAndValidateIoPaths(_in.Text, _out.Text, "_out", "." + SelectedContainer, out var input, out var output, "视频", "输出")) return;
 
         bool useHandBrake = _engine.SelectedIndex == 1;
         if (useHandBrake && !Tools.HasHandBrakeCli)
@@ -2253,7 +2263,7 @@ public sealed class VideoPage : UserControl
         }
         if (!useHandBrake && !Ui.CheckFfmpegAvailable()) return;
 
-        var job = BuildVideoJob(_in.Text, _out.Text, _sub.Text, _mediaInfo);
+        var job = BuildVideoJob(input, output, Cmd.NormalizePath(_sub.Text), _mediaInfo);
         var check = Cmd.ValidateCompatibility(job.Encoder, job.Container, _audioMode.SelectedItem as string ?? "", job.SubtitleMode, job.SubtitleFile);
         if (!check.Ok)
         {
@@ -2262,8 +2272,12 @@ public sealed class VideoPage : UserControl
                 SelectCompatItem(_container, check.SuggestedContainer);
                 RefreshCompatibility();
                 job.Container = check.SuggestedContainer;
-                job.Output = Cmd.ChangeExt(job.Output, "." + check.SuggestedContainer);
-                _out.Text = job.Output;
+                job.Output = outWasBlank
+                    ? Cmd.OutputIn(input, "_out", "." + check.SuggestedContainer, "")
+                    : Cmd.ChangeExt(job.Output, "." + check.SuggestedContainer);
+                if (string.Equals(Path.GetFullPath(job.Output), Path.GetFullPath(input), StringComparison.OrdinalIgnoreCase))
+                    job.Output = Cmd.OutputIn(input, "_out", "." + check.SuggestedContainer, Path.GetDirectoryName(job.Output) ?? "");
+                if (!outWasBlank) _out.Text = job.Output;
             }
             if (check.SuggestedAudioMode != null)
             {
@@ -2343,6 +2357,8 @@ public sealed class VideoPage : UserControl
         var files = _batch.Where(File.Exists).ToArray();
         if (files.Length == 0) { Ui.ShowError("列表里的文件都不存在或已被移动。"); return; }
 
+        if (!Ui.ValidateOutputDirectory(_batchOut.Text, out var outDir)) return;
+
         var enc = Encoders.Resolve(SelectedEncoderLabel);
         var format = SelectedContainer;
         var embedSub = _batchSub.IsChecked == true;
@@ -2363,7 +2379,6 @@ public sealed class VideoPage : UserControl
         }
 
         Persist();
-        var outDir = _batchOut.Text.Trim();
         var retries = App.Settings.BatchRetryCount;
 
         // Snapshot UI parameters once on UI thread, then hand the whole batch to the queue in one go.

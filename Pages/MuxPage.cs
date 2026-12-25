@@ -736,7 +736,12 @@ public sealed class MuxPage : UserControl
             else
             {
                 var fmt = _container.SelectedItem as string ?? "mp4";
-                var outp = string.IsNullOrWhiteSpace(_outRow.Text) ? "output." + fmt : _outRow.Text;
+                var rawOut = Cmd.NormalizePath(_outRow.Text);
+                var outp = !string.IsNullOrWhiteSpace(rawOut)
+                    ? rawOut
+                    : _tracks.Count > 0
+                        ? Cmd.OutputIn(_tracks[0].FilePath, "_mux", "." + fmt, "")
+                        : "output." + fmt;
                 var inputs = _tracks.Count > 0
                     ? _tracks.Select(t => t.ToInput()).ToList()
                     : new List<MuxTrackInput> { new("video.mp4", "video"), new("audio.m4a", "audio") };
@@ -765,12 +770,8 @@ public sealed class MuxPage : UserControl
     private void OnMux()
     {
         if (_tracks.Count == 0) { Ui.ShowError("请至少添加一条视频或音频轨道"); return; }
-        if (Ui.WarnIfInvalid(_outRow.Text, "输出")) return;
 
         var container = _container.SelectedItem as string ?? "mp4";
-        var output = _outRow.Text;
-        var outFull = "";
-        try { outFull = Path.GetFullPath(output); } catch { }
         foreach (var tr in _tracks)
         {
             if (!File.Exists(tr.FilePath))
@@ -778,17 +779,14 @@ public sealed class MuxPage : UserControl
                 Ui.ShowError(L.F("文件不存在：{0}", "File not found: {0}", tr.FilePath));
                 return;
             }
-            try
-            {
-                if (!string.IsNullOrEmpty(outFull) &&
-                    string.Equals(Path.GetFullPath(tr.FilePath), outFull, StringComparison.OrdinalIgnoreCase))
-                {
-                    Ui.ShowError("输出文件不能与输入文件相同");
-                    return;
-                }
-            }
-            catch { }
         }
+        var outRes = Cmd.ResolveOutputFile(_outRow.Text, _tracks[0].FilePath, "_mux", "." + container, _tracks.Select(t => t.FilePath));
+        if (!outRes.Ok)
+        {
+            Ui.ShowOutputPathError(outRes, "输出");
+            return;
+        }
+        var output = outRes.Path;
 
         bool useMkvMerge = container == "mkv" && _preferMkvMerge.IsChecked == true && Tools.HasMkvMerge;
         if (!useMkvMerge && !Ui.CheckFfmpegAvailable()) return;
@@ -837,9 +835,10 @@ public sealed class MuxPage : UserControl
         var files = _batch.Where(File.Exists).ToArray();
         if (files.Length == 0) { Ui.ShowError("列表中没有有效文件"); return; }
 
+        if (!Ui.ValidateOutputDirectory(_batchOut.Text, out var outDir)) return;
+
         var format = _batchFormat.SelectedItem as string ?? "mp4";
         var toAac = _audioPolicy.SelectedIndex == 1;
-        var outDir = _batchOut.Text.Trim();
         App.Settings.MuxOutputDir = outDir;
         App.Settings.Save();
 
