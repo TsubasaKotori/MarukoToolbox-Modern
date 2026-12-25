@@ -592,7 +592,7 @@ public sealed class MuxPage : UserControl
         if (string.IsNullOrWhiteSpace(_outRow.Text))
         {
             var fmt = _container.SelectedItem as string ?? "mp4";
-            _outRow.Text = Cmd.OutputIn(path, "_mux", "." + fmt, "");
+            _outRow.Text = Cmd.OutputIn(path, "_mux", "." + fmt, "", TaskQueue.Current.GetReservedOutputPaths());
         }
         _statusNote = "";
         RefreshTrackListUi();
@@ -796,6 +796,7 @@ public sealed class MuxPage : UserControl
             }
         }
         bool outWasBlank = string.IsNullOrWhiteSpace(_outRow.Text);
+        bool explicitFileOut = Ui.IsExplicitFileOutputText(_outRow.Text);
         var avoidInputs = _tracks.Select(t => t.FilePath).ToArray();
         var outRes = Cmd.ResolveOutputFile(_outRow.Text, _tracks[0].FilePath, "_mux", "." + container, avoidInputs,
             TaskQueue.Current.GetReservedOutputPaths());
@@ -805,6 +806,8 @@ public sealed class MuxPage : UserControl
             return;
         }
         var output = outRes.Path;
+        if (explicitFileOut && !string.Equals(Cmd.NormalizePath(_outRow.Text), output, StringComparison.OrdinalIgnoreCase))
+            _outRow.Text = output;
 
         if (!outWasBlank)
         {

@@ -228,8 +228,12 @@ public sealed class ExtractPage : UserControl
         var dir = Path.GetDirectoryName(src) ?? "";
         if (!string.IsNullOrEmpty(dir) && !Ui.ValidateOutputDirectory(dir, out dir)) return;
         var baseName = Path.GetFileNameWithoutExtension(src);
+        var srcFileName = Path.GetFileName(src);
+        var duration = _mi.Duration;
+        var ffmpegExe = Tools.HasFfmpeg ? Tools.Ffmpeg : "ffmpeg";
 
         var reserved = TaskQueue.Current.GetReservedOutputPaths();
+        var specs = new List<QueueJobSpec>(selected.Count);
         for (int i = 0; i < selected.Count; i++)
         {
             var st = selected[i];
@@ -246,20 +250,21 @@ public sealed class ExtractPage : UserControl
             }
             var args = Cmd.ExtractStream(src, st, output);
 
-            TaskQueue.Current.Enqueue(
-                $"{L.T("抽取")} #{st.Index} ({st.Codec}) · {Path.GetFileName(src)}",
+            specs.Add(new QueueJobSpec(
+                $"{L.T("抽取")} #{st.Index} ({st.Codec}) · {srcFileName}",
                 async ctx =>
                 {
-                    ctx.ExpectedSeconds = _mi.Duration;
+                    ctx.ExpectedSeconds = duration;
                     await ctx.RunFfmpegAsync(args).ConfigureAwait(false);
                 },
-                outputPath: output,
-                engineTag: "FFmpeg",
-                commandPreview: Runner.FormatCommandLine(Tools.HasFfmpeg ? Tools.Ffmpeg : "ffmpeg", args),
-                openWindow: i == 0);
+                FileName: srcFileName,
+                OutputPath: output,
+                EngineTag: "FFmpeg",
+                CommandPreview: Runner.FormatCommandLine(ffmpegExe, args)));
         }
 
-        _info.Text = L.F("已提交 {0} 条轨道抽取任务", "Queued {0} track extraction jobs", selected.Count);
+        TaskQueue.Current.EnqueueRange(specs, openWindow: true);
+        _info.Text = L.F("已提交 {0} 条轨道抽取任务", "Queued {0} track extraction jobs", specs.Count);
     }
 
     private void OnExportChapters(object sender, RoutedEventArgs e)
@@ -268,7 +273,9 @@ public sealed class ExtractPage : UserControl
         if (!File.Exists(_mi.Path)) { Ui.ShowError(L.F("文件不存在：{0}", "File not found: {0}", _mi.Path)); return; }
         var dir = Path.GetDirectoryName(_mi.Path) ?? "";
         if (!string.IsNullOrEmpty(dir) && !Ui.ValidateOutputDirectory(dir, out dir)) return;
-        var outPath = Cmd.UniquePath(Path.Combine(dir, Path.GetFileNameWithoutExtension(_mi.Path) + "_chapters.txt"));
+        var outPath = Cmd.UniquePath(
+            Path.Combine(dir, Path.GetFileNameWithoutExtension(_mi.Path) + "_chapters.txt"),
+            TaskQueue.Current.GetReservedOutputPaths());
         var sb = new StringBuilder();
         for (int i = 0; i < _mi.Chapters.Count; i++)
         {

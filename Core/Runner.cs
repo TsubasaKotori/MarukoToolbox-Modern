@@ -384,7 +384,7 @@ public static class Runner
         static string Q(string s)
         {
             if (string.IsNullOrEmpty(s)) return "\"\"";
-            if (s.IndexOfAny(new[] { ' ', '\t', '"', '&', '|', '<', '>', ';', '^', '(', ')', '%', '!', '$', '`', '{', '}' }) < 0)
+            if (s.IndexOfAny(new[] { ' ', '\t', '"', '&', '|', '<', '>', ';', '^', '(', ')', '%', '!', '$', '`', '{', '}', ',', '\'', '@', '#' }) < 0)
                 return s;
 
             // Escape embedded quotes with doubled quotes ("") so both Windows cmd.exe quote toggling

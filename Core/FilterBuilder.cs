@@ -140,9 +140,15 @@ public static class FilterBuilder
         bool audioOnly = false)
     {
         var args = new List<string> { "-y", "-hide_banner", "-nostdin", "-i", f.VideoPath };
+        bool isWebm = Cmd.IsWebmOutput(output);
         if (audioOnly)
         {
-            args.AddRange(new[] { "-vn", "-c:a", "aac", "-b:a", "160k", output });
+            bool useOpus = isWebm ||
+                           output.EndsWith(".opus", StringComparison.OrdinalIgnoreCase) ||
+                           output.EndsWith(".ogg", StringComparison.OrdinalIgnoreCase);
+            args.AddRange(useOpus
+                ? new[] { "-vn", "-c:a", "libopus", "-b:a", "160k", output }
+                : new[] { "-vn", "-c:a", "aac", "-b:a", "160k", output });
             return args;
         }
 
@@ -170,16 +176,14 @@ public static class FilterBuilder
         }
 
         var enc = Encoders.Resolve(encoderKey);
+        if (isWebm && !enc.IsVp9 && !enc.IsAv1)
+            enc = Encoders.Resolve("vp9");
         args.AddRange(new[] { "-c:v", enc.Codec, "-pix_fmt", enc.PixelFormat });
-        var mappedSpeed = Encoders.MapSpeed(enc, "medium");
-        args.AddRange(enc.Codec switch
-        {
-            "libsvtav1" => new[] { "-preset", mappedSpeed, "-crf", ((int)Math.Round(crf)).ToString(CultureInfo.InvariantCulture) },
-            "h264_nvenc" or "hevc_nvenc" or "av1_nvenc" => new[] { "-preset", mappedSpeed, "-rc", "vbr", "-cq", crf.ToString(Inv, CultureInfo.InvariantCulture), "-b:v", "0" },
-            _ => new[] { "-preset", mappedSpeed, "-crf", crf.ToString(Inv, CultureInfo.InvariantCulture) },
-        });
-        args.AddRange(new[] { "-c:a", "aac", "-b:a", "160k" });
-        if (output.EndsWith(".mp4", StringComparison.OrdinalIgnoreCase))
+        args.AddRange(Cmd.BuildRateControlArgs(enc, "medium", "quality", crf, 2500));
+        args.AddRange(isWebm
+            ? new[] { "-c:a", "libopus", "-b:a", "160k" }
+            : new[] { "-c:a", "aac", "-b:a", "160k" });
+        if (Cmd.IsMp4FamilyOutput(output))
             args.AddRange(new[] { "-movflags", "+faststart" });
         args.Add(output);
         return args;

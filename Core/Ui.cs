@@ -646,20 +646,30 @@ public static class Ui
         {
             var ext = expectedDefaultExt.StartsWith('.') ? expectedDefaultExt : "." + expectedDefaultExt;
             var changed = Cmd.ChangeExt(currentOutputPath, ext);
+            var reserved = TaskQueue.Current.GetReservedOutputPaths();
             var avoid = inputFilesToAvoid ?? new[] { defaultSourceFile };
             foreach (var raw in avoid)
             {
                 if (string.IsNullOrWhiteSpace(raw)) continue;
                 try
                 {
-                    if (string.Equals(System.IO.Path.GetFullPath(changed), System.IO.Path.GetFullPath(raw), StringComparison.OrdinalIgnoreCase))
+                    var fullAvoid = System.IO.Path.GetFullPath(raw);
+                    reserved.Add(fullAvoid);
+                    if (string.Equals(System.IO.Path.GetFullPath(changed), fullAvoid, StringComparison.OrdinalIgnoreCase))
                     {
                         var dir = System.IO.Path.GetDirectoryName(changed) ?? "";
-                        return Cmd.OutputIn(defaultSourceFile, defaultSuffix, ext, dir, TaskQueue.Current.GetReservedOutputPaths());
+                        return Cmd.OutputIn(defaultSourceFile, defaultSuffix, ext, dir, reserved);
                     }
                 }
                 catch { }
             }
+            try
+            {
+                var fullChanged = System.IO.Path.GetFullPath(changed);
+                if (reserved.Contains(fullChanged))
+                    return Cmd.UniquePath(fullChanged, reserved);
+            }
+            catch { }
             return changed;
         }
 
@@ -720,6 +730,15 @@ public static class Ui
                 ShowError("输出路径无效，请检查文件名或目录。");
                 break;
         }
+    }
+
+    internal static bool IsExplicitFileOutputText(string? rawText)
+    {
+        var norm = Cmd.NormalizePath(rawText);
+        return !string.IsNullOrEmpty(norm) &&
+               !norm.EndsWith('\\') &&
+               !norm.EndsWith('/') &&
+               !System.IO.Directory.Exists(norm);
     }
 
     /// <summary>Validates an optional batch output directory. Empty means source directory and is allowed.</summary>

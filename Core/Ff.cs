@@ -417,18 +417,16 @@ public static class Ff
         else { si.IsHdr = false; si.HdrLabel = "SDR"; }
     }
 
-    /// <summary>Extracts a single preview frame as PNG for visual clip/filter preview.</summary>
-    public static async Task<string?> ExtractFrameAsync(
+    /// <summary>Builds FFmpeg arguments for extracting a single preview frame (preserving subtitle timestamps accurately when needed).</summary>
+    public static List<string> BuildExtractFrameArgs(
         string file,
+        string outPng,
         double seconds,
         int maxWidth = 640,
         string? extraFilter = null,
-        CancellationToken ct = default,
         string? watermarkPath = null,
         string watermarkPosition = "右下")
     {
-        if (!Tools.HasFfmpeg || !File.Exists(file)) return null;
-        var outPng = AppPaths.NewTempFile("preview", ".png");
         var scaleExpr = $"scale='min({maxWidth},iw)':-2";
         var vf = !string.IsNullOrWhiteSpace(extraFilter) ? extraFilter + "," + scaleExpr : scaleExpr;
 
@@ -437,16 +435,17 @@ public static class Ff
             (extraFilter.Contains("subtitles=", StringComparison.OrdinalIgnoreCase) ||
              extraFilter.Contains("ass=", StringComparison.OrdinalIgnoreCase));
 
+        var secText = Math.Max(0, seconds).ToString("0.###", CultureInfo.InvariantCulture);
         var args = new List<string>
         {
             "-y", "-hide_banner", "-loglevel", "error", "-nostdin",
-            "-ss", Math.Max(0, seconds).ToString("0.###", CultureInfo.InvariantCulture),
+            "-ss", secText,
         };
         if (preserveTimestampsForSubs)
             args.Add("-copyts");
         args.AddRange(new[] { "-i", file });
 
-        if (!string.IsNullOrWhiteSpace(watermarkPath) && File.Exists(watermarkPath))
+        if (!string.IsNullOrWhiteSpace(watermarkPath))
         {
             args.AddRange(new[] { "-i", watermarkPath });
             var pos = watermarkPosition switch
@@ -459,12 +458,34 @@ public static class Ff
             var pre = string.IsNullOrWhiteSpace(extraFilter)
                 ? $"[0:v][1:v]overlay={pos},{scaleExpr}[vout]"
                 : $"[0:v]{extraFilter}[vpre];[vpre][1:v]overlay={pos},{scaleExpr}[vout]";
+            if (preserveTimestampsForSubs)
+                args.AddRange(new[] { "-ss", secText });
             args.AddRange(new[] { "-filter_complex", pre, "-map", "[vout]", "-frames:v", "1", outPng });
         }
         else
         {
+            if (preserveTimestampsForSubs)
+                args.AddRange(new[] { "-ss", secText });
             args.AddRange(new[] { "-frames:v", "1", "-vf", vf, outPng });
         }
+
+        return args;
+    }
+
+    /// <summary>Extracts a single preview frame as PNG for visual clip/filter preview.</summary>
+    public static async Task<string?> ExtractFrameAsync(
+        string file,
+        double seconds,
+        int maxWidth = 640,
+        string? extraFilter = null,
+        CancellationToken ct = default,
+        string? watermarkPath = null,
+        string watermarkPosition = "右下")
+    {
+        if (!Tools.HasFfmpeg || !File.Exists(file)) return null;
+        var outPng = AppPaths.NewTempFile("preview", ".png");
+        var validWatermark = !string.IsNullOrWhiteSpace(watermarkPath) && File.Exists(watermarkPath) ? watermarkPath : null;
+        var args = BuildExtractFrameArgs(file, outPng, seconds, maxWidth, extraFilter, validWatermark, watermarkPosition);
 
         try
         {

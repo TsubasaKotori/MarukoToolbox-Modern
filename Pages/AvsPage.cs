@@ -426,7 +426,10 @@ public sealed class AvsPage : UserControl
 
         if (_modeBox.SelectedIndex == 0)
         {
+            bool explicitFileOut = Ui.IsExplicitFileOutputText(_out.Text);
             if (!Ui.TryResolveAndValidateIoPaths(fs.VideoPath, _out.Text, defaultSuffix, defaultExt, out var videoPath, out var output, "视频", "输出")) return;
+            if (explicitFileOut && !string.Equals(Cmd.NormalizePath(_out.Text), output, StringComparison.OrdinalIgnoreCase))
+                _out.Text = output;
             fs.VideoPath = videoPath;
             var args = FilterBuilder.BuildFfmpegEncodeArgs(fs, output, _script.Text, "x264", 22, audioOnly);
             TaskQueue.Current.Enqueue(
@@ -446,23 +449,46 @@ public sealed class AvsPage : UserControl
 
         if (_modeBox.SelectedIndex == 2)
         {
+            bool explicitFileOut = Ui.IsExplicitFileOutputText(_out.Text);
             var videoPath = Cmd.NormalizePath(fs.VideoPath);
             string? defaultSrc = !string.IsNullOrEmpty(videoPath) && File.Exists(videoPath) ? videoPath : null;
             var avoid = !string.IsNullOrEmpty(videoPath) ? new[] { videoPath } : Array.Empty<string>();
-            var outRes = Cmd.ResolveOutputFile(_out.Text, defaultSrc, defaultSuffix, defaultExt, avoid);
+            var outRes = Cmd.ResolveOutputFile(_out.Text, defaultSrc, defaultSuffix, defaultExt, avoid,
+                TaskQueue.Current.GetReservedOutputPaths());
             if (!outRes.Ok)
             {
                 Ui.ShowOutputPathError(outRes, "输出");
                 return;
             }
             var output = outRes.Path;
+            if (explicitFileOut && !string.Equals(Cmd.NormalizePath(_out.Text), output, StringComparison.OrdinalIgnoreCase))
+                _out.Text = output;
             // AviSynth+ script encode using isolated per-job temp .avs file
             var scriptText = string.IsNullOrWhiteSpace(_script.Text) ? FilterBuilder.BuildAviSynthPlusScript(fs) : _script.Text;
             var tempAvs = AppPaths.NewTempFile("avs-encode", ".avs");
             File.WriteAllText(tempAvs, scriptText, new UTF8Encoding(false));
+            bool isWebm = Cmd.IsWebmOutput(output);
             var args = new System.Collections.Generic.List<string> { "-y", "-hide_banner", "-nostdin", "-i", tempAvs };
-            if (audioOnly) args.AddRange(new[] { "-vn", "-c:a", "aac", "-b:a", "160k", output });
-            else args.AddRange(new[] { "-c:v", "libx264", "-preset", "medium", "-crf", "22", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart", output });
+            if (audioOnly)
+            {
+                bool useOpus = isWebm ||
+                               output.EndsWith(".opus", StringComparison.OrdinalIgnoreCase) ||
+                               output.EndsWith(".ogg", StringComparison.OrdinalIgnoreCase);
+                args.AddRange(useOpus
+                    ? new[] { "-vn", "-c:a", "libopus", "-b:a", "160k", output }
+                    : new[] { "-vn", "-c:a", "aac", "-b:a", "160k", output });
+            }
+            else if (isWebm)
+            {
+                args.AddRange(new[] { "-c:v", "libvpx-vp9", "-deadline", "good", "-cpu-used", "4", "-row-mt", "1", "-crf", "22", "-b:v", "0", "-pix_fmt", "yuv420p", "-c:a", "libopus", "-b:a", "160k", output });
+            }
+            else
+            {
+                args.AddRange(new[] { "-c:v", "libx264", "-preset", "medium", "-crf", "22", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "160k" });
+                if (Cmd.IsMp4FamilyOutput(output))
+                    args.AddRange(new[] { "-movflags", "+faststart" });
+                args.Add(output);
+            }
 
             TaskQueue.Current.Enqueue(
                 "AVS · " + Path.GetFileName(output),

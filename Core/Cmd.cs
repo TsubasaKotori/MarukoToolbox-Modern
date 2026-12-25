@@ -549,7 +549,7 @@ public static class Cmd
         return stages;
     }
 
-    private static List<string> BuildRateControlArgs(
+    internal static List<string> BuildRateControlArgs(
         VideoEncoderInfo enc,
         string speed,
         string rateMode,
@@ -723,7 +723,8 @@ public static class Cmd
         string? customOutput,
         IEnumerable<string> allInputs,
         out string losslessPath,
-        out string reencodePath)
+        out string reencodePath,
+        ISet<string>? reserved = null)
     {
         losslessPath = "";
         reencodePath = "";
@@ -736,12 +737,32 @@ public static class Cmd
         try { fullFirst = Path.GetFullPath(normFirst); }
         catch { return new OutputPathResolution("", OutputPathError.InvalidPath, normFirst); }
 
+        var avoidSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var rawInput in allInputs)
+        {
+            var normInput = NormalizePath(rawInput);
+            if (string.IsNullOrEmpty(normInput)) continue;
+            try { avoidSet.Add(Path.GetFullPath(normInput)); }
+            catch { }
+        }
+
+        HashSet<string>? NewWorkingSet()
+        {
+            if (reserved == null && avoidSet.Count == 0) return null;
+            var set = reserved != null
+                ? new HashSet<string>(reserved, StringComparer.OrdinalIgnoreCase)
+                : new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var a in avoidSet) set.Add(a);
+            return set;
+        }
+
         var encExt = AudioExtensionFor(encoder);
         var firstExt = Path.GetExtension(fullFirst);
         var losslessExt = string.IsNullOrEmpty(firstExt) ? encExt : firstExt;
 
         var trimmedOut = NormalizePath(customOutput);
         var trimmedDir = NormalizePath(outputDir);
+        bool isExplicitFile = false;
 
         if (string.IsNullOrEmpty(trimmedOut))
         {
@@ -759,18 +780,19 @@ public static class Cmd
                     return new OutputPathResolution("", OutputPathError.DirectoryNotFound, baseDir ?? fullFirst);
             }
 
-            losslessPath = OutputIn(fullFirst, AudioMergeSuffix, losslessExt, baseDir);
-            reencodePath = OutputIn(fullFirst, AudioMergeSuffix, encExt, baseDir);
+            losslessPath = OutputIn(fullFirst, AudioMergeSuffix, losslessExt, baseDir, NewWorkingSet());
+            reencodePath = OutputIn(fullFirst, AudioMergeSuffix, encExt, baseDir, NewWorkingSet());
         }
         else if (trimmedOut.EndsWith('\\') || trimmedOut.EndsWith('/') || Directory.Exists(trimmedOut))
         {
             var dirRes = ValidateOutputDirectory(trimmedOut);
             if (!dirRes.Ok) return dirRes;
-            losslessPath = OutputIn(fullFirst, AudioMergeSuffix, losslessExt, dirRes.Path);
-            reencodePath = OutputIn(fullFirst, AudioMergeSuffix, encExt, dirRes.Path);
+            losslessPath = OutputIn(fullFirst, AudioMergeSuffix, losslessExt, dirRes.Path, NewWorkingSet());
+            reencodePath = OutputIn(fullFirst, AudioMergeSuffix, encExt, dirRes.Path, NewWorkingSet());
         }
         else
         {
+            isExplicitFile = true;
             if (trimmedOut.IndexOfAny(Path.GetInvalidPathChars()) >= 0)
                 return new OutputPathResolution("", OutputPathError.InvalidPath, trimmedOut);
 
@@ -826,20 +848,23 @@ public static class Cmd
 
         var fullLossless = Path.GetFullPath(losslessPath);
         var fullReencode = Path.GetFullPath(reencodePath);
-        foreach (var rawInput in allInputs)
+        if (avoidSet.Contains(fullLossless) || avoidSet.Contains(fullReencode))
         {
-            var normInput = NormalizePath(rawInput);
-            if (string.IsNullOrEmpty(normInput)) continue;
-            string fullInput;
-            try { fullInput = Path.GetFullPath(normInput); }
-            catch { continue; }
-            if (string.Equals(fullInput, fullLossless, StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(fullInput, fullReencode, StringComparison.OrdinalIgnoreCase))
-            {
-                losslessPath = "";
-                reencodePath = "";
-                return new OutputPathResolution("", OutputPathError.SameAsInput, fullLossless);
-            }
+            losslessPath = "";
+            reencodePath = "";
+            return new OutputPathResolution("", OutputPathError.SameAsInput, fullLossless);
+        }
+
+        if (reserved != null)
+        {
+            if (isExplicitFile && reserved.Contains(fullLossless))
+                fullLossless = UniquePath(fullLossless, NewWorkingSet());
+            if (isExplicitFile && reserved.Contains(fullReencode))
+                fullReencode = UniquePath(fullReencode, NewWorkingSet());
+            losslessPath = fullLossless;
+            reencodePath = fullReencode;
+            reserved.Add(fullLossless);
+            reserved.Add(fullReencode);
         }
 
         return new OutputPathResolution(fullLossless);
@@ -1180,6 +1205,16 @@ public static class Cmd
     // Common utilities: OnePic, Clip, Rotate, GIF/WebP, Remux Convert
     // =========================================================================
 
+    internal static bool IsMp4FamilyOutput(string? output) =>
+        !string.IsNullOrEmpty(output) &&
+        (output.EndsWith(".mp4", StringComparison.OrdinalIgnoreCase) ||
+         output.EndsWith(".m4v", StringComparison.OrdinalIgnoreCase) ||
+         output.EndsWith(".mov", StringComparison.OrdinalIgnoreCase));
+
+    internal static bool IsWebmOutput(string? output) =>
+        !string.IsNullOrEmpty(output) &&
+        output.EndsWith(".webm", StringComparison.OrdinalIgnoreCase);
+
     public static List<string> OnePic(
         string image,
         string audio,
@@ -1193,7 +1228,11 @@ public static class Cmd
         int fitWidth = 0,
         int fitHeight = 0)
     {
+        bool isWebm = IsWebmOutput(output);
         var enc = Encoders.Resolve(encoderKey);
+        if (isWebm && !enc.IsVp9 && !enc.IsAv1)
+            enc = Encoders.Resolve("vp9");
+
         var a = new List<string>
         {
             "-y", "-hide_banner", "-nostdin",
@@ -1215,10 +1254,16 @@ public static class Cmd
         else
             a.Add("-shortest");
 
-        if (copyAudio) a.AddRange(new[] { "-c:a", "copy" });
-        else a.AddRange(new[] { "-c:a", "aac", "-b:a", Math.Max(32, kbps) + "k" });
+        if (copyAudio && (!isWebm || CanCopyAudioIntoWebm(audio)))
+            a.AddRange(new[] { "-c:a", "copy" });
+        else if (isWebm)
+            a.AddRange(new[] { "-c:a", "libopus", "-b:a", Math.Max(32, kbps) + "k" });
+        else
+            a.AddRange(new[] { "-c:a", "aac", "-b:a", Math.Max(32, kbps) + "k" });
 
-        a.AddRange(new[] { "-movflags", "+faststart", output });
+        if (IsMp4FamilyOutput(output))
+            a.AddRange(new[] { "-movflags", "+faststart" });
+        a.Add(output);
         return a;
     }
 
@@ -1249,18 +1294,22 @@ public static class Cmd
 
         if (reencode)
         {
+            bool isWebm = IsWebmOutput(output);
             var enc = Encoders.Resolve(encoderKey);
+            if (isWebm && !enc.IsVp9 && !enc.IsAv1)
+                enc = Encoders.Resolve("vp9");
             a.AddRange(new[] { "-c:v", enc.Codec, "-pix_fmt", enc.PixelFormat });
             a.AddRange(BuildRateControlArgs(enc, "medium", "quality", crf, 2500));
-            a.AddRange(new[] { "-c:a", "aac", "-b:a", Math.Max(64, kbps) + "k" });
+            a.AddRange(isWebm
+                ? new[] { "-c:a", "libopus", "-b:a", Math.Max(64, kbps) + "k" }
+                : new[] { "-c:a", "aac", "-b:a", Math.Max(64, kbps) + "k" });
         }
         else
         {
             a.AddRange(new[] { "-c", "copy", "-avoid_negative_ts", "make_zero" });
         }
 
-        if (output.EndsWith(".mp4", StringComparison.OrdinalIgnoreCase) ||
-            output.EndsWith(".mov", StringComparison.OrdinalIgnoreCase))
+        if (IsMp4FamilyOutput(output))
             a.AddRange(new[] { "-movflags", "+faststart" });
 
         a.Add(output);
@@ -1298,8 +1347,7 @@ public static class Cmd
                 "-i", input,
                 "-c", "copy",
             };
-            if (output.EndsWith(".mp4", StringComparison.OrdinalIgnoreCase) ||
-                output.EndsWith(".mov", StringComparison.OrdinalIgnoreCase))
+            if (IsMp4FamilyOutput(output))
                 fast.AddRange(new[] { "-movflags", "+faststart" });
             fast.Add(output);
             return fast;
@@ -1313,14 +1361,19 @@ public static class Cmd
             "垂直翻转" => "vflip",
             _ => "transpose=1",
         };
+        bool isWebm = IsWebmOutput(output);
         var enc = Encoders.Resolve(encoderKey);
+        if (isWebm && !enc.IsVp9 && !enc.IsAv1)
+            enc = Encoders.Resolve("vp9");
         var a = new List<string> { "-y", "-hide_banner", "-nostdin", "-i", input, "-vf", filter };
         a.AddRange(new[] { "-c:v", enc.Codec, "-pix_fmt", enc.PixelFormat });
         a.AddRange(BuildRateControlArgs(enc, "medium", "quality", crf, 2500));
-        a.AddRange(new[] { "-c:a", "copy" });
+        if (isWebm && !IsWebmOutput(input))
+            a.AddRange(new[] { "-c:a", "libopus", "-b:a", "160k" });
+        else
+            a.AddRange(new[] { "-c:a", "copy" });
         if (threads > 0) a.AddRange(new[] { "-threads", threads.ToString(CultureInfo.InvariantCulture) });
-        if (output.EndsWith(".mp4", StringComparison.OrdinalIgnoreCase) ||
-            output.EndsWith(".mov", StringComparison.OrdinalIgnoreCase))
+        if (IsMp4FamilyOutput(output))
             a.AddRange(new[] { "-movflags", "+faststart" });
         a.Add(output);
         return a;
@@ -1332,6 +1385,14 @@ public static class Cmd
         if (string.IsNullOrWhiteSpace(audioPath)) return true;
         var ext = Path.GetExtension(audioPath).ToLowerInvariant();
         return ext is ".aac" or ".m4a" or ".mp3" or ".mp4" or ".m4v" or ".ac3" or ".eac3";
+    }
+
+    /// <summary>Returns true when the audio file extension is reliably stream-copyable into WebM.</summary>
+    public static bool CanCopyAudioIntoWebm(string? audioPath)
+    {
+        if (string.IsNullOrWhiteSpace(audioPath)) return true;
+        var ext = Path.GetExtension(audioPath).ToLowerInvariant();
+        return ext is ".opus" or ".ogg" or ".webm";
     }
 
     /// <summary>Converts a video (or time segment) into high-quality palette-optimized GIF or Animated WebP.</summary>
@@ -1589,7 +1650,28 @@ public static class Cmd
     {
         var trimmedOut = NormalizePath(outputPath);
         var trimmedSrc = NormalizePath(defaultSourceFile);
+        var avoidList = inputFilesToAvoid ?? (!string.IsNullOrEmpty(trimmedSrc) ? new[] { trimmedSrc } : Array.Empty<string>());
+        var avoidSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var raw in avoidList)
+        {
+            var norm = NormalizePath(raw);
+            if (string.IsNullOrEmpty(norm)) continue;
+            try { avoidSet.Add(Path.GetFullPath(norm)); }
+            catch { }
+        }
+
+        HashSet<string>? BuildWorkingReserved()
+        {
+            if (reserved == null && avoidSet.Count == 0) return null;
+            var set = reserved != null
+                ? new HashSet<string>(reserved, StringComparer.OrdinalIgnoreCase)
+                : new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var a in avoidSet) set.Add(a);
+            return set;
+        }
+
         string candidate;
+        bool isExplicitFile = false;
 
         if (string.IsNullOrEmpty(trimmedOut))
         {
@@ -1607,7 +1689,7 @@ public static class Cmd
             if (string.IsNullOrEmpty(srcDir) || !Directory.Exists(srcDir))
                 return new OutputPathResolution("", OutputPathError.DirectoryNotFound, srcDir ?? trimmedSrc);
 
-            candidate = OutputIn(fullSrc, defaultSuffix, defaultExt, srcDir, reserved);
+            candidate = OutputIn(fullSrc, defaultSuffix, defaultExt, srcDir, BuildWorkingReserved());
         }
         else if (trimmedOut.EndsWith('\\') || trimmedOut.EndsWith('/') || Directory.Exists(trimmedOut))
         {
@@ -1624,10 +1706,11 @@ public static class Cmd
             if (string.IsNullOrEmpty(trimmedSrc))
                 return new OutputPathResolution("", OutputPathError.InvalidPath, trimmedOut);
 
-            candidate = OutputIn(trimmedSrc, defaultSuffix, defaultExt, fullDir, reserved);
+            candidate = OutputIn(trimmedSrc, defaultSuffix, defaultExt, fullDir, BuildWorkingReserved());
         }
         else
         {
+            isExplicitFile = true;
             if (trimmedOut.IndexOfAny(Path.GetInvalidPathChars()) >= 0)
                 return new OutputPathResolution("", OutputPathError.InvalidPath, trimmedOut);
 
@@ -1665,16 +1748,14 @@ public static class Cmd
         try { fullCandidate = Path.GetFullPath(candidate); }
         catch { return new OutputPathResolution("", OutputPathError.InvalidPath, candidate); }
 
-        var avoidList = inputFilesToAvoid ?? (!string.IsNullOrEmpty(trimmedSrc) ? new[] { trimmedSrc } : Array.Empty<string>());
-        foreach (var raw in avoidList)
+        if (avoidSet.Contains(fullCandidate))
+            return new OutputPathResolution("", OutputPathError.SameAsInput, fullCandidate);
+
+        if (reserved != null)
         {
-            var norm = NormalizePath(raw);
-            if (string.IsNullOrEmpty(norm)) continue;
-            string fullIn;
-            try { fullIn = Path.GetFullPath(norm); }
-            catch { continue; }
-            if (string.Equals(fullCandidate, fullIn, StringComparison.OrdinalIgnoreCase))
-                return new OutputPathResolution("", OutputPathError.SameAsInput, fullCandidate);
+            if (isExplicitFile && reserved.Contains(fullCandidate))
+                fullCandidate = UniquePath(fullCandidate, BuildWorkingReserved());
+            reserved.Add(fullCandidate);
         }
 
         return new OutputPathResolution(fullCandidate);

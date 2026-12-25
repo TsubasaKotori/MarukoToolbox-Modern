@@ -2283,6 +2283,7 @@ public sealed class VideoPage : UserControl
     private async Task OnEncodeAsync()
     {
         bool outWasBlank = string.IsNullOrWhiteSpace(_out.Text);
+        bool explicitFileOut = Ui.IsExplicitFileOutputText(_out.Text);
         if (!Ui.TryResolveAndValidateIoPaths(_in.Text, _out.Text, "_out", "." + SelectedContainer, out var input, out var output, "视频", "输出")) return;
 
         bool useHandBrake = _engine.SelectedIndex == 1;
@@ -2293,9 +2294,12 @@ public sealed class VideoPage : UserControl
         }
         if (!useHandBrake && !Ui.CheckFfmpegAvailable()) return;
 
+        if (explicitFileOut && !string.Equals(Cmd.NormalizePath(_out.Text), output, StringComparison.OrdinalIgnoreCase))
+            _out.Text = output;
+
         if (!outWasBlank)
         {
-            var supportedContainers = useHandBrake ? HbCatalog.Containers : Cmd.Containers;
+            var supportedContainers = Encoders.SupportedContainersFor(SelectedEncoderLabel, CurrentEngine);
             var curContainer = SelectedContainer;
             var (proceed, chosenFmt, chosenOut) = await Ui.ResolveFormatExtensionMismatchAsync(
                 curContainer, "." + curContainer, output, supportedContainers, input, "_out", new[] { input });
@@ -2316,20 +2320,26 @@ public sealed class VideoPage : UserControl
             }
         }
 
-        var job = BuildVideoJob(input, output, Cmd.NormalizePath(_sub.Text), _mediaInfo);
+        var miForJob = _mediaInfo != null && string.Equals(Cmd.NormalizePath(_mediaInfo.Path), input, StringComparison.OrdinalIgnoreCase)
+            ? _mediaInfo
+            : null;
+        var job = BuildVideoJob(input, output, Cmd.NormalizePath(_sub.Text), miForJob);
         var check = Cmd.ValidateCompatibility(job.Encoder, job.Container, _audioMode.SelectedItem as string ?? "", job.SubtitleMode, job.SubtitleFile, CurrentEngine);
         if (!check.Ok)
         {
             if (check.SuggestedContainer != null)
             {
+                var reserved = TaskQueue.Current.GetReservedOutputPaths();
+                reserved.Add(Path.GetFullPath(input));
                 SelectCompatItem(_container, check.SuggestedContainer);
                 RefreshCompatibility();
                 job.Container = check.SuggestedContainer;
                 job.Output = outWasBlank
-                    ? Cmd.OutputIn(input, "_out", "." + check.SuggestedContainer, "")
+                    ? Cmd.OutputIn(input, "_out", "." + check.SuggestedContainer, "", reserved)
                     : Cmd.ChangeExt(job.Output, "." + check.SuggestedContainer);
-                if (string.Equals(Path.GetFullPath(job.Output), Path.GetFullPath(input), StringComparison.OrdinalIgnoreCase))
-                    job.Output = Cmd.OutputIn(input, "_out", "." + check.SuggestedContainer, Path.GetDirectoryName(job.Output) ?? "");
+                var fullJobOut = Path.GetFullPath(job.Output);
+                if (reserved.Contains(fullJobOut))
+                    job.Output = Cmd.UniquePath(fullJobOut, reserved);
                 if (!outWasBlank) _out.Text = job.Output;
             }
             if (check.SuggestedAudioMode != null)

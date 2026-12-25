@@ -646,7 +646,9 @@ public sealed class AudioPage : UserControl
         _in.Text = path;
         var dir = Path.GetDirectoryName(path) ?? "";
         var name = Path.GetFileNameWithoutExtension(path);
-        _out.Text = Cmd.UniquePath(Path.Combine(dir, name + "_audio" + Cmd.AudioExtensionFor(Encoder)));
+        _out.Text = Cmd.UniquePath(
+            Path.Combine(dir, name + "_audio" + Cmd.AudioExtensionFor(Encoder)),
+            TaskQueue.Current.GetReservedOutputPaths());
         _statusNote = "";
         UpdateSummary();
     }
@@ -857,9 +859,12 @@ public sealed class AudioPage : UserControl
     private async Task OnEncodeAsync()
     {
         bool outWasBlank = string.IsNullOrWhiteSpace(_out.Text);
+        bool explicitFileOut = Ui.IsExplicitFileOutputText(_out.Text);
         var expectedExt = Cmd.AudioExtensionFor(Encoder);
         if (!Ui.TryResolveAndValidateIoPaths(_in.Text, _out.Text, "_audio", expectedExt, out var input, out var output, "输入", "输出")) return;
         if (!Ui.CheckFfmpegAvailable()) return;
+        if (explicitFileOut && !string.Equals(Cmd.NormalizePath(_out.Text), output, StringComparison.OrdinalIgnoreCase))
+            _out.Text = output;
 
         if (!outWasBlank && Encoder != "自定义")
         {
@@ -964,7 +969,8 @@ public sealed class AudioPage : UserControl
         var br = Bitrate;
         var custom = _custom.Text;
         var outDir = _batchOut.Text.Trim();
-        var res = Cmd.ResolveAudioMergeOutputPair(first, enc, outDir, _mergeOut.Text, files, out var outputLossless, out var outputReencode);
+        var res = Cmd.ResolveAudioMergeOutputPair(first, enc, outDir, _mergeOut.Text, files, out var outputLossless, out var outputReencode,
+            TaskQueue.Current.GetReservedOutputPaths());
         if (!res.Ok)
         {
             Ui.ShowOutputPathError(res, "输出文件");
