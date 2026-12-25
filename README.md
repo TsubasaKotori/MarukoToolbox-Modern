@@ -17,7 +17,7 @@
 
 ### 方式一：Microsoft Store（推荐，官方签名、支持自动更新）
 <a href="https://apps.microsoft.com/detail/9nh9l9sbqfqg?referrer=appbadge&mode=full" target="_blank"  rel="noopener noreferrer">
-	<img src="https://get.microsoft.com/images/zh-cn%20light.svg" width="200"/>
+	<img src="https://get.microsoft.com/images/zh-cn%20dark.svg" width="200"/>
 </a>
 
 也可在终端通过 `winget` 一键安装：
