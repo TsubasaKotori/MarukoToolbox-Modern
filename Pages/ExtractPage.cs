@@ -226,6 +226,7 @@ public sealed class ExtractPage : UserControl
 
         var src = _mi.Path;
         var dir = Path.GetDirectoryName(src) ?? "";
+        if (!string.IsNullOrEmpty(dir) && !Ui.ValidateOutputDirectory(dir, out dir)) return;
         var baseName = Path.GetFileNameWithoutExtension(src);
 
         for (int i = 0; i < selected.Count; i++)
@@ -257,7 +258,9 @@ public sealed class ExtractPage : UserControl
     private void OnExportChapters(object sender, RoutedEventArgs e)
     {
         if (_mi == null || _mi.Chapters.Count == 0) return;
+        if (!File.Exists(_mi.Path)) { Ui.ShowError(L.F("文件不存在：{0}", "File not found: {0}", _mi.Path)); return; }
         var dir = Path.GetDirectoryName(_mi.Path) ?? "";
+        if (!string.IsNullOrEmpty(dir) && !Ui.ValidateOutputDirectory(dir, out dir)) return;
         var outPath = Cmd.UniquePath(Path.Combine(dir, Path.GetFileNameWithoutExtension(_mi.Path) + "_chapters.txt"));
         var sb = new StringBuilder();
         for (int i = 0; i < _mi.Chapters.Count; i++)

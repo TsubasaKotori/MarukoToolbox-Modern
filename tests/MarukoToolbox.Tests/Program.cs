@@ -228,6 +228,122 @@ internal static class Program
             }
         });
 
+        Test("Cmd.OutputPathValidation: NormalizePath, ValidateOutputDirectory, ResolveOutputFile, ResolveAudioMergeOutputPair", () =>
+        {
+            // NormalizePath
+            AssertEq(Cmd.NormalizePath(null), "");
+            AssertEq(Cmd.NormalizePath("   "), "");
+            AssertEq(Cmd.NormalizePath("  \"C:\\Media\\video.mp4\"  "), @"C:\Media\video.mp4");
+            AssertEq(Cmd.NormalizePath(@"  C:\Media\video.mp4  "), @"C:\Media\video.mp4");
+
+            var tempDir = Path.Combine(Path.GetTempPath(), "maruko-path-val-" + Guid.NewGuid().ToString("N")[..8]);
+            Directory.CreateDirectory(tempDir);
+            try
+            {
+                var srcDir = Path.Combine(tempDir, "src");
+                var existingOutDir = Path.Combine(tempDir, "out");
+                var missingDir = Path.Combine(tempDir, "missing_folder");
+                Directory.CreateDirectory(srcDir);
+                Directory.CreateDirectory(existingOutDir);
+
+                var srcVideo = Path.Combine(srcDir, "demo.mp4");
+                var srcAudio = Path.Combine(srcDir, "a1.mp3");
+                var srcAudio2 = Path.Combine(srcDir, "a2.mp3");
+                File.WriteAllText(srcVideo, "v");
+                File.WriteAllText(srcAudio, "a1");
+                File.WriteAllText(srcAudio2, "a2");
+
+                // ValidateOutputDirectory
+                AssertEq(Cmd.ValidateOutputDirectory("").Error, OutputPathError.Empty);
+                AssertEq(Cmd.ValidateOutputDirectory("   ").Error, OutputPathError.Empty);
+                var okDir = Cmd.ValidateOutputDirectory(existingOutDir);
+                Assert(okDir.Ok && okDir.Path == Path.GetFullPath(existingOutDir), "Existing dir must succeed");
+                var missDir = Cmd.ValidateOutputDirectory(missingDir);
+                AssertEq(missDir.Error, OutputPathError.DirectoryNotFound);
+                AssertEq(missDir.ErrorDetail, Path.GetFullPath(missingDir));
+                var fileAsDir = Cmd.ValidateOutputDirectory(srcVideo);
+                AssertEq(fileAsDir.Error, OutputPathError.DirectoryNotFound);
+
+                // ResolveOutputFile: blank output with source defaults to <srcDir>/<stem>_out.mp4 and increments if taken
+                var defOut = Cmd.ResolveOutputFile("", srcVideo, "_out", ".mp4");
+                Assert(defOut.Ok && defOut.Path == Path.Combine(srcDir, "demo_out.mp4"), $"Expected demo_out.mp4, got {defOut.Path}");
+                File.WriteAllText(defOut.Path, "taken");
+                var defOut2 = Cmd.ResolveOutputFile("   ", srcVideo, "_out", ".mp4");
+                Assert(defOut2.Ok && defOut2.Path == Path.Combine(srcDir, "demo_out_1.mp4"), $"Expected demo_out_1.mp4, got {defOut2.Path}");
+
+                // Blank output with no source file returns Empty
+                AssertEq(Cmd.ResolveOutputFile("", null, "_out", ".mp4").Error, OutputPathError.Empty);
+
+                // Output inside existing directory succeeds
+                var explicitOk = Cmd.ResolveOutputFile(Path.Combine(existingOutDir, "custom.mp4"), srcVideo, "_out", ".mp4");
+                Assert(explicitOk.Ok && explicitOk.Path == Path.Combine(existingOutDir, "custom.mp4"));
+
+                // Output inside missing directory returns DirectoryNotFound and never creates it
+                var explicitMissing = Cmd.ResolveOutputFile(Path.Combine(missingDir, "custom.mp4"), srcVideo, "_out", ".mp4");
+                AssertEq(explicitMissing.Error, OutputPathError.DirectoryNotFound);
+                AssertEq(explicitMissing.ErrorDetail, Path.GetFullPath(missingDir));
+                Assert(!Directory.Exists(missingDir), "ResolveOutputFile must not create missing directory");
+
+                // Missing directory with trailing slash
+                var trailingMissing = Cmd.ResolveOutputFile(missingDir + Path.DirectorySeparatorChar, srcVideo, "_out", ".mp4");
+                AssertEq(trailingMissing.Error, OutputPathError.DirectoryNotFound);
+
+                // Existing directory path resolves inside it
+                var dirRes1 = Cmd.ResolveOutputFile(existingOutDir, srcVideo, "_out", ".mp4");
+                var dirRes2 = Cmd.ResolveOutputFile(existingOutDir + Path.DirectorySeparatorChar, srcVideo, "_out", ".mp4");
+                Assert(dirRes1.Ok && dirRes1.Path == Path.Combine(existingOutDir, "demo_out.mp4"));
+                Assert(dirRes2.Ok && dirRes2.Path == Path.Combine(existingOutDir, "demo_out.mp4"));
+
+                // Bare filename resolves inside source directory
+                var bareRes = Cmd.ResolveOutputFile("custom.mp4", srcVideo, "_out", ".mp4");
+                Assert(bareRes.Ok && bareRes.Path == Path.Combine(srcDir, "custom.mp4"));
+
+                // Same as input rejected
+                var sameRes = Cmd.ResolveOutputFile(srcVideo, srcVideo, "_out", ".mp4", new[] { srcVideo });
+                AssertEq(sameRes.Error, OutputPathError.SameAsInput);
+
+                // Invalid filename chars rejected
+                var badNameRes = Cmd.ResolveOutputFile(Path.Combine(existingOutDir, "bad|out.mp4"), srcVideo, "_out", ".mp4");
+                AssertEq(badNameRes.Error, OutputPathError.InvalidPath);
+
+                // ResolveAudioMergeOutputPair: blank custom output -> <first>_合并音频
+                var mergeDefault = Cmd.ResolveAudioMergeOutputPair(srcAudio, "FLAC", existingOutDir, "", new[] { srcAudio, srcAudio2 }, out var ml1, out var mr1);
+                Assert(mergeDefault.Ok);
+                AssertEq(ml1, Path.Combine(existingOutDir, "a1_合并音频.mp3"));
+                AssertEq(mr1, Path.Combine(existingOutDir, "a1_合并音频.flac"));
+
+                var mergeDefaultSrcDir = Cmd.ResolveAudioMergeOutputPair(srcAudio, "FLAC", "", "", new[] { srcAudio, srcAudio2 }, out var ml2, out var mr2);
+                Assert(mergeDefaultSrcDir.Ok);
+                AssertEq(ml2, Path.Combine(srcDir, "a1_合并音频.mp3"));
+                AssertEq(mr2, Path.Combine(srcDir, "a1_合并音频.flac"));
+
+                // Missing output parent dir rejected and NOT created
+                var mergeMissingFile = Cmd.ResolveAudioMergeOutputPair(srcAudio, "FLAC", "", Path.Combine(missingDir, "merged.mp3"), new[] { srcAudio, srcAudio2 }, out _, out _);
+                AssertEq(mergeMissingFile.Error, OutputPathError.DirectoryNotFound);
+                Assert(!Directory.Exists(missingDir), "ResolveAudioMergeOutputPair must not create missing directory");
+
+                // Missing directory with trailing slash rejected
+                var mergeMissingDir = Cmd.ResolveAudioMergeOutputPair(srcAudio, "FLAC", "", missingDir + Path.DirectorySeparatorChar, new[] { srcAudio, srcAudio2 }, out _, out _);
+                AssertEq(mergeMissingDir.Error, OutputPathError.DirectoryNotFound);
+
+                // Same as any input rejected
+                var mergeSame = Cmd.ResolveAudioMergeOutputPair(srcAudio, "FLAC", "", srcAudio2, new[] { srcAudio, srcAudio2 }, out var mlSame, out var mrSame);
+                AssertEq(mergeSame.Error, OutputPathError.SameAsInput);
+                AssertEq(mlSame, "");
+                AssertEq(mrSame, "");
+
+                // Existing directory custom output succeeds
+                var mergeExisting = Cmd.ResolveAudioMergeOutputPair(srcAudio, "Opus", "", Path.Combine(existingOutDir, "mix.mp3"), new[] { srcAudio, srcAudio2 }, out var mlOk, out var mrOk);
+                Assert(mergeExisting.Ok);
+                AssertEq(mlOk, Path.Combine(existingOutDir, "mix.mp3"));
+                AssertEq(mrOk, Path.Combine(existingOutDir, "mix.opus"));
+            }
+            finally
+            {
+                try { Directory.Delete(tempDir, true); } catch { }
+            }
+        });
+
         Test("Cmd.MuxTracks: Audio-less MKV + Subtitle maps input index 1:s:0? (NOT 2:s:0 or 1:0!)", () =>
         {
             var args = Cmd.Mux("v.mp4", null, "s.ass", "out.mkv", "原样", "原样");

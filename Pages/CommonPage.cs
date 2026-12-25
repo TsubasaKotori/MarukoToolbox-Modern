@@ -72,20 +72,24 @@ public sealed class CommonPage : UserControl
         _picAudio.Text = st.PicAudio;
         _picAudio.Box.PlaceholderText = L.T("选择或拖入音频文件");
         _picOut.Text = st.PicOutput;
+        _picOut.Box.PlaceholderText = L.T("留空则输出到源文件同目录");
 
         _clipIn.Text = st.ClipInput;
         _clipIn.Box.PlaceholderText = L.T("选择或拖入视频文件");
         _clipOut.Text = st.ClipOutput;
+        _clipOut.Box.PlaceholderText = L.T("留空则输出到源文件同目录");
         _clipStart.Text = st.ClipStart;
         _clipEnd.Text = st.ClipEnd;
 
         _rotIn.Text = st.RotateInput;
         _rotIn.Box.PlaceholderText = L.T("选择或拖入视频文件");
         _rotOut.Text = st.RotateOutput;
+        _rotOut.Box.PlaceholderText = L.T("留空则输出到源文件同目录");
 
         _gifIn.Text = st.GifInput;
         _gifIn.Box.PlaceholderText = L.T("选择或拖入视频文件");
         _gifOut.Text = st.GifOutput;
+        _gifOut.Box.PlaceholderText = L.T("留空则输出到源文件同目录");
 
         // Restore option controls from AppState (the page is rebuilt when navigating back).
         _picKbps.Value = st.PicKbps;
@@ -553,10 +557,29 @@ public sealed class CommonPage : UserControl
 
     private void OnOnePic(object sender, RoutedEventArgs e)
     {
-        if (!Ui.ValidateIoPaths(_pic.Text, _picOut.Text, "图片", "输出")) return;
-        if (!Ui.ValidateIoPaths(_picAudio.Text, _picOut.Text, "音频", "输出")) return;
+        var image = Cmd.NormalizePath(_pic.Text);
+        var audio = Cmd.NormalizePath(_picAudio.Text);
+        if (Ui.WarnIfInvalid(image, "图片")) return;
+        if (!File.Exists(image))
+        {
+            Ui.ShowError(L.F("文件不存在：{0}", "File not found: {0}", image));
+            return;
+        }
+        if (Ui.WarnIfInvalid(audio, "音频")) return;
+        if (!File.Exists(audio))
+        {
+            Ui.ShowError(L.F("文件不存在：{0}", "File not found: {0}", audio));
+            return;
+        }
+        var outRes = Cmd.ResolveOutputFile(_picOut.Text, audio, "_onepic", ".mp4", new[] { image, audio });
+        if (!outRes.Ok)
+        {
+            Ui.ShowOutputPathError(outRes, "输出");
+            return;
+        }
         if (!Ui.CheckFfmpegAvailable()) return;
 
+        var output = outRes.Path;
         var (fitW, fitH) = _picFit.SelectedIndex switch
         {
             1 => (1920, 1080),
@@ -566,15 +589,13 @@ public sealed class CommonPage : UserControl
         var maxSec = Ui.Val(_picSeconds);
         bool copyAudio = _picCopyAudio.IsChecked == true;
         bool forcedTranscode = false;
-        if (copyAudio && _picOut.Text.EndsWith(".mp4", StringComparison.OrdinalIgnoreCase) && !Cmd.CanCopyAudioIntoMp4(_picAudio.Text))
+        if (copyAudio && output.EndsWith(".mp4", StringComparison.OrdinalIgnoreCase) && !Cmd.CanCopyAudioIntoMp4(audio))
         {
             copyAudio = false;
             forcedTranscode = true;
         }
-        var args = Cmd.OnePic(_pic.Text, _picAudio.Text, _picOut.Text, Ui.IVal(_picFps), Ui.Val(_picCrf),
+        var args = Cmd.OnePic(image, audio, output, Ui.IVal(_picFps), Ui.Val(_picCrf),
             Ui.IVal(_picKbps), copyAudio, maxSec, "x264", fitW, fitH);
-        var output = _picOut.Text;
-        var audio = _picAudio.Text;
 
         TaskQueue.Current.Enqueue(
             L.T("一图流") + " · " + Path.GetFileName(output),
@@ -594,7 +615,8 @@ public sealed class CommonPage : UserControl
 
     private async void OnLoadClipPreview(object sender, RoutedEventArgs e)
     {
-        if (string.IsNullOrWhiteSpace(_clipIn.Text) || !File.Exists(_clipIn.Text))
+        var clipPath = Cmd.NormalizePath(_clipIn.Text);
+        if (string.IsNullOrWhiteSpace(clipPath) || !File.Exists(clipPath))
         {
             Ui.ShowError("请先选择视频");
             return;
@@ -611,8 +633,8 @@ public sealed class CommonPage : UserControl
         {
             var sSec = Math.Max(0, Runner.ParseHms(_clipStart.Text));
             var eSec = Math.Max(sSec, Runner.ParseHms(_clipEnd.Text));
-            var t1 = Ff.ExtractFrameAsync(_clipIn.Text, sSec, 360, ct: ct);
-            var t2 = Ff.ExtractFrameAsync(_clipIn.Text, Math.Max(0, eSec - 0.1), 360, ct: ct);
+            var t1 = Ff.ExtractFrameAsync(clipPath, sSec, 360, ct: ct);
+            var t2 = Ff.ExtractFrameAsync(clipPath, Math.Max(0, eSec - 0.1), 360, ct: ct);
             var results = await Task.WhenAll(t1, t2);
             if (ct.IsCancellationRequested) return;
             var p1 = results[0];
@@ -635,7 +657,10 @@ public sealed class CommonPage : UserControl
 
     private void OnClip(object sender, RoutedEventArgs e)
     {
-        if (!Ui.ValidateIoPaths(_clipIn.Text, _clipOut.Text, "视频", "输出")) return;
+        var rawIn = Cmd.NormalizePath(_clipIn.Text);
+        var ext = Path.GetExtension(rawIn);
+        if (string.IsNullOrEmpty(ext)) ext = ".mp4";
+        if (!Ui.TryResolveAndValidateIoPaths(rawIn, _clipOut.Text, "_clip", ext, out var input, out var output, "视频", "输出")) return;
         if (!Ui.CheckFfmpegAvailable()) return;
 
         var sSec = Runner.ParseHms(_clipStart.Text);
@@ -647,10 +672,9 @@ public sealed class CommonPage : UserControl
         }
 
         bool reencode = _clipMode.SelectedIndex == 1;
-        var args = Cmd.Clip(_clipIn.Text, _clipOut.Text, _clipStart.Text, _clipEnd.Text, reencode, 22, 160);
-        var output = _clipOut.Text;
+        var args = Cmd.Clip(input, output, _clipStart.Text, _clipEnd.Text, reencode, 22, 160);
         TaskQueue.Current.Enqueue(
-            L.T("截取") + " · " + Path.GetFileName(_clipIn.Text),
+            L.T("截取") + " · " + Path.GetFileName(input),
             async ctx =>
             {
                 ctx.ExpectedSeconds = eSec - sSec;
@@ -664,14 +688,15 @@ public sealed class CommonPage : UserControl
 
     private void OnRotate(object sender, RoutedEventArgs e)
     {
-        if (!Ui.ValidateIoPaths(_rotIn.Text, _rotOut.Text, "视频", "输出")) return;
+        var rawIn = Cmd.NormalizePath(_rotIn.Text);
+        var ext = Path.GetExtension(rawIn);
+        if (string.IsNullOrEmpty(ext)) ext = ".mp4";
+        if (!Ui.TryResolveAndValidateIoPaths(rawIn, _rotOut.Text, "_rot", ext, out var input, out var output, "视频", "输出")) return;
         if (!Ui.CheckFfmpegAvailable()) return;
 
         var mode = _rotateMode.SelectedItem as string ?? "顺时针90度";
         var lossless = _rotateLossless.IsChecked == true;
-        var args = Cmd.Rotate(_rotIn.Text, _rotOut.Text, mode, 22, App.Settings.Threads, lossless);
-        var input = _rotIn.Text;
-        var output = _rotOut.Text;
+        var args = Cmd.Rotate(input, output, mode, 22, App.Settings.Threads, lossless);
         TaskQueue.Current.Enqueue(
             L.T("旋转") + " · " + Path.GetFileName(input),
             async ctx =>
@@ -692,15 +717,13 @@ public sealed class CommonPage : UserControl
 
     private void OnExportGif(object sender, RoutedEventArgs e)
     {
-        if (!Ui.ValidateIoPaths(_gifIn.Text, _gifOut.Text, "视频", "输出")) return;
+        var fmt = _gifFmt.SelectedIndex == 1 ? "webp" : "gif";
+        if (!Ui.TryResolveAndValidateIoPaths(_gifIn.Text, _gifOut.Text, "_anim", "." + fmt, out var input, out var output, "视频", "输出")) return;
         if (!Ui.CheckFfmpegAvailable()) return;
 
-        var fmt = _gifFmt.SelectedIndex == 1 ? "webp" : "gif";
         var startSec = Math.Max(0, Runner.ParseHms(_gifStart.Text));
         var dur = Ui.Val(_gifDur);
-        var args = Cmd.ToAnimatedImage(_gifIn.Text, _gifOut.Text, fmt, Ui.IVal(_gifFps), Ui.IVal(_gifWidth), startSec, dur);
-        var input = _gifIn.Text;
-        var output = _gifOut.Text;
+        var args = Cmd.ToAnimatedImage(input, output, fmt, Ui.IVal(_gifFps), Ui.IVal(_gifWidth), startSec, dur);
 
         TaskQueue.Current.Enqueue(
             $"{fmt.ToUpperInvariant()} · {Path.GetFileName(input)}",

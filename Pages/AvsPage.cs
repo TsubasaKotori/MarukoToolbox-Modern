@@ -75,6 +75,7 @@ public sealed class AvsPage : UserControl
         _sub.Text = fs.SubtitlePath;
         _watermark.Text = fs.WatermarkPath;
         _out.Text = st.FilterOutput;
+        _out.Box.PlaceholderText = L.T("留空则输出到源文件同目录");
         _cropText.PlaceholderText = "w:h:x:y  or  8,0,-8,0";
         _cropText.Text = fs.CropExpr;
 
@@ -420,11 +421,13 @@ public sealed class AvsPage : UserControl
     {
         var fs = CaptureSpec();
         if (!Ui.CheckFfmpegAvailable()) return;
-        var output = _out.Text;
+        var defaultSuffix = audioOnly ? "_audio" : "_filtered";
+        var defaultExt = audioOnly ? ".m4a" : ".mp4";
 
         if (_modeBox.SelectedIndex == 0)
         {
-            if (!Ui.ValidateIoPaths(fs.VideoPath, output, "视频", "输出")) return;
+            if (!Ui.TryResolveAndValidateIoPaths(fs.VideoPath, _out.Text, defaultSuffix, defaultExt, out var videoPath, out var output, "视频", "输出")) return;
+            fs.VideoPath = videoPath;
             var args = FilterBuilder.BuildFfmpegEncodeArgs(fs, output, _script.Text, "x264", 22, audioOnly);
             TaskQueue.Current.Enqueue(
                 L.T("视频滤镜") + " · " + Path.GetFileName(fs.VideoPath),
@@ -443,7 +446,16 @@ public sealed class AvsPage : UserControl
 
         if (_modeBox.SelectedIndex == 2)
         {
-            if (Ui.WarnIfInvalid(output, "输出")) return;
+            var videoPath = Cmd.NormalizePath(fs.VideoPath);
+            string? defaultSrc = !string.IsNullOrEmpty(videoPath) && File.Exists(videoPath) ? videoPath : null;
+            var avoid = !string.IsNullOrEmpty(videoPath) ? new[] { videoPath } : Array.Empty<string>();
+            var outRes = Cmd.ResolveOutputFile(_out.Text, defaultSrc, defaultSuffix, defaultExt, avoid);
+            if (!outRes.Ok)
+            {
+                Ui.ShowOutputPathError(outRes, "输出");
+                return;
+            }
+            var output = outRes.Path;
             // AviSynth+ script encode using isolated per-job temp .avs file
             var scriptText = string.IsNullOrWhiteSpace(_script.Text) ? FilterBuilder.BuildAviSynthPlusScript(fs) : _script.Text;
             var tempAvs = AppPaths.NewTempFile("avs-encode", ".avs");

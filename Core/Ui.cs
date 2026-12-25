@@ -589,25 +589,90 @@ public static class Ui
         return false;
     }
 
-    /// <summary>Validates input/output paths: non-empty, input file exists, and output differs from input (prevents overwrite).</summary>
-    public static bool ValidateIoPaths(string input, string output, string inputLabel = "输入", string outputLabel = "输出", bool requireInputExists = true)
+    public static void ShowOutputPathError(OutputPathResolution res, string outputLabel = "输出")
     {
-        if (WarnIfInvalid(input, inputLabel)) return false;
-        if (requireInputExists && !System.IO.File.Exists(input))
+        switch (res.Error)
         {
-            ShowError(L.F("文件不存在：{0}", "File not found: {0}", input));
+            case OutputPathError.Empty:
+                ShowError(L.F("请选择{0}", "Please select {0}", L.T(outputLabel)));
+                break;
+            case OutputPathError.DirectoryNotFound:
+                ShowError(L.F("输出目录不存在：{0}", "Output folder does not exist: {0}", res.ErrorDetail ?? ""));
+                break;
+            case OutputPathError.SameAsInput:
+                ShowError("输出文件不能与输入文件相同");
+                break;
+            default:
+                ShowError("输出路径无效，请检查文件名或目录。");
+                break;
+        }
+    }
+
+    /// <summary>Validates an optional batch output directory. Empty means source directory and is allowed.</summary>
+    public static bool ValidateOutputDirectory(string? outputDir, out string normalizedDir)
+    {
+        normalizedDir = Cmd.NormalizePath(outputDir);
+        if (string.IsNullOrEmpty(normalizedDir)) return true;
+        var res = Cmd.ValidateOutputDirectory(normalizedDir);
+        if (!res.Ok)
+        {
+            ShowOutputPathError(res, "输出目录");
             return false;
         }
-        if (WarnIfInvalid(output, outputLabel)) return false;
-        try
+        normalizedDir = res.Path;
+        return true;
+    }
+
+    /// <summary>
+    /// Validates input/output paths, defaulting blank output to the source file's directory with
+    /// <paramref name="defaultSuffix"/> and <paramref name="defaultExt"/>, and failing if the output directory does not exist.
+    /// </summary>
+    public static bool TryResolveAndValidateIoPaths(
+        string? input,
+        string? output,
+        string defaultSuffix,
+        string defaultExt,
+        out string resolvedInput,
+        out string resolvedOutput,
+        string inputLabel = "输入",
+        string outputLabel = "输出",
+        bool requireInputExists = true)
+    {
+        resolvedInput = Cmd.NormalizePath(input);
+        resolvedOutput = "";
+        if (WarnIfInvalid(resolvedInput, inputLabel)) return false;
+        if (requireInputExists && !System.IO.File.Exists(resolvedInput))
         {
-            if (string.Equals(System.IO.Path.GetFullPath(input), System.IO.Path.GetFullPath(output), StringComparison.OrdinalIgnoreCase))
-            {
-                ShowError("输出文件不能与输入文件相同");
-                return false;
-            }
+            ShowError(L.F("文件不存在：{0}", "File not found: {0}", resolvedInput));
+            return false;
         }
-        catch { }
+
+        var res = Cmd.ResolveOutputFile(output, resolvedInput, defaultSuffix, defaultExt, new[] { resolvedInput });
+        if (!res.Ok)
+        {
+            ShowOutputPathError(res, outputLabel);
+            return false;
+        }
+        resolvedOutput = res.Path;
+        return true;
+    }
+
+    /// <summary>Validates input/output paths: non-empty, input file exists, output directory exists, and output differs from input.</summary>
+    public static bool ValidateIoPaths(string input, string output, string inputLabel = "输入", string outputLabel = "输出", bool requireInputExists = true)
+    {
+        var normIn = Cmd.NormalizePath(input);
+        if (WarnIfInvalid(normIn, inputLabel)) return false;
+        if (requireInputExists && !System.IO.File.Exists(normIn))
+        {
+            ShowError(L.F("文件不存在：{0}", "File not found: {0}", normIn));
+            return false;
+        }
+        var res = Cmd.ResolveOutputFile(output, defaultSourceFile: null, "", "", new[] { normIn });
+        if (!res.Ok)
+        {
+            ShowOutputPathError(res, outputLabel);
+            return false;
+        }
         return true;
     }
 
