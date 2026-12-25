@@ -985,27 +985,32 @@ public sealed class TaskQueue : ObservableObject
 
             lock (_gate) _running.Remove(item);
 
-            item.Completion.TrySetResult(new JobRunResult(finalStatus, errMsg, logPath));
-
             OnUi(() =>
             {
-                item.Status = finalStatus;
-                if (finalStatus == JobStatus.Completed)
+                try
                 {
-                    item.Progress = 1;
-                    item.StatusText = L.F("完成 · {0}", "Done · {0}", FormatDuration(elapsed));
+                    item.Status = finalStatus;
+                    if (finalStatus == JobStatus.Completed)
+                    {
+                        item.Progress = 1;
+                        item.StatusText = L.F("完成 · {0}", "Done · {0}", FormatDuration(elapsed));
+                    }
+                    else if (finalStatus == JobStatus.Cancelled)
+                    {
+                        item.StatusText = L.F("已取消 · {0}", "Cancelled · {0}", FormatDuration(elapsed));
+                    }
+                    else
+                    {
+                        item.ErrorMessage = errMsg ?? L.T("未知错误");
+                        item.StatusText = L.F("失败：{0}", "Failed: {0}", ShortLine(item.ErrorMessage));
+                    }
+                    NotifySummary();
+                    Pump();
                 }
-                else if (finalStatus == JobStatus.Cancelled)
+                finally
                 {
-                    item.StatusText = L.F("已取消 · {0}", "Cancelled · {0}", FormatDuration(elapsed));
+                    item.Completion.TrySetResult(new JobRunResult(finalStatus, errMsg, logPath));
                 }
-                else
-                {
-                    item.ErrorMessage = errMsg ?? L.T("未知错误");
-                    item.StatusText = L.F("失败：{0}", "Failed: {0}", ShortLine(item.ErrorMessage));
-                }
-                NotifySummary();
-                Pump();
 
                 bool allDone;
                 lock (_gate) allDone = _running.Count == 0 && Items.All(i => !i.IsActive);
