@@ -1957,11 +1957,17 @@ public sealed class VideoPage : UserControl
 
     private void SetInput(string path)
     {
+        bool changedFile = !string.Equals(Cmd.NormalizePath(_in.Text), Cmd.NormalizePath(path), StringComparison.OrdinalIgnoreCase);
+        if (changedFile)
+        {
+            AppState.Current.VideoAudioTrackIndex = null;
+            AppState.Current.VideoSubtitleTrackIndex = null;
+        }
         _in.Text = path;
         var dir = Path.GetDirectoryName(path) ?? "";
         var name = Path.GetFileNameWithoutExtension(path);
         var ext = "." + SelectedContainer;
-        _out.Text = Cmd.UniquePath(Path.Combine(dir, name + "_out" + ext));
+        _out.Text = Cmd.UniquePath(Path.Combine(dir, name + "_out" + ext), TaskQueue.Current.GetReservedOutputPaths());
 
         // Auto-match sidecar subtitle if empty
         if (string.IsNullOrWhiteSpace(_sub.Text))
@@ -2038,7 +2044,8 @@ public sealed class VideoPage : UserControl
         }
         _info.Text = mi.CompactSummary;
 
-        // Preserve the user's selected audio/subtitle track indices across re-probes and page switches.
+        // Preserve the user's explicit audio/subtitle track choice across re-probes and page switches;
+        // when null (freshly loaded video), fall back to smart defaults (all audio tracks for multi-audio).
         var savedAudio = AppState.Current.VideoAudioTrackIndex;
         var savedSub = AppState.Current.VideoSubtitleTrackIndex;
         bool prevSuppress = _suppressEvents;
@@ -2049,18 +2056,21 @@ public sealed class VideoPage : UserControl
             _audioTrack.Items.Clear();
             _audioTrack.Items.Add(L.T("保留全部音轨"));
             foreach (var a in mi.Audios) _audioTrack.Items.Add(a.ShortLabel);
-            int targetAudioIdx = savedAudio == -1
-                ? 0
-                : (savedAudio >= 0 && savedAudio < mi.Audios.Count)
-                    ? savedAudio + 1
-                    : (mi.Audios.Count == 1 ? 1 : 0);
+            int defaultAudioIdx = mi.Audios.Count == 1 ? 1 : 0;
+            int targetAudioIdx = savedAudio switch
+            {
+                null => defaultAudioIdx,
+                -1 => 0,
+                int idx when idx >= 0 && idx < mi.Audios.Count => idx + 1,
+                _ => defaultAudioIdx,
+            };
             _audioTrack.SelectedIndex = targetAudioIdx;
 
             // Populate subtitle track dropdown
             _subTrack.Items.Clear();
             if (mi.Subs.Count == 0) _subTrack.Items.Add(L.T("无内嵌字幕轨"));
             else foreach (var sub in mi.Subs) _subTrack.Items.Add(sub.ShortLabel);
-            int targetSubIdx = mi.Subs.Count > 0 && savedSub >= 0 && savedSub < mi.Subs.Count ? savedSub : 0;
+            int targetSubIdx = savedSub is int sIdx && mi.Subs.Count > 0 && sIdx >= 0 && sIdx < mi.Subs.Count ? sIdx : 0;
             _subTrack.SelectedIndex = targetSubIdx;
         }
         finally
@@ -2111,9 +2121,7 @@ public sealed class VideoPage : UserControl
     private Cmd.VideoJob BuildVideoJob(string input, string output, string? subtitle, MediaInfo? mi, bool? overrideBatchSub = null)
     {
         var enc = Encoders.Resolve(SelectedEncoderLabel);
-        // Derive actual container from the output file extension when present so manual edits stay consistent.
-        var outExt = Path.GetExtension(output ?? "").TrimStart('.').ToLowerInvariant();
-        var container = !string.IsNullOrEmpty(outExt) ? outExt : SelectedContainer;
+        var container = Cmd.TryNormalizeKnownContainer(Path.GetExtension(output)) ?? SelectedContainer;
         string subMode = _subMode.SelectedIndex switch
         {
             1 => "soft",
@@ -2275,6 +2283,7 @@ public sealed class VideoPage : UserControl
     private async Task OnEncodeAsync()
     {
         bool outWasBlank = string.IsNullOrWhiteSpace(_out.Text);
+        bool explicitFileOut = Ui.IsExplicitFileOutputText(_out.Text);
         if (!Ui.TryResolveAndValidateIoPaths(_in.Text, _out.Text, "_out", "." + SelectedContainer, out var input, out var output, "视频", "输出")) return;
 
         bool useHandBrake = _engine.SelectedIndex == 1;
@@ -2285,20 +2294,52 @@ public sealed class VideoPage : UserControl
         }
         if (!useHandBrake && !Ui.CheckFfmpegAvailable()) return;
 
-        var job = BuildVideoJob(input, output, Cmd.NormalizePath(_sub.Text), _mediaInfo);
-        var check = Cmd.ValidateCompatibility(job.Encoder, job.Container, _audioMode.SelectedItem as string ?? "", job.SubtitleMode, job.SubtitleFile);
+        if (explicitFileOut && !string.Equals(Cmd.NormalizePath(_out.Text), output, StringComparison.OrdinalIgnoreCase))
+            _out.Text = output;
+
+        if (!outWasBlank)
+        {
+            var supportedContainers = Encoders.SupportedContainersFor(SelectedEncoderLabel, CurrentEngine);
+            var curContainer = SelectedContainer;
+            var (proceed, chosenFmt, chosenOut) = await Ui.ResolveFormatExtensionMismatchAsync(
+                curContainer, "." + curContainer, output, supportedContainers, input, "_out", new[] { input });
+            if (!proceed) return;
+            if (!string.Equals(chosenFmt, curContainer, StringComparison.OrdinalIgnoreCase))
+            {
+                bool prevSupp = _suppressEvents;
+                _suppressEvents = true;
+                try { SelectCompatItem(_container, chosenFmt); }
+                finally { _suppressEvents = prevSupp; }
+                RefreshCompatibility();
+                UpdateSummary();
+            }
+            if (!string.Equals(chosenOut, output, StringComparison.Ordinal))
+            {
+                output = chosenOut;
+                _out.Text = chosenOut;
+            }
+        }
+
+        var miForJob = _mediaInfo != null && string.Equals(Cmd.NormalizePath(_mediaInfo.Path), input, StringComparison.OrdinalIgnoreCase)
+            ? _mediaInfo
+            : null;
+        var job = BuildVideoJob(input, output, Cmd.NormalizePath(_sub.Text), miForJob);
+        var check = Cmd.ValidateCompatibility(job.Encoder, job.Container, _audioMode.SelectedItem as string ?? "", job.SubtitleMode, job.SubtitleFile, CurrentEngine);
         if (!check.Ok)
         {
             if (check.SuggestedContainer != null)
             {
+                var reserved = TaskQueue.Current.GetReservedOutputPaths();
+                reserved.Add(Path.GetFullPath(input));
                 SelectCompatItem(_container, check.SuggestedContainer);
                 RefreshCompatibility();
                 job.Container = check.SuggestedContainer;
                 job.Output = outWasBlank
-                    ? Cmd.OutputIn(input, "_out", "." + check.SuggestedContainer, "")
+                    ? Cmd.OutputIn(input, "_out", "." + check.SuggestedContainer, "", reserved)
                     : Cmd.ChangeExt(job.Output, "." + check.SuggestedContainer);
-                if (string.Equals(Path.GetFullPath(job.Output), Path.GetFullPath(input), StringComparison.OrdinalIgnoreCase))
-                    job.Output = Cmd.OutputIn(input, "_out", "." + check.SuggestedContainer, Path.GetDirectoryName(job.Output) ?? "");
+                var fullJobOut = Path.GetFullPath(job.Output);
+                if (reserved.Contains(fullJobOut))
+                    job.Output = Cmd.UniquePath(fullJobOut, reserved);
                 if (!outWasBlank) _out.Text = job.Output;
             }
             if (check.SuggestedAudioMode != null)
@@ -2385,7 +2426,7 @@ public sealed class VideoPage : UserControl
         var format = SelectedContainer;
         var embedSub = _batchSub.IsChecked == true;
         string subMode = !embedSub ? "none" : (_subMode.SelectedIndex switch { 1 => "soft", 2 => "burn", _ => "none" });
-        var check = Cmd.ValidateCompatibility(enc.Id, format, _audioMode.SelectedItem as string ?? "", subMode);
+        var check = Cmd.ValidateCompatibility(enc.Id, format, _audioMode.SelectedItem as string ?? "", subMode, engine: CurrentEngine);
         if (!check.Ok)
         {
             if (check.SuggestedContainer != null)
@@ -2404,8 +2445,8 @@ public sealed class VideoPage : UserControl
         var retries = App.Settings.BatchRetryCount;
 
         // Snapshot UI parameters once on UI thread, then hand the whole batch to the queue in one go.
-        // Reserve each planned output path so same-named files from different folders never collide.
-        var reserved = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        // Seed reserved paths with in-flight queue items so consecutive batches never collide either.
+        var reserved = TaskQueue.Current.GetReservedOutputPaths();
         var specs = new List<QueueJobSpec>(files.Length);
         for (int i = 0; i < files.Length; i++)
         {

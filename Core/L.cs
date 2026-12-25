@@ -115,6 +115,10 @@ public static class L
         ["压缩包内单个文件超出大小限制，已停止解压："] = "Archive entry exceeds size limit; extraction stopped: ",
         ["解压总大小超出安全限制，已停止解压。"] = "Total extracted size exceeds safety limit; extraction stopped.",
         ["附件输出路径不安全，已阻止写入。"] = "Unsafe attachment output path; write blocked.",
+        ["压缩包中包含不安全的路径，已停止解压："] = "Archive contains an unsafe path; extraction stopped: ",
+        ["当前容器与编码器不兼容，已建议切换为受支持的容器。"] = "The container does not support the selected encoder; switched to a compatible container.",
+        ["输出格式与文件后缀不一致"] = "Output format does not match file extension",
+        ["队列完成"] = "Queue finished",
         ["拖放输出文件"] = "Drop output file",
 
         // ---- video page ----

@@ -149,12 +149,12 @@ public static class Runner
     private static readonly object ActiveGate = new();
     private static readonly HashSet<Process> ActiveProcesses = new();
 
-    private static void RegisterProcess(Process p)
+    internal static void RegisterProcess(Process p)
     {
         lock (ActiveGate) ActiveProcesses.Add(p);
     }
 
-    private static void UnregisterProcess(Process p)
+    internal static void UnregisterProcess(Process p)
     {
         lock (ActiveGate) ActiveProcesses.Remove(p);
     }
@@ -384,7 +384,7 @@ public static class Runner
         static string Q(string s)
         {
             if (string.IsNullOrEmpty(s)) return "\"\"";
-            if (s.IndexOfAny(new[] { ' ', '\t', '"', '&', '|', '<', '>', ';', '^', '(', ')', '%', '!', '$', '`', '{', '}' }) < 0)
+            if (s.IndexOfAny(new[] { ' ', '\t', '"', '&', '|', '<', '>', ';', '^', '(', ')', '%', '!', '$', '`', '{', '}', ',', '\'', '@', '#' }) < 0)
                 return s;
 
             // Escape embedded quotes with doubled quotes ("") so both Windows cmd.exe quote toggling

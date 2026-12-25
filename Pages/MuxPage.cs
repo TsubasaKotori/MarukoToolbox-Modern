@@ -4,6 +4,7 @@ using System.Collections.ObjectModel;
 using System.Collections.Specialized;
 using System.IO;
 using System.Linq;
+using System.Threading.Tasks;
 using MarukoToolbox.Core;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
@@ -591,7 +592,7 @@ public sealed class MuxPage : UserControl
         if (string.IsNullOrWhiteSpace(_outRow.Text))
         {
             var fmt = _container.SelectedItem as string ?? "mp4";
-            _outRow.Text = Cmd.OutputIn(path, "_mux", "." + fmt, "");
+            _outRow.Text = Cmd.OutputIn(path, "_mux", "." + fmt, "", TaskQueue.Current.GetReservedOutputPaths());
         }
         _statusNote = "";
         RefreshTrackListUi();
@@ -775,13 +776,13 @@ public sealed class MuxPage : UserControl
         catch (Exception ex) { _cmdPreviewBox.Text = ex.Message; }
     }
 
-    private void OnStartAction(object sender, RoutedEventArgs e)
+    private async void OnStartAction(object sender, RoutedEventArgs e)
     {
         if (_isBatchMode) OnBatchRemux();
-        else OnMux();
+        else await OnMuxAsync();
     }
 
-    private void OnMux()
+    private async Task OnMuxAsync()
     {
         if (_tracks.Count == 0) { Ui.ShowError("请至少添加一条视频或音频轨道"); return; }
 
@@ -794,13 +795,45 @@ public sealed class MuxPage : UserControl
                 return;
             }
         }
-        var outRes = Cmd.ResolveOutputFile(_outRow.Text, _tracks[0].FilePath, "_mux", "." + container, _tracks.Select(t => t.FilePath));
+        bool outWasBlank = string.IsNullOrWhiteSpace(_outRow.Text);
+        bool explicitFileOut = Ui.IsExplicitFileOutputText(_outRow.Text);
+        var avoidInputs = _tracks.Select(t => t.FilePath).ToArray();
+        var outRes = Cmd.ResolveOutputFile(_outRow.Text, _tracks[0].FilePath, "_mux", "." + container, avoidInputs,
+            TaskQueue.Current.GetReservedOutputPaths());
         if (!outRes.Ok)
         {
             Ui.ShowOutputPathError(outRes, "输出");
             return;
         }
         var output = outRes.Path;
+        if (explicitFileOut && !string.Equals(Cmd.NormalizePath(_outRow.Text), output, StringComparison.OrdinalIgnoreCase))
+            _outRow.Text = output;
+
+        if (!outWasBlank)
+        {
+            var supported = new[] { "mp4", "mkv", "mov", "webm" };
+            var (proceed, chosenFmt, chosenOut) = await Ui.ResolveFormatExtensionMismatchAsync(
+                container, "." + container, output, supported, _tracks[0].FilePath, "_mux", avoidInputs);
+            if (!proceed) return;
+            if (!string.Equals(chosenFmt, container, StringComparison.OrdinalIgnoreCase))
+            {
+                container = chosenFmt;
+                for (int idx = 0; idx < _container.Items.Count; idx++)
+                {
+                    if (string.Equals(_container.Items[idx] as string, chosenFmt, StringComparison.OrdinalIgnoreCase))
+                    {
+                        _container.SelectedIndex = idx;
+                        break;
+                    }
+                }
+                _outRow.Text = chosenOut;
+            }
+            else if (!string.Equals(chosenOut, output, StringComparison.Ordinal))
+            {
+                output = chosenOut;
+                _outRow.Text = chosenOut;
+            }
+        }
 
         bool useMkvMerge = container == "mkv" && _preferMkvMerge.IsChecked == true && Tools.HasMkvMerge;
         if (!useMkvMerge && !Ui.CheckFfmpegAvailable()) return;
@@ -856,7 +889,7 @@ public sealed class MuxPage : UserControl
         App.Settings.MuxOutputDir = outDir;
         App.Settings.Save();
 
-        var reserved = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var reserved = TaskQueue.Current.GetReservedOutputPaths();
         var specs = new List<QueueJobSpec>(files.Length);
         for (int i = 0; i < files.Length; i++)
         {

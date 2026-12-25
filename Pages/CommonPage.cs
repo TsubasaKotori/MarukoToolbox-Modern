@@ -504,7 +504,7 @@ public sealed class CommonPage : UserControl
     {
         _clipIn.Text = path;
         var ext = Path.GetExtension(path);
-        _clipOut.Text = Cmd.OutputIn(path, "_clip", string.IsNullOrEmpty(ext) ? ".mp4" : ext, "");
+        _clipOut.Text = Cmd.OutputIn(path, "_clip", string.IsNullOrEmpty(ext) ? ".mp4" : ext, "", TaskQueue.Current.GetReservedOutputPaths());
         var mi = await Ff.ProbeAsync(path);
         AppState.Current.ClipMediaInfo = mi;
         if (mi != null && mi.Duration > 0)
@@ -537,7 +537,7 @@ public sealed class CommonPage : UserControl
     {
         _rotIn.Text = path;
         var ext = Path.GetExtension(path);
-        _rotOut.Text = Cmd.OutputIn(path, "_rot", string.IsNullOrEmpty(ext) ? ".mp4" : ext, "");
+        _rotOut.Text = Cmd.OutputIn(path, "_rot", string.IsNullOrEmpty(ext) ? ".mp4" : ext, "", TaskQueue.Current.GetReservedOutputPaths());
         _rotInfo.Text = "";
     }
 
@@ -545,14 +545,14 @@ public sealed class CommonPage : UserControl
     {
         _gifIn.Text = path;
         var ext = _gifFmt.SelectedIndex == 1 ? ".webp" : ".gif";
-        _gifOut.Text = Cmd.OutputIn(path, "_anim", ext, "");
+        _gifOut.Text = Cmd.OutputIn(path, "_anim", ext, "", TaskQueue.Current.GetReservedOutputPaths());
         _gifInfo.Text = "";
     }
 
     private void SuggestPicOut()
     {
         if (string.IsNullOrWhiteSpace(_picAudio.Text)) return;
-        _picOut.Text = Cmd.OutputIn(_picAudio.Text, "_onepic", ".mp4", "");
+        _picOut.Text = Cmd.OutputIn(_picAudio.Text, "_onepic", ".mp4", "", TaskQueue.Current.GetReservedOutputPaths());
     }
 
     private void OnOnePic(object sender, RoutedEventArgs e)
@@ -571,7 +571,9 @@ public sealed class CommonPage : UserControl
             Ui.ShowError(L.F("文件不存在：{0}", "File not found: {0}", audio));
             return;
         }
-        var outRes = Cmd.ResolveOutputFile(_picOut.Text, audio, "_onepic", ".mp4", new[] { image, audio });
+        bool explicitFileOut = Ui.IsExplicitFileOutputText(_picOut.Text);
+        var outRes = Cmd.ResolveOutputFile(_picOut.Text, audio, "_onepic", ".mp4", new[] { image, audio },
+            TaskQueue.Current.GetReservedOutputPaths());
         if (!outRes.Ok)
         {
             Ui.ShowOutputPathError(outRes, "输出");
@@ -580,6 +582,8 @@ public sealed class CommonPage : UserControl
         if (!Ui.CheckFfmpegAvailable()) return;
 
         var output = outRes.Path;
+        if (explicitFileOut && !string.Equals(Cmd.NormalizePath(_picOut.Text), output, StringComparison.OrdinalIgnoreCase))
+            _picOut.Text = output;
         var (fitW, fitH) = _picFit.SelectedIndex switch
         {
             1 => (1920, 1080),
@@ -590,6 +594,11 @@ public sealed class CommonPage : UserControl
         bool copyAudio = _picCopyAudio.IsChecked == true;
         bool forcedTranscode = false;
         if (copyAudio && output.EndsWith(".mp4", StringComparison.OrdinalIgnoreCase) && !Cmd.CanCopyAudioIntoMp4(audio))
+        {
+            copyAudio = false;
+            forcedTranscode = true;
+        }
+        else if (copyAudio && output.EndsWith(".webm", StringComparison.OrdinalIgnoreCase) && !Cmd.CanCopyAudioIntoWebm(audio))
         {
             copyAudio = false;
             forcedTranscode = true;
@@ -660,6 +669,7 @@ public sealed class CommonPage : UserControl
         var rawIn = Cmd.NormalizePath(_clipIn.Text);
         var ext = Path.GetExtension(rawIn);
         if (string.IsNullOrEmpty(ext)) ext = ".mp4";
+        bool explicitFileOut = Ui.IsExplicitFileOutputText(_clipOut.Text);
         if (!Ui.TryResolveAndValidateIoPaths(rawIn, _clipOut.Text, "_clip", ext, out var input, out var output, "视频", "输出")) return;
         if (!Ui.CheckFfmpegAvailable()) return;
 
@@ -670,6 +680,8 @@ public sealed class CommonPage : UserControl
             Ui.ShowError("时间格式应为 00:00:00，且结束时刻大于起始时刻");
             return;
         }
+        if (explicitFileOut && !string.Equals(Cmd.NormalizePath(_clipOut.Text), output, StringComparison.OrdinalIgnoreCase))
+            _clipOut.Text = output;
 
         bool reencode = _clipMode.SelectedIndex == 1;
         var args = Cmd.Clip(input, output, _clipStart.Text, _clipEnd.Text, reencode, 22, 160);
@@ -691,8 +703,11 @@ public sealed class CommonPage : UserControl
         var rawIn = Cmd.NormalizePath(_rotIn.Text);
         var ext = Path.GetExtension(rawIn);
         if (string.IsNullOrEmpty(ext)) ext = ".mp4";
+        bool explicitFileOut = Ui.IsExplicitFileOutputText(_rotOut.Text);
         if (!Ui.TryResolveAndValidateIoPaths(rawIn, _rotOut.Text, "_rot", ext, out var input, out var output, "视频", "输出")) return;
         if (!Ui.CheckFfmpegAvailable()) return;
+        if (explicitFileOut && !string.Equals(Cmd.NormalizePath(_rotOut.Text), output, StringComparison.OrdinalIgnoreCase))
+            _rotOut.Text = output;
 
         var mode = _rotateMode.SelectedItem as string ?? "顺时针90度";
         var lossless = _rotateLossless.IsChecked == true;
@@ -715,11 +730,33 @@ public sealed class CommonPage : UserControl
             : L.T("已加入任务队列");
     }
 
-    private void OnExportGif(object sender, RoutedEventArgs e)
+    private async void OnExportGif(object sender, RoutedEventArgs e)
     {
         var fmt = _gifFmt.SelectedIndex == 1 ? "webp" : "gif";
+        bool outWasBlank = string.IsNullOrWhiteSpace(_gifOut.Text);
+        bool explicitFileOut = Ui.IsExplicitFileOutputText(_gifOut.Text);
         if (!Ui.TryResolveAndValidateIoPaths(_gifIn.Text, _gifOut.Text, "_anim", "." + fmt, out var input, out var output, "视频", "输出")) return;
         if (!Ui.CheckFfmpegAvailable()) return;
+        if (explicitFileOut && !string.Equals(Cmd.NormalizePath(_gifOut.Text), output, StringComparison.OrdinalIgnoreCase))
+            _gifOut.Text = output;
+
+        if (!outWasBlank)
+        {
+            var (proceed, chosenFmt, chosenOut) = await Ui.ResolveFormatExtensionMismatchAsync(
+                fmt, "." + fmt, output, new[] { "gif", "webp" }, input, "_anim", new[] { input });
+            if (!proceed) return;
+            if (!string.Equals(chosenFmt, fmt, StringComparison.OrdinalIgnoreCase))
+            {
+                fmt = chosenFmt.ToLowerInvariant();
+                _gifFmt.SelectedIndex = fmt == "webp" ? 1 : 0;
+                _gifOut.Text = chosenOut;
+            }
+            else if (!string.Equals(chosenOut, output, StringComparison.Ordinal))
+            {
+                output = chosenOut;
+                _gifOut.Text = chosenOut;
+            }
+        }
 
         var startSec = Math.Max(0, Runner.ParseHms(_gifStart.Text));
         var dur = Ui.Val(_gifDur);

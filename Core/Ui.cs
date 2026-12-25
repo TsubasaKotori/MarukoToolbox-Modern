@@ -615,6 +615,104 @@ public static class Ui
         return false;
     }
 
+    /// <summary>
+    /// Prompts the user when the chosen output format/container does not match the output file extension:
+    /// Primary = output using the file extension's format; Secondary = keep selected format and rewrite extension; Close = cancel.
+    /// </summary>
+    public static async Task<(bool Proceed, string ChosenFormat, string ChosenOutputPath)> ResolveFormatExtensionMismatchAsync(
+        string selectedFormat,
+        string expectedDefaultExt,
+        string currentOutputPath,
+        IReadOnlyList<string> supportedFormats,
+        string defaultSourceFile,
+        string defaultSuffix,
+        IReadOnlyList<string>? inputFilesToAvoid = null,
+        bool isAudioEncoder = false)
+    {
+        if (Cmd.IsExtensionMatchingFormat(selectedFormat, currentOutputPath, isAudioEncoder))
+            return (true, selectedFormat, currentOutputPath);
+
+        if (App.Window?.Content is not FrameworkElement root || root.XamlRoot is null)
+            return (false, selectedFormat, currentOutputPath);
+
+        var rawExt = System.IO.Path.GetExtension(currentOutputPath);
+        var extNoDot = rawExt.TrimStart('.').ToLowerInvariant();
+        var matchedExtOption = Cmd.MatchFormatOptionForExtension(extNoDot, supportedFormats, isAudioEncoder);
+
+        string selectedDisplay = selectedFormat.Trim().ToUpperInvariant();
+        string extOptionDisplay = (matchedExtOption ?? extNoDot).Trim().ToUpperInvariant();
+
+        string RewrittenPath()
+        {
+            var ext = expectedDefaultExt.StartsWith('.') ? expectedDefaultExt : "." + expectedDefaultExt;
+            var changed = Cmd.ChangeExt(currentOutputPath, ext);
+            var reserved = TaskQueue.Current.GetReservedOutputPaths();
+            var avoid = inputFilesToAvoid ?? new[] { defaultSourceFile };
+            foreach (var raw in avoid)
+            {
+                if (string.IsNullOrWhiteSpace(raw)) continue;
+                try
+                {
+                    var fullAvoid = System.IO.Path.GetFullPath(raw);
+                    reserved.Add(fullAvoid);
+                    if (string.Equals(System.IO.Path.GetFullPath(changed), fullAvoid, StringComparison.OrdinalIgnoreCase))
+                    {
+                        var dir = System.IO.Path.GetDirectoryName(changed) ?? "";
+                        return Cmd.OutputIn(defaultSourceFile, defaultSuffix, ext, dir, reserved);
+                    }
+                }
+                catch { }
+            }
+            try
+            {
+                var fullChanged = System.IO.Path.GetFullPath(changed);
+                if (reserved.Contains(fullChanged))
+                    return Cmd.UniquePath(fullChanged, reserved);
+            }
+            catch { }
+            return changed;
+        }
+
+        var dlg = new ContentDialog
+        {
+            Title = L.T("输出格式与文件后缀不一致"),
+            Content = new TextBlock
+            {
+                Text = L.F(
+                    "当前输出格式设置为{0}，但输出文件名以.{1}结尾，直接输出会导致文件损坏或无法播放。请选择处理方式：",
+                    "The output format is set to {0}, but the output filename ends with .{1}. Proceeding directly may produce a corrupted or unplayable file. How would you like to proceed?",
+                    selectedDisplay,
+                    extNoDot),
+                TextWrapping = TextWrapping.Wrap,
+            },
+            CloseButtonText = L.T("取消"),
+            DefaultButton = ContentDialogButton.Primary,
+            RequestedTheme = root.RequestedTheme,
+            XamlRoot = root.XamlRoot,
+        };
+
+        if (matchedExtOption != null)
+        {
+            dlg.PrimaryButtonText = L.F("输出为{0}", "Output as {0}", extOptionDisplay);
+            dlg.SecondaryButtonText = L.F("输出为{0}", "Output as {0}", selectedDisplay);
+            var res = await ShowCustomDialogAsync(dlg);
+            return res switch
+            {
+                ContentDialogResult.Primary => (true, matchedExtOption, currentOutputPath),
+                ContentDialogResult.Secondary => (true, selectedFormat, RewrittenPath()),
+                _ => (false, selectedFormat, currentOutputPath),
+            };
+        }
+        else
+        {
+            dlg.PrimaryButtonText = L.F("输出为{0}", "Output as {0}", selectedDisplay);
+            var res = await ShowCustomDialogAsync(dlg);
+            return res == ContentDialogResult.Primary
+                ? (true, selectedFormat, RewrittenPath())
+                : (false, selectedFormat, currentOutputPath);
+        }
+    }
+
     public static void ShowOutputPathError(OutputPathResolution res, string outputLabel = "输出")
     {
         switch (res.Error)
@@ -632,6 +730,15 @@ public static class Ui
                 ShowError("输出路径无效，请检查文件名或目录。");
                 break;
         }
+    }
+
+    internal static bool IsExplicitFileOutputText(string? rawText)
+    {
+        var norm = Cmd.NormalizePath(rawText);
+        return !string.IsNullOrEmpty(norm) &&
+               !norm.EndsWith('\\') &&
+               !norm.EndsWith('/') &&
+               !System.IO.Directory.Exists(norm);
     }
 
     /// <summary>Validates an optional batch output directory. Empty means source directory and is allowed.</summary>
@@ -673,7 +780,8 @@ public static class Ui
             return false;
         }
 
-        var res = Cmd.ResolveOutputFile(output, resolvedInput, defaultSuffix, defaultExt, new[] { resolvedInput });
+        var res = Cmd.ResolveOutputFile(output, resolvedInput, defaultSuffix, defaultExt, new[] { resolvedInput },
+            TaskQueue.Current.GetReservedOutputPaths());
         if (!res.Ok)
         {
             ShowOutputPathError(res, outputLabel);
