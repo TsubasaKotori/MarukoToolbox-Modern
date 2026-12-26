@@ -2,6 +2,7 @@
   <PropertyGroup>
     <AssemblyTitle>小丸工具箱 Modern</AssemblyTitle>
     <Product>小丸工具箱 Modern (MarukoToolboxModern)</Product>
+    <Version>0.1.1</Version>
     <Description>小丸工具箱 Modern - WinUI 3 全能音视频压制工具箱（FFmpeg 核心 + 可选 HandBrakeCLI 组件，GPLv3）</Description>
     <OutputType>WinExe</OutputType>
     <TargetFramework>net10.0-windows10.0.19041.0</TargetFramework>
