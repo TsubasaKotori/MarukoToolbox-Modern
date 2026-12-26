@@ -23,14 +23,51 @@ public partial class App : Application
         Settings.Normalize();
     }
 
+    private static readonly object TraceGate = new();
+    private static readonly Queue<string> TraceQueue = new();
+    private static Task _traceWorker = Task.CompletedTask;
+    private static bool _traceRotated;
+    private const long MaxStartupLogBytes = 512 * 1024;
+
     public static void Trace(string message)
     {
-        try
+        var line = $"{DateTime.Now:HH:mm:ss.fff} {message}\r\n";
+        lock (TraceGate)
         {
-            File.AppendAllText(Path.Combine(DataDir, "startup.log"),
-                $"{DateTime.Now:HH:mm:ss.fff} {message}\r\n");
+            if (TraceQueue.Count > 2000) TraceQueue.Dequeue();
+            TraceQueue.Enqueue(line);
+            if (_traceWorker.IsCompleted)
+                _traceWorker = Task.Run(DrainTraceQueue);
         }
-        catch { }
+    }
+
+    private static void DrainTraceQueue()
+    {
+        var sb = new StringBuilder();
+        while (true)
+        {
+            sb.Clear();
+            lock (TraceGate)
+            {
+                if (TraceQueue.Count == 0) return;
+                while (TraceQueue.Count > 0) sb.Append(TraceQueue.Dequeue());
+            }
+            try
+            {
+                var logPath = Path.Combine(DataDir, "startup.log");
+                if (!_traceRotated)
+                {
+                    _traceRotated = true;
+                    if (File.Exists(logPath) && new FileInfo(logPath).Length > MaxStartupLogBytes)
+                    {
+                        var bak = logPath + ".1";
+                        try { File.Move(logPath, bak, overwrite: true); } catch { }
+                    }
+                }
+                File.AppendAllText(logPath, sb.ToString());
+            }
+            catch { }
+        }
     }
 
     public App()

@@ -37,14 +37,29 @@ public static class ToolDownloader
     private const long MaxDownloadBytes = 2L * 1024 * 1024 * 1024; // 2 GiB
     private const long MaxExtractedTotalBytes = 1536L * 1024 * 1024; // 1.5 GiB
     private const long MaxExtractedEntryBytes = 512L * 1024 * 1024; // 512 MiB
+    private const int MaxRedirects = 5;
     private static int _downloadBusy;
     private static readonly object ActiveDlCtsGate = new();
     private static CancellationTokenSource? _activeLinkedCts;
+    private static string? _activeComponent;
+    private static DownloadProgress? _lastProgress;
 
     /// <summary>True while any component download/install is currently running in this process.</summary>
     public static bool IsDownloading => Volatile.Read(ref _downloadBusy) != 0;
 
-    /// <summary>Cancels any in-flight component download (called during application shutdown).</summary>
+    /// <summary>Identifier of the currently downloading component ("ffmpeg"|"mkvtoolnix"|"mediainfo"|"handbrake"), or null.</summary>
+    public static string? ActiveComponent { get { lock (ActiveDlCtsGate) return _activeComponent; } }
+
+    /// <summary>Latest progress snapshot for the currently running download, or null when idle.</summary>
+    public static DownloadProgress? LastProgress { get { lock (ActiveDlCtsGate) return _lastProgress; } }
+
+    /// <summary>Raised on progress updates so recreated UI panels (e.g. after tab/language switch) can reconnect live.</summary>
+    public static event Action<string, DownloadProgress>? DownloadProgressChanged;
+
+    /// <summary>Raised when the active download ends: (component, succeeded, cancelled, errorMessage).</summary>
+    public static event Action<string, bool, bool, string?>? DownloadFinished;
+
+    /// <summary>Cancels any in-flight component download (called during application shutdown or UI cancel).</summary>
     public static void CancelActiveDownload()
     {
         lock (ActiveDlCtsGate)
@@ -53,24 +68,49 @@ public static class ToolDownloader
         }
     }
 
-    private static CancellationToken AcquireDownloadSlot(CancellationToken callerCt, out CancellationTokenSource linkedCts)
+    private static CancellationToken AcquireDownloadSlot(string component, CancellationToken callerCt, out CancellationTokenSource linkedCts)
     {
         if (Interlocked.CompareExchange(ref _downloadBusy, 1, 0) != 0)
             throw new InvalidOperationException(L.T("已有组件正在下载，请等待当前下载完成后再试。"));
         linkedCts = CancellationTokenSource.CreateLinkedTokenSource(callerCt);
-        lock (ActiveDlCtsGate) _activeLinkedCts = linkedCts;
+        lock (ActiveDlCtsGate)
+        {
+            _activeLinkedCts = linkedCts;
+            _activeComponent = component;
+            _lastProgress = null;
+        }
         return linkedCts.Token;
     }
 
-    private static void ReleaseDownloadSlot(CancellationTokenSource? linkedCts)
+    private static void PublishProgress(string component, DownloadProgress progress, Action<DownloadProgress>? onProgress)
     {
         lock (ActiveDlCtsGate)
         {
-            if (ReferenceEquals(_activeLinkedCts, linkedCts))
+            if (_activeComponent == component) _lastProgress = progress;
+        }
+        try { onProgress?.Invoke(progress); } catch { }
+        try { DownloadProgressChanged?.Invoke(component, progress); } catch { }
+    }
+
+    private static void ReleaseDownloadSlot(string component, CancellationTokenSource? linkedCts, bool succeeded, bool cancelled, string? errorMessage)
+    {
+        bool owned = false;
+        lock (ActiveDlCtsGate)
+        {
+            if (linkedCts != null && ReferenceEquals(_activeLinkedCts, linkedCts))
+            {
                 _activeLinkedCts = null;
+                _activeComponent = null;
+                _lastProgress = null;
+                owned = true;
+            }
         }
         linkedCts?.Dispose();
-        Interlocked.Exchange(ref _downloadBusy, 0);
+        if (owned)
+        {
+            Interlocked.Exchange(ref _downloadBusy, 0);
+            try { DownloadFinished?.Invoke(component, succeeded, cancelled, errorMessage); } catch { }
+        }
     }
 
     public const string FfmpegOfficialSite = "https://ffmpeg.org/download.html";
@@ -114,7 +154,8 @@ public static class ToolDownloader
 
     private static HttpClient CreateClient()
     {
-        var c = new HttpClient { Timeout = TimeSpan.FromMinutes(15) };
+        var handler = new HttpClientHandler { AllowAutoRedirect = false };
+        var c = new HttpClient(handler) { Timeout = TimeSpan.FromMinutes(15) };
         c.DefaultRequestHeaders.UserAgent.ParseAdd("MarukoToolboxModern/0.3");
         return c;
     }
@@ -228,21 +269,29 @@ public static class ToolDownloader
         string? source = null,
         string? customUrl = null)
     {
+        const string component = "ffmpeg";
         var url = ResolveFfmpegUrl(source, customUrl);
         var shaUrl = ResolveFfmpegSha256Url(source);
-        ct = AcquireDownloadSlot(ct, out var linkedCts);
-        var tempZip = AppPaths.NewTempFile("ffmpeg-dl", ".zip");
-        var targetBin = FfmpegManagedBinDir;
-        Directory.CreateDirectory(targetBin);
+        CancellationTokenSource? linkedCts = null;
+        string? tempZip = null;
+        bool succeeded = false;
+        bool cancelled = false;
+        string? errorMsg = null;
 
         try
         {
-            onProgress?.Invoke(new DownloadProgress(0, 0, null, L.T("正在连接官方 FFmpeg 发布源…")));
-            await DownloadToFileAsync(url, tempZip, L.T("正在下载 FFmpeg…"), 0, 0.80, onProgress, ct).ConfigureAwait(false);
+            ct = AcquireDownloadSlot(component, ct, out linkedCts);
+            tempZip = AppPaths.NewTempFile("ffmpeg-dl", ".zip");
+            var targetBin = FfmpegManagedBinDir;
+            Directory.CreateDirectory(targetBin);
+
+            Action<DownloadProgress> emit = p => PublishProgress(component, p, onProgress);
+            emit(new DownloadProgress(0, 0, null, L.T("正在连接官方 FFmpeg 发布源…")));
+            await DownloadToFileAsync(url, tempZip, L.T("正在下载 FFmpeg…"), 0, 0.80, emit, ct).ConfigureAwait(false);
 
             if (shaUrl != null)
             {
-                onProgress?.Invoke(new DownloadProgress(0.83, 0, null, L.T("正在校验 FFmpeg SHA-256…")));
+                emit(new DownloadProgress(0.83, 0, null, L.T("正在校验 FFmpeg SHA-256…")));
                 var checksumText = await GetStringAsync(shaUrl, ct).ConfigureAwait(false);
                 var expectedName = Path.GetFileName(new Uri(url).AbsolutePath);
                 var expectedHash = ParseSha256ForFile(checksumText, expectedName)
@@ -250,11 +299,11 @@ public static class ToolDownloader
                 await VerifySha256Async(tempZip, expectedHash, ct).ConfigureAwait(false);
             }
 
-            onProgress?.Invoke(new DownloadProgress(0.88, 0, null, L.T("正在解压 ffmpeg / ffprobe…")));
+            emit(new DownloadProgress(0.88, 0, null, L.T("正在解压 ffmpeg / ffprobe…")));
+            bool extractedFfmpeg = false;
             using (var zip = ZipFile.OpenRead(tempZip))
             {
                 var wanted = new[] { "ffmpeg.exe", "ffprobe.exe", "ffplay.exe" };
-                int extracted = 0;
                 long totalExtracted = 0;
                 foreach (var entry in zip.Entries)
                 {
@@ -270,14 +319,15 @@ public static class ToolDownloader
                     {
                         ExtractZipEntrySafely(entry, tmpOut, ref totalExtracted, ct);
                         File.Move(tmpOut, outPath, overwrite: true);
-                        extracted++;
+                        if (string.Equals(name, "ffmpeg.exe", StringComparison.OrdinalIgnoreCase))
+                            extractedFfmpeg = true;
                     }
                     finally
                     {
                         try { if (File.Exists(tmpOut)) File.Delete(tmpOut); } catch { }
                     }
                 }
-                if (extracted == 0)
+                if (!extractedFfmpeg)
                     throw new InvalidOperationException(L.T("下载包中未找到 ffmpeg.exe。"));
             }
 
@@ -285,13 +335,24 @@ public static class ToolDownloader
             if (!File.Exists(ffmpegExe))
                 throw new InvalidOperationException(L.T("解压完成后未找到 ffmpeg.exe。"));
 
-            onProgress?.Invoke(new DownloadProgress(1, 0, null, L.T("FFmpeg 安装完成")));
+            emit(new DownloadProgress(1, 0, null, L.T("FFmpeg 安装完成")));
+            succeeded = true;
             return ffmpegExe;
+        }
+        catch (OperationCanceledException)
+        {
+            cancelled = true;
+            throw;
+        }
+        catch (Exception ex)
+        {
+            errorMsg = ex.Message;
+            throw;
         }
         finally
         {
-            ReleaseDownloadSlot(linkedCts);
-            try { if (File.Exists(tempZip)) File.Delete(tempZip); } catch { }
+            ReleaseDownloadSlot(component, linkedCts, succeeded, cancelled, errorMsg);
+            try { if (tempZip != null && File.Exists(tempZip)) File.Delete(tempZip); } catch { }
         }
     }
 
@@ -321,48 +382,79 @@ public static class ToolDownloader
     /// </summary>
     public static async Task<string> DownloadMkvToolNixAsync(Action<DownloadProgress>? onProgress, CancellationToken ct)
     {
-        ct = AcquireDownloadSlot(ct, out var linkedCts);
-        var archive = AppPaths.NewTempFile("mkvtoolnix-dl", ".7z");
-        var extractDir = Path.Combine(AppPaths.SessionTempDir, "mkvtoolnix-extract-" + Guid.NewGuid().ToString("N")[..8]);
-        var target = MkvToolNixManagedDir;
-        Directory.CreateDirectory(target);
+        const string component = "mkvtoolnix";
+        CancellationTokenSource? linkedCts = null;
+        string? archive = null;
+        string? extractDir = null;
+        bool succeeded = false;
+        bool cancelled = false;
+        string? errorMsg = null;
 
         try
         {
-            onProgress?.Invoke(new DownloadProgress(0, 0, null, L.T("正在获取 MKVToolNix 最新版本…")));
+            ct = AcquireDownloadSlot(component, ct, out linkedCts);
+            archive = AppPaths.NewTempFile("mkvtoolnix-dl", ".7z");
+            extractDir = Path.Combine(AppPaths.SessionTempDir, "mkvtoolnix-extract-" + Guid.NewGuid().ToString("N")[..8]);
+            var target = MkvToolNixManagedDir;
+            Directory.CreateDirectory(target);
+
+            Action<DownloadProgress> emit = p => PublishProgress(component, p, onProgress);
+            emit(new DownloadProgress(0, 0, null, L.T("正在获取 MKVToolNix 最新版本…")));
             var version = await ResolveLatestMkvToolNixVersionAsync(ct).ConfigureAwait(false);
             var url = MkvToolNixUrl(version);
-            await DownloadToFileAsync(url, archive, L.T("正在下载 MKVToolNix…"), 0, 0.75, onProgress, ct).ConfigureAwait(false);
-            onProgress?.Invoke(new DownloadProgress(0.8, 0, null, L.T("正在解压 MKVToolNix…")));
+            await DownloadToFileAsync(url, archive, L.T("正在下载 MKVToolNix…"), 0, 0.75, emit, ct).ConfigureAwait(false);
+            emit(new DownloadProgress(0.8, 0, null, L.T("正在解压 MKVToolNix…")));
             Directory.CreateDirectory(extractDir);
             await Task.Run(() => Extract7z(archive, extractDir, ct), ct).ConfigureAwait(false);
 
             ValidateExtractedDirectory(extractDir);
 
             var wanted = new[] { "mkvmerge.exe", "mkvextract.exe", "mkvinfo.exe", "mkvpropedit.exe" };
-            int copied = 0;
+            bool copiedMkvMerge = false;
             foreach (var exe in wanted)
             {
                 var found = Directory.EnumerateFiles(extractDir, exe, SearchOption.AllDirectories).FirstOrDefault();
                 if (found == null) continue;
                 if (!IsPathInside(extractDir, found))
                     throw new InvalidOperationException(L.T("压缩包中包含不安全的路径，已停止解压：") + exe);
-                File.Copy(found, Path.Combine(target, exe), overwrite: true);
-                copied++;
+                var dst = Path.Combine(target, exe);
+                var tmpDst = dst + "." + Guid.NewGuid().ToString("N")[..8] + ".tmp";
+                try
+                {
+                    File.Copy(found, tmpDst, overwrite: true);
+                    File.Move(tmpDst, dst, overwrite: true);
+                    if (string.Equals(exe, "mkvmerge.exe", StringComparison.OrdinalIgnoreCase))
+                        copiedMkvMerge = true;
+                }
+                finally
+                {
+                    try { if (File.Exists(tmpDst)) File.Delete(tmpDst); } catch { }
+                }
             }
 
             var mkvmerge = Path.Combine(target, "mkvmerge.exe");
-            if (copied == 0 || !File.Exists(mkvmerge))
+            if (!copiedMkvMerge || !File.Exists(mkvmerge))
                 throw new InvalidOperationException(L.T("下载包中未找到 mkvmerge.exe。"));
 
-            onProgress?.Invoke(new DownloadProgress(1, 0, null, L.T("MKVToolNix 安装完成")));
+            emit(new DownloadProgress(1, 0, null, L.T("MKVToolNix 安装完成")));
+            succeeded = true;
             return mkvmerge;
+        }
+        catch (OperationCanceledException)
+        {
+            cancelled = true;
+            throw;
+        }
+        catch (Exception ex)
+        {
+            errorMsg = ex.Message;
+            throw;
         }
         finally
         {
-            ReleaseDownloadSlot(linkedCts);
-            try { if (File.Exists(archive)) File.Delete(archive); } catch { }
-            try { if (Directory.Exists(extractDir)) Directory.Delete(extractDir, true); } catch { }
+            ReleaseDownloadSlot(component, linkedCts, succeeded, cancelled, errorMsg);
+            try { if (archive != null && File.Exists(archive)) File.Delete(archive); } catch { }
+            try { if (extractDir != null && Directory.Exists(extractDir)) Directory.Delete(extractDir, true); } catch { }
         }
     }
 
@@ -391,18 +483,26 @@ public static class ToolDownloader
     /// </summary>
     public static async Task<string> DownloadMediaInfoAsync(Action<DownloadProgress>? onProgress, CancellationToken ct)
     {
-        ct = AcquireDownloadSlot(ct, out var linkedCts);
-        var tempZip = AppPaths.NewTempFile("mediainfo-dl", ".zip");
-        var target = MediaInfoManagedDir;
-        Directory.CreateDirectory(target);
+        const string component = "mediainfo";
+        CancellationTokenSource? linkedCts = null;
+        string? tempZip = null;
+        bool succeeded = false;
+        bool cancelled = false;
+        string? errorMsg = null;
 
         try
         {
-            onProgress?.Invoke(new DownloadProgress(0, 0, null, L.T("正在获取 MediaInfo 最新版本…")));
+            ct = AcquireDownloadSlot(component, ct, out linkedCts);
+            tempZip = AppPaths.NewTempFile("mediainfo-dl", ".zip");
+            var target = MediaInfoManagedDir;
+            Directory.CreateDirectory(target);
+
+            Action<DownloadProgress> emit = p => PublishProgress(component, p, onProgress);
+            emit(new DownloadProgress(0, 0, null, L.T("正在获取 MediaInfo 最新版本…")));
             var version = await ResolveLatestMediaInfoVersionAsync(ct).ConfigureAwait(false);
             var url = MediaInfoZipUrl(version);
-            await DownloadToFileAsync(url, tempZip, L.T("正在下载 MediaInfo…"), 0, 0.85, onProgress, ct).ConfigureAwait(false);
-            onProgress?.Invoke(new DownloadProgress(0.9, 0, null, L.T("正在解压 MediaInfo…")));
+            await DownloadToFileAsync(url, tempZip, L.T("正在下载 MediaInfo…"), 0, 0.85, emit, ct).ConfigureAwait(false);
+            emit(new DownloadProgress(0.9, 0, null, L.T("正在解压 MediaInfo…")));
             using (var zip = ZipFile.OpenRead(tempZip))
             {
                 ZipArchiveEntry? dll = null;
@@ -436,13 +536,24 @@ public static class ToolDownloader
             if (!File.Exists(dllPath))
                 throw new InvalidOperationException(L.T("解压完成后未找到 MediaInfo.dll。"));
 
-            onProgress?.Invoke(new DownloadProgress(1, 0, null, L.T("MediaInfo 安装完成")));
+            emit(new DownloadProgress(1, 0, null, L.T("MediaInfo 安装完成")));
+            succeeded = true;
             return dllPath;
+        }
+        catch (OperationCanceledException)
+        {
+            cancelled = true;
+            throw;
+        }
+        catch (Exception ex)
+        {
+            errorMsg = ex.Message;
+            throw;
         }
         finally
         {
-            ReleaseDownloadSlot(linkedCts);
-            try { if (File.Exists(tempZip)) File.Delete(tempZip); } catch { }
+            ReleaseDownloadSlot(component, linkedCts, succeeded, cancelled, errorMsg);
+            try { if (tempZip != null && File.Exists(tempZip)) File.Delete(tempZip); } catch { }
         }
     }
 
@@ -473,18 +584,26 @@ public static class ToolDownloader
     /// </summary>
     public static async Task<string> DownloadHandBrakeAsync(Action<DownloadProgress>? onProgress, CancellationToken ct)
     {
-        ct = AcquireDownloadSlot(ct, out var linkedCts);
-        var tempZip = AppPaths.NewTempFile("handbrake-dl", ".zip");
-        var target = HandBrakeManagedDir;
-        Directory.CreateDirectory(target);
+        const string component = "handbrake";
+        CancellationTokenSource? linkedCts = null;
+        string? tempZip = null;
+        bool succeeded = false;
+        bool cancelled = false;
+        string? errorMsg = null;
 
         try
         {
-            onProgress?.Invoke(new DownloadProgress(0, 0, null, L.T("正在获取 HandBrake 最新版本…")));
+            ct = AcquireDownloadSlot(component, ct, out linkedCts);
+            tempZip = AppPaths.NewTempFile("handbrake-dl", ".zip");
+            var target = HandBrakeManagedDir;
+            Directory.CreateDirectory(target);
+
+            Action<DownloadProgress> emit = p => PublishProgress(component, p, onProgress);
+            emit(new DownloadProgress(0, 0, null, L.T("正在获取 HandBrake 最新版本…")));
             var version = await ResolveLatestHandBrakeVersionAsync(ct).ConfigureAwait(false);
             var url = HandBrakeZipUrl(version);
-            await DownloadToFileAsync(url, tempZip, L.T("正在下载 HandBrakeCLI…"), 0, 0.85, onProgress, ct).ConfigureAwait(false);
-            onProgress?.Invoke(new DownloadProgress(0.9, 0, null, L.T("正在解压 HandBrakeCLI…")));
+            await DownloadToFileAsync(url, tempZip, L.T("正在下载 HandBrakeCLI…"), 0, 0.85, emit, ct).ConfigureAwait(false);
+            emit(new DownloadProgress(0.9, 0, null, L.T("正在解压 HandBrakeCLI…")));
             using (var zip = ZipFile.OpenRead(tempZip))
             {
                 ZipArchiveEntry? exe = null;
@@ -517,24 +636,59 @@ public static class ToolDownloader
             if (!File.Exists(exePath))
                 throw new InvalidOperationException(L.T("解压完成后未找到 HandBrakeCLI.exe。"));
 
-            onProgress?.Invoke(new DownloadProgress(1, 0, null, L.T("HandBrake 安装完成")));
+            emit(new DownloadProgress(1, 0, null, L.T("HandBrake 安装完成")));
+            succeeded = true;
             return exePath;
+        }
+        catch (OperationCanceledException)
+        {
+            cancelled = true;
+            throw;
+        }
+        catch (Exception ex)
+        {
+            errorMsg = ex.Message;
+            throw;
         }
         finally
         {
-            ReleaseDownloadSlot(linkedCts);
-            try { if (File.Exists(tempZip)) File.Delete(tempZip); } catch { }
+            ReleaseDownloadSlot(component, linkedCts, succeeded, cancelled, errorMsg);
+            try { if (tempZip != null && File.Exists(tempZip)) File.Delete(tempZip); } catch { }
         }
     }
 
     // ---- Shared helpers ----
 
+    private static async Task<HttpResponseMessage> GetWithHttpsRedirectsAsync(
+        string url,
+        HttpCompletionOption completionOption,
+        CancellationToken ct)
+    {
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var current) || current.Scheme != Uri.UriSchemeHttps)
+            throw new InvalidOperationException(L.T("下载连接被重定向至不安全的 HTTP 地址，已中止。"));
+
+        for (int hop = 0; hop <= MaxRedirects; hop++)
+        {
+            var resp = await Http.GetAsync(current, completionOption, ct).ConfigureAwait(false);
+            int status = (int)resp.StatusCode;
+            if (status is 301 or 302 or 303 or 307 or 308 && resp.Headers.Location is { } loc)
+            {
+                var next = loc.IsAbsoluteUri ? loc : new Uri(current, loc);
+                resp.Dispose();
+                if (next.Scheme != Uri.UriSchemeHttps)
+                    throw new InvalidOperationException(L.T("下载连接被重定向至不安全的 HTTP 地址，已中止。"));
+                current = next;
+                continue;
+            }
+            return resp;
+        }
+        throw new InvalidOperationException(L.T("下载重定向次数过多，已中止。"));
+    }
+
     private static async Task<string> GetStringAsync(string url, CancellationToken ct)
     {
-        using var resp = await Http.GetAsync(url, HttpCompletionOption.ResponseContentRead, ct).ConfigureAwait(false);
+        using var resp = await GetWithHttpsRedirectsAsync(url, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
         resp.EnsureSuccessStatusCode();
-        if (resp.RequestMessage?.RequestUri is { } finalUri && finalUri.Scheme != Uri.UriSchemeHttps)
-            throw new InvalidOperationException(L.T("下载连接被重定向至不安全的 HTTP 地址，已中止。"));
         return await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
     }
 
@@ -584,11 +738,9 @@ public static class ToolDownloader
         Action<DownloadProgress>? onProgress,
         CancellationToken ct)
     {
-        using var resp = await Http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+        using var resp = await GetWithHttpsRedirectsAsync(url, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
         if (!resp.IsSuccessStatusCode)
             throw new InvalidOperationException(L.F("下载失败（HTTP {0}）：{1}", "Download failed (HTTP {0}): {1}", (int)resp.StatusCode, url));
-        if (resp.RequestMessage?.RequestUri is { } finalUri && finalUri.Scheme != Uri.UriSchemeHttps)
-            throw new InvalidOperationException(L.T("下载连接被重定向至不安全的 HTTP 地址，已中止。"));
 
         var total = resp.Content.Headers.ContentLength;
         if (total is > MaxDownloadBytes)
@@ -597,6 +749,7 @@ public static class ToolDownloader
         await using var dst = new FileStream(dest, FileMode.Create, FileAccess.Write, FileShare.None, 81920, true);
         var buf = new byte[81920];
         long done = 0;
+        long lastEmitTick = 0;
         int read;
         while ((read = await src.ReadAsync(buf, ct).ConfigureAwait(false)) > 0)
         {
@@ -604,12 +757,19 @@ public static class ToolDownloader
             if (done > MaxDownloadBytes)
                 throw new InvalidOperationException(L.T("下载文件超出大小限制，已中止。"));
             await dst.WriteAsync(buf.AsMemory(0, read), ct).ConfigureAwait(false);
-            var frac = total is > 0 ? Math.Clamp(from + (to - from) * ((double)done / total.Value), 0, to) : from;
-            onProgress?.Invoke(new DownloadProgress(frac, done, total, stage));
+            var now = Environment.TickCount64;
+            if (now - lastEmitTick >= 100 || (total is > 0 && done >= total.Value))
+            {
+                lastEmitTick = now;
+                var frac = total is > 0 ? Math.Clamp(from + (to - from) * ((double)done / total.Value), 0, to) : from;
+                onProgress?.Invoke(new DownloadProgress(frac, done, total, stage));
+            }
         }
 
         if (done == 0)
             throw new InvalidOperationException(L.T("下载内容为空。"));
+        var finalFrac = total is > 0 ? Math.Clamp(to, 0, 1) : from;
+        onProgress?.Invoke(new DownloadProgress(finalFrac, done, total, stage));
     }
 
     /// <summary>Validates a plain `tar -tf` path listing (locale-independent, one entry path per line).</summary>
@@ -642,13 +802,10 @@ public static class ToolDownloader
             if (line.Contains(" -> ", StringComparison.Ordinal) || line.Contains(" link to ", StringComparison.OrdinalIgnoreCase))
                 throw new InvalidOperationException(L.T("压缩包中包含链接条目，已停止解压：") + line);
 
-            // Fixed leading columns of bsdtar -tvf: "<mode> <nlink> <user> <group> <size> <locale-date...> <path>"
-            var head = Regex.Match(line, @"^[-d][rwxstST-]{9}\s+\d+\s+\S+\s+\S+\s+(\d+)\s+(.+)$");
+            // Fixed leading columns of bsdtar -tvf: "<mode[+@.]?> <nlink> <user> <group> <size> <locale-date...> <path>"
+            var head = Regex.Match(line, @"^[-d][rwxstST-]{9}[+@.]?\s+\d+\s+\S+\s+\S+\s+(\d+)\s+(.+)$");
             if (!head.Success)
-            {
-                ValidateTarEntryPath(line.Trim());
-                continue;
-            }
+                throw new InvalidOperationException(L.T("压缩包列表格式异常，已停止解压：") + line);
 
             if (long.TryParse(head.Groups[1].Value, out var entrySize) && entrySize > 0)
             {
@@ -754,8 +911,8 @@ public static class ToolDownloader
         {
             try { if (!p.HasExited) p.Kill(entireProcessTree: true); } catch { }
         });
-        var outTask = p.StandardOutput.ReadToEndAsync();
-        var errTask = p.StandardError.ReadToEndAsync();
+        var outTask = ReadBoundedAsync(p.StandardOutput, 16 * 1024 * 1024);
+        var errTask = ReadBoundedAsync(p.StandardError, 2 * 1024 * 1024);
         try
         {
             p.WaitForExitAsync(ct).GetAwaiter().GetResult();
@@ -763,6 +920,8 @@ public static class ToolDownloader
         catch (OperationCanceledException)
         {
             try { if (!p.HasExited) p.Kill(entireProcessTree: true); } catch { }
+            try { p.WaitForExit(2000); } catch { }
+            try { Task.WhenAll(outTask, errTask).Wait(500); } catch { }
             throw;
         }
         finally
@@ -770,5 +929,19 @@ public static class ToolDownloader
             Runner.UnregisterProcess(p);
         }
         return (p.ExitCode, outTask.GetAwaiter().GetResult(), errTask.GetAwaiter().GetResult());
+    }
+
+    private static async Task<string> ReadBoundedAsync(StreamReader reader, int maxChars)
+    {
+        var sb = new System.Text.StringBuilder();
+        var buf = new char[4096];
+        int read;
+        while ((read = await reader.ReadAsync(buf, 0, buf.Length).ConfigureAwait(false)) > 0)
+        {
+            int remain = maxChars - sb.Length;
+            if (remain > 0)
+                sb.Append(buf, 0, Math.Min(read, remain));
+        }
+        return sb.ToString();
     }
 }

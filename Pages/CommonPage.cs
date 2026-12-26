@@ -63,6 +63,11 @@ public sealed class CommonPage : UserControl
     private readonly TextBlock _gifInfo = Ui.Hint("");
 
     private bool _syncSliders;
+    private bool _savedRotateLossless = true;
+    private bool _unloaded;
+    private string? _lastStartPng;
+    private string? _lastEndPng;
+    private CancellationTokenSource? _clipProbeCts;
 
     public CommonPage()
     {
@@ -132,10 +137,20 @@ public sealed class CommonPage : UserControl
         _pic.Box.TextChanged += (_, _) => st.PicImage = _pic.Text;
         _picAudio.Box.TextChanged += (_, _) => st.PicAudio = _picAudio.Text;
         _picOut.Box.TextChanged += (_, _) => st.PicOutput = _picOut.Text;
+        void UpdatePicCopyAudioUi()
+        {
+            bool copy = _picCopyAudio.IsChecked == true;
+            _picKbps.IsEnabled = !copy;
+            _picKbps.Opacity = copy ? 0.45 : 1;
+        }
+        _picCopyAudio.Checked += (_, _) => UpdatePicCopyAudioUi();
+        _picCopyAudio.Unchecked += (_, _) => UpdatePicCopyAudioUi();
+        UpdatePicCopyAudioUi();
+
         _pic.Button.Click += async (_, _) =>
         {
             var p = await Pick.FileAsync(Pick.ImageFilters);
-            if (p != null) { _pic.Text = p; _picInfo.Text = ""; SuggestPicOut(); }
+            if (p != null) { _pic.Text = p; _picInfo.Text = ""; if (string.IsNullOrWhiteSpace(_picOut.Text)) SuggestPicOut(); }
         };
         _picAudio.Button.Click += async (_, _) =>
         {
@@ -144,7 +159,8 @@ public sealed class CommonPage : UserControl
         };
         _picOut.Button.Click += async (_, _) =>
         {
-            var name = string.IsNullOrWhiteSpace(_picAudio.Text) ? "onepic" : Path.GetFileNameWithoutExtension(_picAudio.Text) + "_onepic";
+            var rawAudio = Cmd.NormalizePath(_picAudio.Text);
+            var name = string.IsNullOrWhiteSpace(rawAudio) ? "onepic" : Path.GetFileNameWithoutExtension(rawAudio) + "_onepic";
             var p = await Pick.SaveAsync(name, ".mp4");
             if (p != null) _picOut.Text = p;
         };
@@ -179,12 +195,12 @@ public sealed class CommonPage : UserControl
             if (!_syncSliders && Runner.ParseHms(_clipStart.Text) is >= 0 and var sec)
             {
                 _syncSliders = true;
-                _startSlider.Value = Math.Clamp(sec, _startSlider.Minimum, _startSlider.Maximum);
-                if (_startSlider.Value > _endSlider.Value)
+                if (sec > _startSlider.Maximum)
                 {
-                    _endSlider.Value = _startSlider.Value;
-                    _clipEnd.Text = FormatClock(_endSlider.Value);
+                    _startSlider.Maximum = sec;
+                    _endSlider.Maximum = Math.Max(_endSlider.Maximum, sec);
                 }
+                _startSlider.Value = Math.Clamp(sec, _startSlider.Minimum, _startSlider.Maximum);
                 _syncSliders = false;
             }
         };
@@ -194,12 +210,12 @@ public sealed class CommonPage : UserControl
             if (!_syncSliders && Runner.ParseHms(_clipEnd.Text) is >= 0 and var sec)
             {
                 _syncSliders = true;
-                _endSlider.Value = Math.Clamp(sec, _endSlider.Minimum, _endSlider.Maximum);
-                if (_endSlider.Value < _startSlider.Value)
+                if (sec > _endSlider.Maximum)
                 {
-                    _startSlider.Value = _endSlider.Value;
-                    _clipStart.Text = FormatClock(_startSlider.Value);
+                    _endSlider.Maximum = sec;
+                    _startSlider.Maximum = Math.Max(_startSlider.Maximum, sec);
                 }
+                _endSlider.Value = Math.Clamp(sec, _endSlider.Minimum, _endSlider.Maximum);
                 _syncSliders = false;
             }
         };
@@ -235,8 +251,9 @@ public sealed class CommonPage : UserControl
         };
         _clipOut.Button.Click += async (_, _) =>
         {
-            var ext = string.IsNullOrWhiteSpace(_clipIn.Text) ? ".mp4" : Path.GetExtension(_clipIn.Text);
-            var p = await Pick.SaveAsync(string.IsNullOrWhiteSpace(_clipIn.Text) ? "clip" : Path.GetFileNameWithoutExtension(_clipIn.Text) + "_clip", string.IsNullOrEmpty(ext) ? ".mp4" : ext);
+            var rawIn = Cmd.NormalizePath(_clipIn.Text);
+            var ext = string.IsNullOrWhiteSpace(rawIn) ? ".mp4" : Path.GetExtension(rawIn);
+            var p = await Pick.SaveAsync(string.IsNullOrWhiteSpace(rawIn) ? "clip" : Path.GetFileNameWithoutExtension(rawIn) + "_clip", string.IsNullOrEmpty(ext) ? ".mp4" : ext);
             if (p != null) _clipOut.Text = p;
         };
 
@@ -273,20 +290,34 @@ public sealed class CommonPage : UserControl
         };
         _rotOut.Button.Click += async (_, _) =>
         {
-            var ext = string.IsNullOrWhiteSpace(_rotIn.Text) ? ".mp4" : Path.GetExtension(_rotIn.Text);
-            var p = await Pick.SaveAsync(string.IsNullOrWhiteSpace(_rotIn.Text) ? "rotated" : Path.GetFileNameWithoutExtension(_rotIn.Text) + "_rot", string.IsNullOrEmpty(ext) ? ".mp4" : ext);
+            var rawIn = Cmd.NormalizePath(_rotIn.Text);
+            var ext = string.IsNullOrWhiteSpace(rawIn) ? ".mp4" : Path.GetExtension(rawIn);
+            var p = await Pick.SaveAsync(string.IsNullOrWhiteSpace(rawIn) ? "rotated" : Path.GetFileNameWithoutExtension(rawIn) + "_rot", string.IsNullOrEmpty(ext) ? ".mp4" : ext);
             if (p != null) _rotOut.Text = p;
         };
-        _rotateMode.SelectionChanged += (_, _) =>
+        var rotGo = MakeActionBtn("旋转", 96);
+        rotGo.Click += OnRotate;
+        _savedRotateLossless = st.RotateLossless;
+        void UpdateRotateModeUi()
         {
             var mode = _rotateMode.SelectedItem as string ?? "";
             bool isFlip = mode is "水平翻转" or "垂直翻转";
             _rotateLossless.IsEnabled = !isFlip;
             _rotateLossless.Opacity = isFlip ? 0.45 : 1;
-            if (isFlip) _rotateLossless.IsChecked = false;
-        };
-        var rotGo = MakeActionBtn("旋转", 96);
-        rotGo.Click += OnRotate;
+            if (isFlip)
+            {
+                _rotateLossless.IsChecked = false;
+            }
+            else
+            {
+                _rotateLossless.IsChecked = _savedRotateLossless;
+            }
+            rotGo.Content = L.T(isFlip ? "翻转" : "旋转");
+        }
+        _rotateLossless.Checked += (_, _) => { if (_rotateLossless.IsEnabled) _savedRotateLossless = true; };
+        _rotateLossless.Unchecked += (_, _) => { if (_rotateLossless.IsEnabled) _savedRotateLossless = false; };
+        _rotateMode.SelectionChanged += (_, _) => UpdateRotateModeUi();
+        UpdateRotateModeUi();
 
         var rotPanel = Ui.VStack(6,
             _rotIn, _rotOut,
@@ -307,14 +338,16 @@ public sealed class CommonPage : UserControl
         _gifOut.Button.Click += async (_, _) =>
         {
             var ext = _gifFmt.SelectedIndex == 1 ? ".webp" : ".gif";
-            var name = string.IsNullOrWhiteSpace(_gifIn.Text) ? "anim" : Path.GetFileNameWithoutExtension(_gifIn.Text);
+            var rawIn = Cmd.NormalizePath(_gifIn.Text);
+            var name = string.IsNullOrWhiteSpace(rawIn) ? "anim" : Path.GetFileNameWithoutExtension(rawIn);
             var p = await Pick.SaveAsync(name, ext);
             if (p != null) _gifOut.Text = p;
         };
         _gifFmt.SelectionChanged += (_, _) =>
         {
-            if (!string.IsNullOrWhiteSpace(_gifOut.Text))
-                _gifOut.Text = Cmd.ChangeExt(_gifOut.Text, _gifFmt.SelectedIndex == 1 ? ".webp" : ".gif");
+            var rawOut = Cmd.NormalizePath(_gifOut.Text);
+            if (!string.IsNullOrEmpty(rawOut) && !rawOut.EndsWith('\\') && !rawOut.EndsWith('/') && !Directory.Exists(rawOut))
+                _gifOut.Text = Cmd.ChangeExt(rawOut, _gifFmt.SelectedIndex == 1 ? ".webp" : ".gif");
         };
         _gifStart.Width = 104;
         var gifGo = MakeActionBtn("生成动图");
@@ -332,7 +365,7 @@ public sealed class CommonPage : UserControl
             Ui.Row(8,
                 (Ui.Px(68), Ui.Label("起始时刻")), (Ui.Px(104), _gifStart),
                 (Ui.Px(12), new Border()),
-                (Ui.Px(40), Ui.Label("时长")), (Ui.Px(84), _gifDur),
+                (Ui.Px(40), Ui.Label("时长")), (Ui.Px(84), _gifDur), (Ui.Auto(), Ui.Hint("秒（0 = 全片）")),
                 (Ui.Star(), new Border()),
                 (Ui.Auto(), gifGo)),
             _gifInfo);
@@ -342,10 +375,11 @@ public sealed class CommonPage : UserControl
         var clipGroup = Ui.Group("快速截取", clipPanel, "支持时间滑块、起止帧预览与关键帧快剪 / 重编码。",
             MakeClearBtn(() =>
             {
+                CancelClipProbe();
+                CancelPreview();
+                ClearClipPreviewImages();
                 _clipIn.Text = ""; _clipOut.Text = ""; _clipInfo.Text = "";
                 AppState.Current.ClipMediaInfo = null;
-                _previewStartImg.Source = null; _previewEndImg.Source = null;
-                _previewGrid.Visibility = Visibility.Collapsed;
             }));
         var rotGroup = Ui.Group("旋转与翻转", rotPanel, "无损改元数据或重编码旋转 / 翻转视频。",
             MakeClearBtn(() => { _rotIn.Text = ""; _rotOut.Text = ""; _rotInfo.Text = ""; }));
@@ -365,7 +399,7 @@ public sealed class CommonPage : UserControl
             if (files.Count > 1 && files.FirstOrDefault(Pick.IsAudioFile) is { } aud)
                 _picAudio.Text = aud;
             _picInfo.Text = "";
-            SuggestPicOut();
+            if (string.IsNullOrWhiteSpace(_picOut.Text)) SuggestPicOut();
         }, "拖放图片文件");
 
         Ui.AttachPathRowFileDrop(_picAudio, files =>
@@ -432,7 +466,17 @@ public sealed class CommonPage : UserControl
         Loaded += OnLoaded;
         Unloaded += OnUnloaded;
 
-        if (st.ClipMediaInfo != null) ApplyClipDuration(st.ClipMediaInfo.Duration);
+        if (st.ClipMediaInfo != null &&
+            (string.IsNullOrWhiteSpace(st.ClipInput) ||
+             string.Equals(st.ClipMediaInfo.Path, st.ClipInput, StringComparison.OrdinalIgnoreCase)))
+        {
+            ApplyClipDuration(st.ClipMediaInfo.Duration, resetSelection: false);
+            _clipInfo.Text = st.ClipMediaInfo.CompactSummary;
+        }
+        else if (!string.IsNullOrWhiteSpace(st.ClipInput) && File.Exists(st.ClipInput))
+        {
+            _ = LoadClipInputAsync(st.ClipInput);
+        }
     }
 
     private bool _subscribed;
@@ -447,10 +491,12 @@ public sealed class CommonPage : UserControl
 
     private void OnLoaded(object sender, RoutedEventArgs e)
     {
+        _unloaded = false;
         SubscribeEvents();
         var pending = AppState.Current.ClipInput;
         if (!string.IsNullOrWhiteSpace(pending) &&
-            !string.Equals(_clipIn.Text, pending, StringComparison.OrdinalIgnoreCase) &&
+            !string.Equals(AppState.Current.ClipMediaInfo?.Path, pending, StringComparison.OrdinalIgnoreCase) &&
+            _clipProbeCts == null &&
             File.Exists(pending))
         {
             _ = LoadClipInputAsync(pending);
@@ -459,13 +505,16 @@ public sealed class CommonPage : UserControl
 
     private void OnUnloaded(object sender, RoutedEventArgs e)
     {
+        _unloaded = true;
         CaptureOptions();
         if (_subscribed)
         {
             _subscribed = false;
             AppState.Current.ClipInputRequested -= OnExternalClipInput;
         }
+        CancelClipProbe();
         CancelPreview();
+        ClearClipPreviewImages();
     }
 
     private void CaptureOptions()
@@ -479,12 +528,40 @@ public sealed class CommonPage : UserControl
         st.PicCopyAudio = _picCopyAudio.IsChecked == true;
         st.ClipModeIndex = _clipMode.SelectedIndex;
         st.RotateModeIndex = _rotateMode.SelectedIndex;
-        st.RotateLossless = _rotateLossless.IsChecked == true;
+        st.RotateLossless = _savedRotateLossless;
         st.GifFormatIndex = _gifFmt.SelectedIndex;
         st.GifFps = _gifFps.Value;
         st.GifWidth = _gifWidth.Value;
         st.GifStart = _gifStart.Text;
         st.GifDuration = _gifDur.Value;
+    }
+
+    private static void TryDeleteTemp(string? path)
+    {
+        if (string.IsNullOrEmpty(path)) return;
+        try { if (File.Exists(path)) File.Delete(path); } catch { }
+    }
+
+    private void ClearClipPreviewImages()
+    {
+        _previewStartImg.Source = null;
+        _previewEndImg.Source = null;
+        _previewGrid.Visibility = Visibility.Collapsed;
+        TryDeleteTemp(_lastStartPng);
+        TryDeleteTemp(_lastEndPng);
+        _lastStartPng = null;
+        _lastEndPng = null;
+    }
+
+    private void CancelClipProbe()
+    {
+        var cts = _clipProbeCts;
+        _clipProbeCts = null;
+        if (cts != null)
+        {
+            try { cts.Cancel(); } catch { }
+            cts.Dispose();
+        }
     }
 
     private void CancelPreview()
@@ -498,32 +575,57 @@ public sealed class CommonPage : UserControl
         }
     }
 
-    private void OnExternalClipInput(string path) => DispatcherQueue.TryEnqueue(() => _ = LoadClipInputAsync(path));
+    private void OnExternalClipInput(string path) => DispatcherQueue.TryEnqueue(() =>
+    {
+        if (!_unloaded && _subscribed) _ = LoadClipInputAsync(path);
+    });
 
     private async Task LoadClipInputAsync(string path)
     {
+        CancelClipProbe();
+        CancelPreview();
+        ClearClipPreviewImages();
+        _clipProbeCts = new CancellationTokenSource();
+        var ct = _clipProbeCts.Token;
+
         _clipIn.Text = path;
         var ext = Path.GetExtension(path);
         _clipOut.Text = Cmd.OutputIn(path, "_clip", string.IsNullOrEmpty(ext) ? ".mp4" : ext, "", TaskQueue.Current.GetReservedOutputPaths());
-        var mi = await Ff.ProbeAsync(path);
+        _clipInfo.Text = L.T("正在读取媒体信息…");
+        var mi = await Ff.ProbeAsync(path, ct);
+        if (_unloaded || ct.IsCancellationRequested) return;
         AppState.Current.ClipMediaInfo = mi;
         if (mi != null && mi.Duration > 0)
         {
-            ApplyClipDuration(mi.Duration);
+            ApplyClipDuration(mi.Duration, resetSelection: true);
             _clipInfo.Text = mi.CompactSummary;
+        }
+        else
+        {
+            _clipInfo.Text = L.T("无法读取媒体信息（请确认 ffprobe 可用）");
         }
     }
 
-    private void ApplyClipDuration(double dur)
+    private void ApplyClipDuration(double dur, bool resetSelection = true)
     {
         if (dur <= 0) return;
         _syncSliders = true;
         _startSlider.Maximum = dur;
         _endSlider.Maximum = dur;
-        _startSlider.Value = 0;
-        _endSlider.Value = dur;
-        _clipStart.Text = FormatClock(0);
-        _clipEnd.Text = FormatClock(dur);
+        if (resetSelection)
+        {
+            _startSlider.Value = 0;
+            _endSlider.Value = dur;
+            _clipStart.Text = FormatClock(0);
+            _clipEnd.Text = FormatClock(dur);
+        }
+        else
+        {
+            var curStart = Runner.ParseHms(_clipStart.Text);
+            var curEnd = Runner.ParseHms(_clipEnd.Text);
+            _startSlider.Value = curStart >= 0 ? Math.Clamp(curStart, 0, dur) : 0;
+            _endSlider.Value = curEnd > 0 ? Math.Clamp(curEnd, _startSlider.Value, dur) : dur;
+        }
         _syncSliders = false;
     }
 
@@ -593,15 +695,17 @@ public sealed class CommonPage : UserControl
         var maxSec = Ui.Val(_picSeconds);
         bool copyAudio = _picCopyAudio.IsChecked == true;
         bool forcedTranscode = false;
-        if (copyAudio && output.EndsWith(".mp4", StringComparison.OrdinalIgnoreCase) && !Cmd.CanCopyAudioIntoMp4(audio))
+        bool forcedWebmOpus = false;
+        if (copyAudio && Cmd.IsMp4FamilyOutput(output) && !Cmd.CanCopyAudioIntoMp4(audio))
         {
             copyAudio = false;
             forcedTranscode = true;
         }
-        else if (copyAudio && output.EndsWith(".webm", StringComparison.OrdinalIgnoreCase) && !Cmd.CanCopyAudioIntoWebm(audio))
+        else if (copyAudio && Cmd.IsWebmOutput(output) && !Cmd.CanCopyAudioIntoWebm(audio))
         {
             copyAudio = false;
             forcedTranscode = true;
+            forcedWebmOpus = true;
         }
         var args = Cmd.OnePic(image, audio, output, Ui.IVal(_picFps), Ui.Val(_picCrf),
             Ui.IVal(_picKbps), copyAudio, maxSec, "x264", fitW, fitH);
@@ -614,13 +718,23 @@ public sealed class CommonPage : UserControl
                 ctx.ExpectedSeconds = maxSec > 0 ? Math.Min(maxSec, mi?.Duration ?? maxSec) : (mi?.Duration ?? 0);
                 await ctx.RunFfmpegAsync(args).ConfigureAwait(false);
             },
+            fileName: Path.GetFileName(output),
             outputPath: output,
             commandPreview: Runner.FormatCommandLine(Tools.HasFfmpeg ? Tools.Ffmpeg : "ffmpeg", args),
             openWindow: true);
-        _picInfo.Text = forcedTranscode
-            ? L.T("所选音频格式不支持直接封装进 MP4，已自动转为 AAC 并加入队列")
-            : L.T("已加入任务队列");
+        _picInfo.Text = forcedWebmOpus
+            ? L.T("所选音频格式不支持直接封装进 WebM，已自动转为 Opus 并加入队列")
+            : forcedTranscode
+                ? L.T("所选音频格式不支持直接封装进 MP4，已自动转为 AAC 并加入队列")
+                : L.T("已加入任务队列");
     }
+
+    private static BitmapImage CreatePreviewBitmap(string path) => new()
+    {
+        CreateOptions = BitmapCreateOptions.IgnoreImageCache,
+        DecodePixelHeight = 192,
+        UriSource = new Uri(path),
+    };
 
     private async void OnLoadClipPreview(object sender, RoutedEventArgs e)
     {
@@ -645,11 +759,23 @@ public sealed class CommonPage : UserControl
             var t1 = Ff.ExtractFrameAsync(clipPath, sSec, 360, ct: ct);
             var t2 = Ff.ExtractFrameAsync(clipPath, Math.Max(0, eSec - 0.1), 360, ct: ct);
             var results = await Task.WhenAll(t1, t2);
-            if (ct.IsCancellationRequested) return;
             var p1 = results[0];
             var p2 = results[1];
-            if (p1 != null) _previewStartImg.Source = new BitmapImage(new Uri(p1));
-            if (p2 != null) _previewEndImg.Source = new BitmapImage(new Uri(p2));
+            if (_unloaded || ct.IsCancellationRequested)
+            {
+                TryDeleteTemp(p1);
+                TryDeleteTemp(p2);
+                return;
+            }
+            var old1 = _lastStartPng;
+            var old2 = _lastEndPng;
+            _lastStartPng = p1;
+            _lastEndPng = p2;
+            _previewStartImg.Source = p1 != null ? CreatePreviewBitmap(p1) : null;
+            _previewEndImg.Source = p2 != null ? CreatePreviewBitmap(p2) : null;
+            TryDeleteTemp(old1);
+            TryDeleteTemp(old2);
+
             bool ok = p1 != null || p2 != null;
             _previewGrid.Visibility = ok ? Visibility.Visible : Visibility.Collapsed;
             _clipInfo.Text = ok
@@ -710,21 +836,22 @@ public sealed class CommonPage : UserControl
             _rotOut.Text = output;
 
         var mode = _rotateMode.SelectedItem as string ?? "顺时针90度";
+        bool isFlip = mode is "水平翻转" or "垂直翻转";
         var lossless = _rotateLossless.IsChecked == true;
         var args = Cmd.Rotate(input, output, mode, 22, App.Settings.Threads, lossless);
         TaskQueue.Current.Enqueue(
-            L.T("旋转") + " · " + Path.GetFileName(input),
+            L.T(isFlip ? "翻转" : "旋转") + " · " + Path.GetFileName(input),
             async ctx =>
             {
                 var mi = await Ff.ProbeAsync(input, ctx.Token).ConfigureAwait(false);
                 ctx.ExpectedSeconds = mi?.Duration ?? 0;
                 await ctx.RunFfmpegAsync(args).ConfigureAwait(false);
             },
+            fileName: Path.GetFileName(input),
             outputPath: output,
             commandPreview: Runner.FormatCommandLine(Tools.HasFfmpeg ? Tools.Ffmpeg : "ffmpeg", args),
             openWindow: true);
         var outExt = Path.GetExtension(output).ToLowerInvariant();
-        bool isFlip = mode is "水平翻转" or "垂直翻转";
         _rotInfo.Text = lossless && !isFlip && outExt is not (".mp4" or ".mov")
             ? L.T("已加入任务队列（非 MP4/MOV 容器的无损旋转标记因播放器兼容性而异）")
             : L.T("已加入任务队列");
@@ -732,47 +859,71 @@ public sealed class CommonPage : UserControl
 
     private async void OnExportGif(object sender, RoutedEventArgs e)
     {
-        var fmt = _gifFmt.SelectedIndex == 1 ? "webp" : "gif";
-        bool outWasBlank = string.IsNullOrWhiteSpace(_gifOut.Text);
-        bool explicitFileOut = Ui.IsExplicitFileOutputText(_gifOut.Text);
-        if (!Ui.TryResolveAndValidateIoPaths(_gifIn.Text, _gifOut.Text, "_anim", "." + fmt, out var input, out var output, "视频", "输出")) return;
-        if (!Ui.CheckFfmpegAvailable()) return;
-        if (explicitFileOut && !string.Equals(Cmd.NormalizePath(_gifOut.Text), output, StringComparison.OrdinalIgnoreCase))
-            _gifOut.Text = output;
-
-        if (!outWasBlank)
+        var btn = sender as Button;
+        if (btn != null)
         {
-            var (proceed, chosenFmt, chosenOut) = await Ui.ResolveFormatExtensionMismatchAsync(
-                fmt, "." + fmt, output, new[] { "gif", "webp" }, input, "_anim", new[] { input });
-            if (!proceed) return;
-            if (!string.Equals(chosenFmt, fmt, StringComparison.OrdinalIgnoreCase))
-            {
-                fmt = chosenFmt.ToLowerInvariant();
-                _gifFmt.SelectedIndex = fmt == "webp" ? 1 : 0;
-                _gifOut.Text = chosenOut;
-            }
-            else if (!string.Equals(chosenOut, output, StringComparison.Ordinal))
-            {
-                output = chosenOut;
-                _gifOut.Text = chosenOut;
-            }
+            if (!btn.IsEnabled) return;
+            btn.IsEnabled = false;
         }
+        try
+        {
+            var fmt = _gifFmt.SelectedIndex == 1 ? "webp" : "gif";
+            bool outWasBlank = string.IsNullOrWhiteSpace(_gifOut.Text);
+            bool explicitFileOut = Ui.IsExplicitFileOutputText(_gifOut.Text);
+            if (!Ui.TryResolveAndValidateIoPaths(_gifIn.Text, _gifOut.Text, "_anim", "." + fmt, out var input, out var output, "视频", "输出")) return;
+            if (!Ui.CheckFfmpegAvailable()) return;
+            if (explicitFileOut && !string.Equals(Cmd.NormalizePath(_gifOut.Text), output, StringComparison.OrdinalIgnoreCase))
+                _gifOut.Text = output;
 
-        var startSec = Math.Max(0, Runner.ParseHms(_gifStart.Text));
-        var dur = Ui.Val(_gifDur);
-        var args = Cmd.ToAnimatedImage(input, output, fmt, Ui.IVal(_gifFps), Ui.IVal(_gifWidth), startSec, dur);
-
-        TaskQueue.Current.Enqueue(
-            $"{fmt.ToUpperInvariant()} · {Path.GetFileName(input)}",
-            async ctx =>
+            if (!outWasBlank)
             {
-                var mi = await Ff.ProbeAsync(input, ctx.Token).ConfigureAwait(false);
-                ctx.ExpectedSeconds = dur > 0 ? dur : Math.Max(0, (mi?.Duration ?? 0) - startSec);
-                await ctx.RunFfmpegAsync(args).ConfigureAwait(false);
-            },
-            outputPath: output,
-            commandPreview: Runner.FormatCommandLine(Tools.HasFfmpeg ? Tools.Ffmpeg : "ffmpeg", args),
-            openWindow: true);
-        _gifInfo.Text = L.T("已加入任务队列");
+                var (proceed, chosenFmt, chosenOut) = await Ui.ResolveFormatExtensionMismatchAsync(
+                    fmt, "." + fmt, output, new[] { "gif", "webp" }, input, "_anim", new[] { input });
+                if (!proceed) return;
+                if (!string.Equals(chosenFmt, fmt, StringComparison.OrdinalIgnoreCase))
+                {
+                    fmt = chosenFmt.ToLowerInvariant();
+                    _gifFmt.SelectedIndex = fmt == "webp" ? 1 : 0;
+                    _gifOut.Text = chosenOut;
+                }
+                else if (!string.Equals(chosenOut, output, StringComparison.Ordinal))
+                {
+                    output = chosenOut;
+                    _gifOut.Text = chosenOut;
+                }
+            }
+
+            var rawStart = (_gifStart.Text ?? "").Trim();
+            double startSec = 0;
+            if (!string.IsNullOrEmpty(rawStart))
+            {
+                startSec = Runner.ParseHms(rawStart);
+                if (startSec < 0)
+                {
+                    Ui.ShowError("时间格式应为 00:00:00，且结束时刻大于起始时刻");
+                    return;
+                }
+            }
+            var dur = Ui.Val(_gifDur);
+            var args = Cmd.ToAnimatedImage(input, output, fmt, Ui.IVal(_gifFps), Ui.IVal(_gifWidth), startSec, dur);
+
+            TaskQueue.Current.Enqueue(
+                $"{fmt.ToUpperInvariant()} · {Path.GetFileName(input)}",
+                async ctx =>
+                {
+                    var mi = await Ff.ProbeAsync(input, ctx.Token).ConfigureAwait(false);
+                    ctx.ExpectedSeconds = dur > 0 ? dur : Math.Max(0, (mi?.Duration ?? 0) - startSec);
+                    await ctx.RunFfmpegAsync(args).ConfigureAwait(false);
+                },
+                fileName: Path.GetFileName(input),
+                outputPath: output,
+                commandPreview: Runner.FormatCommandLine(Tools.HasFfmpeg ? Tools.Ffmpeg : "ffmpeg", args),
+                openWindow: true);
+            _gifInfo.Text = L.T("已加入任务队列");
+        }
+        finally
+        {
+            if (btn != null) btn.IsEnabled = true;
+        }
     }
 }

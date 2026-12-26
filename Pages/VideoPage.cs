@@ -166,7 +166,11 @@ public sealed class VideoPage : UserControl
     private string SelectedContainer => (_container.SelectedItem as ComboBoxItem)?.Tag as string ?? "mp4";
 
     private bool _subscribed;
+    private bool _unloaded;
+    private bool _isDirty;
+    private bool _suppressBatchEvents;
     private CancellationTokenSource? _cropCts;
+    private readonly Stack<VideoBatchRow> _batchRowPool = new();
 
     public VideoPage()
     {
@@ -232,12 +236,14 @@ public sealed class VideoPage : UserControl
         _subscribed = true;
         Encoders.CapabilitiesUpdated += OnCapabilitiesUpdated;
         AppState.Current.VideoInputRequested += OnExternalVideoInput;
+        AppState.Current.VideoBatchRequested += OnExternalVideoBatch;
         AppState.Current.VideoFilterRequested += OnExternalVideoFilter;
         _batch.CollectionChanged += OnBatchCollectionChanged;
     }
 
     private void OnLoaded(object sender, RoutedEventArgs e)
     {
+        _unloaded = false;
         EnsureTimers();
         // The repeater subscribes to the AppState-owned ObservableCollection through ItemsSource;
         // detach it on Unloaded so a discarded page is not kept alive by the shared list.
@@ -263,20 +269,26 @@ public sealed class VideoPage : UserControl
 
     private void OnUnloaded(object sender, RoutedEventArgs e)
     {
+        _unloaded = true;
         // Detach the repeater from the AppState-owned collection; otherwise its CollectionChanged
         // subscription keeps this page (and its native XAML tree) alive after navigation.
         _batchRows.ItemsSource = null;
+        _batchRowPool.Clear();
         if (_subscribed)
         {
             _subscribed = false;
             Encoders.CapabilitiesUpdated -= OnCapabilitiesUpdated;
             AppState.Current.VideoInputRequested -= OnExternalVideoInput;
+            AppState.Current.VideoBatchRequested -= OnExternalVideoBatch;
             AppState.Current.VideoFilterRequested -= OnExternalVideoFilter;
             _batch.CollectionChanged -= OnBatchCollectionChanged;
         }
         ReleaseTimers();
-        // The page instance is released on navigation: flush unsaved encoding parameters so Build() can restore them.
-        try { Persist(); } catch { }
+        // Flush unsaved encoding parameters only when something actually changed on this page.
+        if (_isDirty)
+        {
+            try { Persist(); } catch { }
+        }
         _probeCts?.Cancel();
         _probeCts?.Dispose();
         _probeCts = null;
@@ -298,6 +310,7 @@ public sealed class VideoPage : UserControl
     {
         DispatcherQueue.TryEnqueue(() =>
         {
+            if (_unloaded || !_subscribed) return;
             RefreshEncoderList(keepCurrent: true);
             EnsureValidCompatibilityAndRefresh();
             UpdatePresetBarVisuals();
@@ -308,8 +321,19 @@ public sealed class VideoPage : UserControl
     {
         DispatcherQueue.TryEnqueue(() =>
         {
+            if (_unloaded || !_subscribed) return;
             if (_isBatchMode) SetMode(false, save: false);
             SetInput(path);
+        });
+    }
+
+    private void OnExternalVideoBatch(IReadOnlyList<string> files)
+    {
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            if (_unloaded || !_subscribed) return;
+            if (!_isBatchMode) SetMode(true, save: false);
+            UpdateBatchUi();
         });
     }
 
@@ -317,6 +341,7 @@ public sealed class VideoPage : UserControl
     {
         DispatcherQueue.TryEnqueue(() =>
         {
+            if (_unloaded || !_subscribed) return;
             _extraFilterBox.Text = filter;
             if (!string.IsNullOrWhiteSpace(AppState.Current.VideoInput) && _in.Text != AppState.Current.VideoInput)
             {
@@ -328,7 +353,11 @@ public sealed class VideoPage : UserControl
         });
     }
 
-    private void OnBatchCollectionChanged(object? sender, NotifyCollectionChangedEventArgs e) => UpdateBatchUi();
+    private void OnBatchCollectionChanged(object? sender, NotifyCollectionChangedEventArgs e)
+    {
+        if (_suppressBatchEvents) return;
+        UpdateBatchUi();
+    }
 
     private void Build()
     {
@@ -493,19 +522,20 @@ public sealed class VideoPage : UserControl
         _sub.Box.TextChanged += (_, _) => { st.VideoSubtitle = _sub.Text; UpdateSummary(); };
         _startTime.TextChanged += (_, _) => { st.VideoStartTime = _startTime.Text; UpdateSummary(); };
         _endTime.TextChanged += (_, _) => { st.VideoEndTime = _endTime.Text; UpdateSummary(); };
+        _startFrame.ValueChanged += (_, _) => { if (!_suppressEvents) { UpdateSummary(); SchedulePersist(); } };
+        _frameCount.ValueChanged += (_, _) => { if (!_suppressEvents) { UpdateSummary(); SchedulePersist(); } };
 
         _in.Button.Click += OnPickVideo;
         _out.Button.Click += OnPickOut;
         _sub.Button.Click += OnPickSub;
-        _sub.Box.DoubleTapped += (_, _) => _sub.Text = "";
         _batchOut.Button.Click += async (_, _) =>
         {
             var dir = await Pick.FolderAsync();
-            if (dir != null) _batchOut.Text = dir;
+            if (dir != null) { _batchOut.Text = dir; SchedulePersist(); }
         };
-        _batchOut.Box.TextChanged += (_, _) => UpdateSummary();
-        _batchSub.Checked += (_, _) => UpdateSummary();
-        _batchSub.Unchecked += (_, _) => UpdateSummary();
+        _batchOut.Box.TextChanged += (_, _) => { if (!_suppressEvents) { UpdateSummary(); SchedulePersist(); } };
+        _batchSub.Checked += (_, _) => { if (!_suppressEvents) { UpdateSummary(); SchedulePersist(); } };
+        _batchSub.Unchecked += (_, _) => { if (!_suppressEvents) { UpdateSummary(); SchedulePersist(); } };
 
         // ---- Preset Bar (clean single card, borderless tabular specs, categorized flyout) ----
         double lbl = L.IsEnglish ? 104 : 78;
@@ -838,16 +868,23 @@ public sealed class VideoPage : UserControl
         UpdateLockLabel();
         SetMode(s.VideoBatchMode, save: false);
 
-        // Load presets and only mark one active if restored controls actually match it
+        // Load presets and only mark one active if restored controls actually match it (and no custom crop/filter is set)
         _presets = Presets.LoadAll();
-        _activePreset = Presets.FindMatch(_presets, CapturePresetSnapshot(), s.LastPresetName);
+        bool hasActiveCustomFilter = !string.IsNullOrWhiteSpace(_cropBox.Text) || !string.IsNullOrWhiteSpace(_extraFilterBox.Text);
+        _activePreset = hasActiveCustomFilter ? null : Presets.FindMatch(_presets, CapturePresetSnapshot(), s.LastPresetName);
         _lastAppliedPreset = _activePreset;
         UpdatePresetBarVisuals();
 
-        if (st.VideoMediaInfo != null)
+        if (st.VideoMediaInfo != null &&
+            (string.IsNullOrWhiteSpace(st.VideoInput) ||
+             string.Equals(st.VideoMediaInfo.Path, st.VideoInput, StringComparison.OrdinalIgnoreCase)))
+        {
             ApplyMediaInfo(st.VideoMediaInfo);
+        }
         else if (!string.IsNullOrWhiteSpace(st.VideoInput) && File.Exists(st.VideoInput))
+        {
             _ = LoadInfoAsync(st.VideoInput);
+        }
 
         UpdateSummary();
     }
@@ -1224,7 +1261,8 @@ public sealed class VideoPage : UserControl
             AudioMode: _audioMode.SelectedItem as string ?? Cmd.VideoAudioModes[0],
             AudioBitrate: SelectedAudioBitrate,
             HdrToSdr: _hdrToSdr.IsChecked == true,
-            Deinterlace: _deinterlace.IsChecked == true);
+            Deinterlace: _deinterlace.IsChecked == true,
+            ExtraVideoParams: AppState.Current.VideoExtraCodecParams);
     }
 
     private void OnEncodingParamChanged()
@@ -1245,10 +1283,12 @@ public sealed class VideoPage : UserControl
                 UpdatePresetBarVisuals();
             }
         }
-        else if (!hasCustomFilter && _lastAppliedPreset != null && _lastAppliedPreset.Matches(snap))
+        else if (!hasCustomFilter && _lastAppliedPreset != null &&
+                 _lastAppliedPreset.Matches(snap with { ExtraVideoParams = _lastAppliedPreset.ExtraVideoParams ?? "" }))
         {
             // User reverted their edit back to the previously applied preset
             _activePreset = _lastAppliedPreset;
+            AppState.Current.VideoExtraCodecParams = _activePreset.ExtraVideoParams ?? "";
             App.Settings.LastPresetName = _activePreset.Name;
             UpdatePresetBarVisuals();
         }
@@ -1264,6 +1304,7 @@ public sealed class VideoPage : UserControl
 
     private void SchedulePersist()
     {
+        _isDirty = true;
         var timer = _persistTimer;
         if (timer == null) return;
         timer.Stop();
@@ -1280,11 +1321,16 @@ public sealed class VideoPage : UserControl
 
     private void MarkCustomMode(bool clearLastApplied = false)
     {
-        if (clearLastApplied) _lastAppliedPreset = null;
+        if (clearLastApplied)
+        {
+            _lastAppliedPreset = null;
+            AppState.Current.VideoExtraCodecParams = "";
+        }
         if (_activePreset != null)
         {
             _activePreset = null;
             App.Settings.LastPresetName = "";
+            _isDirty = true;
         }
         UpdatePresetBarVisuals();
     }
@@ -1787,11 +1833,12 @@ public sealed class VideoPage : UserControl
         string rateDesc;
         if (ModeName == "targetsize")
         {
-            var dur = _mediaInfo?.Duration ?? 0;
+            double dur = EstimateEffectiveDuration(_mediaInfo);
             var audioMode = Cmd.VideoJob.NormalizeAudioMode(audio);
-            if (dur > 0)
+            int audioKbps = EstimateAudioBudgetKbps(audioMode, _mediaInfo, _audioTrack.SelectedIndex == 0 ? -1 : _audioTrack.SelectedIndex - 1);
+            if (dur > 0.1)
             {
-                var calc = Cmd.ComputeBitrateForTargetSize(Ui.Val(_targetMb), dur, SelectedAudioBitrate, audioMode == "none");
+                var calc = Cmd.ComputeBitrateForTargetSize(Ui.Val(_targetMb), dur, audioKbps, audioMode == "none");
                 _targetHint.Text = $"≈ {calc} kbps";
                 rateDesc = $"{Ui.Val(_targetMb):0.#} MB (≈{calc}k)";
             }
@@ -1817,6 +1864,48 @@ public sealed class VideoPage : UserControl
 
         _summary.Text = $"{prefix}[{engineTag}] {enc} · {rateDesc} · {container} · {L.T(audio)}";
         if (_cmdPreviewCard?.Visibility == Visibility.Visible) ScheduleCommandPreview();
+    }
+
+    private double EstimateEffectiveDuration(MediaInfo? mi)
+    {
+        if (_rangeMode.SelectedIndex == 1)
+        {
+            var s = Runner.ParseHms(_startTime.Text);
+            var e = Runner.ParseHms(_endTime.Text);
+            if (s >= 0 && e > s) return e - s;
+        }
+        else
+        {
+            var fc = Ui.IVal(_frameCount);
+            var fps = mi?.Video?.Fps ?? 0;
+            if (fc > 0 && fps > 0) return fc / fps;
+        }
+        return mi?.Duration ?? 0;
+    }
+
+    private int EstimateAudioBudgetKbps(string audioMode, MediaInfo? mi, int audioTrackIndex)
+    {
+        if (audioMode == "none") return 0;
+        if (audioMode == "flac") return 900;
+        if (audioMode == "copy")
+        {
+            var srcKbps = ExtractSourceAudioBitrateKbps(mi, audioTrackIndex);
+            if (srcKbps > 0) return srcKbps;
+        }
+        return SelectedAudioBitrate;
+    }
+
+    private static int ExtractSourceAudioBitrateKbps(MediaInfo? mi, int audioTrackIndex)
+    {
+        if (mi == null || mi.Audios.Count == 0) return 0;
+        if (audioTrackIndex < 0)
+        {
+            long sumBps = mi.Audios.Where(a => a.BitRate > 0).Sum(a => a.BitRate);
+            return sumBps > 0 ? (int)Math.Round(sumBps / 1000.0) : 0;
+        }
+        if (audioTrackIndex < mi.Audios.Count && mi.Audios[audioTrackIndex].BitRate > 0)
+            return (int)Math.Round(mi.Audios[audioTrackIndex].BitRate / 1000.0);
+        return 0;
     }
 
     private void UpdateCommandPreview()
@@ -1846,7 +1935,19 @@ public sealed class VideoPage : UserControl
                         : "output." + SelectedContainer;
                 sub = _sub.Text;
             }
-            var job = BuildVideoJob(inp, outp, sub, _isBatchMode ? null : _mediaInfo, batchSubOverride);
+            var job = BuildVideoJob(inp, outp, sub, _isBatchMode ? null : _mediaInfo, batchSubOverride, isBatch: _isBatchMode);
+            if (_engine.SelectedIndex == 1)
+            {
+                var hbSpec = BuildHandBrakeSpec(job);
+                if (!HbCore.RequiresFfmpegFallback(hbSpec))
+                {
+                    var hbArgs = HbCore.BuildCliArgs(hbSpec);
+                    _cmdPreviewBox.Text = Runner.FormatCommandLine(Tools.HasHandBrakeCli ? Tools.HandBrakeCli : "HandBrakeCLI", hbArgs);
+                    return;
+                }
+            }
+            // Supply a deterministic placeholder passlog path so 2-pass command preview never touches disk.
+            job.PassLogFile = Path.Combine(AppPaths.SessionTempDir, "passlog.log");
             var stages = Cmd.VideoStages(job);
             _cmdPreviewBox.Text = string.Join(Environment.NewLine + Environment.NewLine,
                 stages.Select(a => Runner.FormatCommandLine(Tools.HasFfmpeg ? Tools.Ffmpeg : "ffmpeg", a)));
@@ -1928,7 +2029,7 @@ public sealed class VideoPage : UserControl
         var keep = _keep.IsChecked == true;
         _width.IsEnabled = !keep;
         _height.IsEnabled = !keep;
-        _lockRatio.IsHitTestVisible = !keep;
+        _lockRatio.IsEnabled = !keep;
         _width.Opacity = keep ? 0.45 : 1;
         _height.Opacity = keep ? 0.45 : 1;
         _lockRatio.Opacity = keep ? 0.45 : 1;
@@ -2118,7 +2219,7 @@ public sealed class VideoPage : UserControl
         }
     }
 
-    private Cmd.VideoJob BuildVideoJob(string input, string output, string? subtitle, MediaInfo? mi, bool? overrideBatchSub = null)
+    private Cmd.VideoJob BuildVideoJob(string input, string output, string? subtitle, MediaInfo? mi, bool? overrideBatchSub = null, bool isBatch = false)
     {
         var enc = Encoders.Resolve(SelectedEncoderLabel);
         var container = Cmd.TryNormalizeKnownContainer(Path.GetExtension(output)) ?? SelectedContainer;
@@ -2157,6 +2258,10 @@ public sealed class VideoPage : UserControl
             frameCount = Ui.IVal(_frameCount);
         }
 
+        // Batch encodes must never inherit the single-file page's hidden audio track index (which can mute multi/single-track files).
+        int audioTrackIdx = isBatch ? -1 : (_audioTrack.SelectedIndex == 0 ? -1 : _audioTrack.SelectedIndex - 1);
+        int srcAudioKbps = ExtractSourceAudioBitrateKbps(mi, audioTrackIdx);
+
         return new Cmd.VideoJob
         {
             Input = input,
@@ -2183,7 +2288,8 @@ public sealed class VideoPage : UserControl
             ExtraFilter = string.IsNullOrWhiteSpace(_extraFilterBox.Text) ? null : _extraFilterBox.Text.Trim(),
             AudioMode = Cmd.VideoJob.NormalizeAudioMode(_audioMode.SelectedItem as string),
             AudioBitrate = SelectedAudioBitrate,
-            AudioTrackIndex = _audioTrack.SelectedIndex == 0 ? -1 : _audioTrack.SelectedIndex - 1,
+            SourceAudioBitrateKbps = srcAudioKbps,
+            AudioTrackIndex = audioTrackIdx,
             SubtitleMode = subMode,
             SubtitleFile = effectiveSubFile,
             SubtitleTrackIndex = mi is { Subs.Count: > 0 } ? Math.Max(0, _subTrack.SelectedIndex) : -1,
@@ -2200,8 +2306,15 @@ public sealed class VideoPage : UserControl
         double dur = job.EndSeconds > job.StartSeconds
             ? job.EndSeconds - job.StartSeconds
             : job.FrameCount > 0 && job.SourceFps > 0 ? job.FrameCount / job.SourceFps : job.SourceDuration;
+        int audioKbps = job.AudioMode switch
+        {
+            "none" => 0,
+            "flac" => 900,
+            "copy" => job.SourceAudioBitrateKbps > 0 ? job.SourceAudioBitrateKbps : job.AudioBitrate,
+            _ => job.AudioBitrate,
+        };
         return dur > 0.1
-            ? Cmd.ComputeBitrateForTargetSize(job.TargetSizeMb, dur, job.AudioBitrate, job.AudioMode == "none")
+            ? Cmd.ComputeBitrateForTargetSize(job.TargetSizeMb, dur, audioKbps, job.AudioMode == "none")
             : 0;
     }
 
@@ -2238,7 +2351,7 @@ public sealed class VideoPage : UserControl
                 _ => 1,
             },
             AudioBitrate = job.AudioBitrate,
-            AudioTrackIndex = Math.Max(0, job.AudioTrackIndex),
+            AudioTrackIndex = job.AudioTrackIndex,
             SubtitleMode = job.SubtitleMode,
             SubtitleFile = job.SubtitleFile,
             SubtitleTrackIndex = job.SubtitleTrackIndex,
@@ -2280,11 +2393,31 @@ public sealed class VideoPage : UserControl
         }
     }
 
+    private bool ValidateTimeRangeInputs()
+    {
+        if (_rangeMode.SelectedIndex != 1) return true;
+        var rawS = (_startTime.Text ?? "").Trim();
+        var rawE = (_endTime.Text ?? "").Trim();
+        bool hasS = !string.IsNullOrEmpty(rawS) && rawS != "00:00:00";
+        bool hasE = !string.IsNullOrEmpty(rawE) && rawE != "00:00:00";
+        if (!hasS && !hasE) return true;
+
+        var sSec = string.IsNullOrEmpty(rawS) ? 0 : Runner.ParseHms(rawS);
+        var eSec = string.IsNullOrEmpty(rawE) ? 0 : Runner.ParseHms(rawE);
+        if (sSec < 0 || eSec < 0 || (hasE && eSec <= sSec))
+        {
+            Ui.ShowError(L.T("时间范围格式应为 00:00:00，且结束时刻大于起始时刻"));
+            return false;
+        }
+        return true;
+    }
+
     private async Task OnEncodeAsync()
     {
         bool outWasBlank = string.IsNullOrWhiteSpace(_out.Text);
         bool explicitFileOut = Ui.IsExplicitFileOutputText(_out.Text);
         if (!Ui.TryResolveAndValidateIoPaths(_in.Text, _out.Text, "_out", "." + SelectedContainer, out var input, out var output, "视频", "输出")) return;
+        if (!ValidateTimeRangeInputs()) return;
 
         bool useHandBrake = _engine.SelectedIndex == 1;
         if (useHandBrake && !Tools.HasHandBrakeCli)
@@ -2311,7 +2444,7 @@ public sealed class VideoPage : UserControl
                 try { SelectCompatItem(_container, chosenFmt); }
                 finally { _suppressEvents = prevSupp; }
                 RefreshCompatibility();
-                UpdateSummary();
+                OnEncodingParamChanged();
             }
             if (!string.Equals(chosenOut, output, StringComparison.Ordinal))
             {
@@ -2350,31 +2483,42 @@ public sealed class VideoPage : UserControl
             if (!string.IsNullOrEmpty(check.Warning))
                 await Ui.ShowDialog("提示", check.Warning);
         }
+        else if (!string.IsNullOrEmpty(check.Warning))
+        {
+            await Ui.ShowDialog("提示", check.Warning);
+        }
 
         Persist();
-        var cmdStr = Runner.FormatCommandLine(Tools.HasFfmpeg ? Tools.Ffmpeg : "ffmpeg", Cmd.VideoFirstStage(job));
         var expectedSec = job.EndSeconds > job.StartSeconds ? job.EndSeconds - job.StartSeconds : job.SourceDuration;
         var expectedFrames = job.FrameCount > 0 ? job.FrameCount : (expectedSec > 0 && job.SourceFps > 0 ? expectedSec * job.SourceFps : 0);
 
         if (useHandBrake)
         {
             var hbSpec = BuildHandBrakeSpec(job);
+            var cmdStr = !HbCore.RequiresFfmpegFallback(hbSpec)
+                ? Runner.FormatCommandLine(Tools.HasHandBrakeCli ? Tools.HandBrakeCli : "HandBrakeCLI", HbCore.BuildCliArgs(hbSpec))
+                : Runner.FormatCommandLine(Tools.HasFfmpeg ? Tools.Ffmpeg : "ffmpeg", Cmd.VideoFirstStage(job));
             TaskQueue.Current.Enqueue(
                 Path.GetFileName(job.Input),
                 async ctx =>
                 {
-                    if (job.RateMode == "targetsize" && hbSpec.Bitrate <= 0)
+                    if (job.SourceDuration <= 0 || (job.RateMode == "targetsize" && hbSpec.Bitrate <= 0))
                     {
                         var mi = await Ff.ProbeAsync(job.Input, ctx.Token).ConfigureAwait(false);
                         if (mi != null && mi.Duration > 0)
                         {
                             job.SourceDuration = mi.Duration;
                             job.SourceFps = mi.Video?.Fps ?? 0;
+                            job.SourceAudioBitrateKbps = ExtractSourceAudioBitrateKbps(mi, job.AudioTrackIndex);
                             hbSpec.SourceDuration = job.SourceDuration;
                             hbSpec.SourceFps = job.SourceFps;
-                            hbSpec.Bitrate = ComputeTargetBitrateForJob(job);
-                            hbSpec.MultiPass = hbSpec.Bitrate > 0 && !Encoders.Resolve(hbSpec.Encoder).Hardware;
+                            if (job.RateMode == "targetsize")
+                            {
+                                hbSpec.Bitrate = ComputeTargetBitrateForJob(job);
+                                hbSpec.MultiPass = hbSpec.Bitrate > 0 && !Encoders.Resolve(hbSpec.Encoder).Hardware;
+                            }
                             expectedSec = job.EndSeconds > job.StartSeconds ? job.EndSeconds - job.StartSeconds : job.SourceDuration;
+                            expectedFrames = job.FrameCount > 0 ? job.FrameCount : (expectedSec > 0 && job.SourceFps > 0 ? expectedSec * job.SourceFps : 0);
                         }
                     }
                     ctx.ExpectedSeconds = expectedSec;
@@ -2389,10 +2533,24 @@ public sealed class VideoPage : UserControl
         }
         else
         {
+            var cmdStr = Runner.FormatCommandLine(Tools.HasFfmpeg ? Tools.Ffmpeg : "ffmpeg", Cmd.VideoFirstStage(job));
             TaskQueue.Current.Enqueue(
                 Path.GetFileName(job.Input),
                 async ctx =>
                 {
+                    // Probe input inside the job if the user started encoding before async probe finished (or typed the path manually).
+                    if (job.SourceDuration <= 0)
+                    {
+                        var mi = await Ff.ProbeAsync(job.Input, ctx.Token).ConfigureAwait(false);
+                        if (mi != null && mi.Duration > 0)
+                        {
+                            job.SourceDuration = mi.Duration;
+                            job.SourceFps = mi.Video?.Fps ?? 0;
+                            job.SourceAudioBitrateKbps = ExtractSourceAudioBitrateKbps(mi, job.AudioTrackIndex);
+                            expectedSec = job.EndSeconds > job.StartSeconds ? job.EndSeconds - job.StartSeconds : job.SourceDuration;
+                            expectedFrames = job.FrameCount > 0 ? job.FrameCount : (expectedSec > 0 && job.SourceFps > 0 ? expectedSec * job.SourceFps : 0);
+                        }
+                    }
                     ctx.ExpectedSeconds = expectedSec;
                     ctx.ExpectedFrames = expectedFrames;
                     await ctx.RunVideoJobAsync(job).ConfigureAwait(false);
@@ -2408,6 +2566,7 @@ public sealed class VideoPage : UserControl
     private async Task OnBatchEncodeAsync()
     {
         if (_batch.Count == 0) { Ui.ShowError("批量列表是空的：先把视频拖进列表，或点「添加」。"); return; }
+        if (!ValidateTimeRangeInputs()) return;
 
         bool useHandBrake = _engine.SelectedIndex == 1;
         if (useHandBrake && !Tools.HasHandBrakeCli)
@@ -2417,16 +2576,20 @@ public sealed class VideoPage : UserControl
         }
         if (!useHandBrake && !Ui.CheckFfmpegAvailable()) return;
 
-        var files = _batch.Where(File.Exists).ToArray();
-        if (files.Length == 0) { Ui.ShowError("列表里的文件都不存在或已被移动。"); return; }
+        var rawBatch = _batch.ToArray();
+        var embedSub = _batchSub.IsChecked == true;
+        var scanned = rawBatch.Length > 20
+            ? await Task.Run(() => rawBatch.Where(File.Exists).Select(f => (File: f, Sidecar: embedSub ? FindSidecarSubtitle(f) : null)).ToArray())
+            : rawBatch.Where(File.Exists).Select(f => (File: f, Sidecar: embedSub ? FindSidecarSubtitle(f) : null)).ToArray();
+        if (scanned.Length == 0) { Ui.ShowError("列表里的文件都不存在或已被移动。"); return; }
 
         if (!Ui.ValidateOutputDirectory(_batchOut.Text, out var outDir)) return;
 
         var enc = Encoders.Resolve(SelectedEncoderLabel);
         var format = SelectedContainer;
-        var embedSub = _batchSub.IsChecked == true;
         string subMode = !embedSub ? "none" : (_subMode.SelectedIndex switch { 1 => "soft", 2 => "burn", _ => "none" });
-        var check = Cmd.ValidateCompatibility(enc.Id, format, _audioMode.SelectedItem as string ?? "", subMode, engine: CurrentEngine);
+        var firstSidecar = scanned.Select(x => x.Sidecar).FirstOrDefault(s => !string.IsNullOrEmpty(s));
+        var check = Cmd.ValidateCompatibility(enc.Id, format, _audioMode.SelectedItem as string ?? "", subMode, firstSidecar, engine: CurrentEngine);
         if (!check.Ok)
         {
             if (check.SuggestedContainer != null)
@@ -2440,6 +2603,10 @@ public sealed class VideoPage : UserControl
             if (!string.IsNullOrEmpty(check.Warning))
                 await Ui.ShowDialog("提示", check.Warning);
         }
+        else if (!string.IsNullOrEmpty(check.Warning))
+        {
+            await Ui.ShowDialog("提示", check.Warning);
+        }
 
         Persist();
         var retries = App.Settings.BatchRetryCount;
@@ -2447,21 +2614,23 @@ public sealed class VideoPage : UserControl
         // Snapshot UI parameters once on UI thread, then hand the whole batch to the queue in one go.
         // Seed reserved paths with in-flight queue items so consecutive batches never collide either.
         var reserved = TaskQueue.Current.GetReservedOutputPaths();
-        var specs = new List<QueueJobSpec>(files.Length);
-        for (int i = 0; i < files.Length; i++)
+        var specs = new List<QueueJobSpec>(scanned.Length);
+        for (int i = 0; i < scanned.Length; i++)
         {
-            var file = files[i];
+            var file = scanned[i].File;
+            var sidecar = scanned[i].Sidecar;
             var output = Cmd.OutputIn(file, "_out", "." + format, outDir, reserved);
-            var sidecar = embedSub ? FindSidecarSubtitle(file) : null;
-            var job = BuildVideoJob(file, output, sidecar, null, overrideBatchSub: embedSub);
+            var job = BuildVideoJob(file, output, sidecar, null, overrideBatchSub: embedSub, isBatch: true);
             job.Container = format;
 
-            var cmdStr = Runner.FormatCommandLine(Tools.HasFfmpeg ? Tools.Ffmpeg : "ffmpeg", Cmd.VideoFirstStage(job));
-            var title = $"{Path.GetFileName(file)} ({i + 1}/{files.Length})";
+            var title = $"{Path.GetFileName(file)} ({i + 1}/{scanned.Length})";
 
             if (useHandBrake)
             {
                 var hbSpec = BuildHandBrakeSpec(job);
+                var cmdStr = !HbCore.RequiresFfmpegFallback(hbSpec)
+                    ? Runner.FormatCommandLine(Tools.HasHandBrakeCli ? Tools.HandBrakeCli : "HandBrakeCLI", HbCore.BuildCliArgs(hbSpec))
+                    : Runner.FormatCommandLine(Tools.HasFfmpeg ? Tools.Ffmpeg : "ffmpeg", Cmd.VideoFirstStage(job));
                 specs.Add(new QueueJobSpec(
                     title,
                     async ctx =>
@@ -2469,15 +2638,19 @@ public sealed class VideoPage : UserControl
                         var mi = await Ff.ProbeAsync(file, ctx.Token).ConfigureAwait(false);
                         job.SourceDuration = mi?.Duration ?? 0;
                         job.SourceFps = mi?.Video?.Fps ?? 0;
+                        job.SourceAudioBitrateKbps = ExtractSourceAudioBitrateKbps(mi, job.AudioTrackIndex);
                         hbSpec.SourceDuration = job.SourceDuration;
                         hbSpec.SourceFps = job.SourceFps;
+                        if (embedSub && string.IsNullOrEmpty(hbSpec.SubtitleFile) && mi is { Subs.Count: > 0 })
+                            hbSpec.SubtitleTrackIndex = 0;
                         if (job.RateMode == "targetsize" && job.SourceDuration > 0)
                         {
                             hbSpec.Bitrate = ComputeTargetBitrateForJob(job);
                             hbSpec.MultiPass = hbSpec.Bitrate > 0 && !Encoders.Resolve(hbSpec.Encoder).Hardware;
                         }
-                        ctx.ExpectedSeconds = job.SourceDuration;
-                        ctx.ExpectedFrames = mi?.Video is { Fps: > 0 } v ? mi.Duration * v.Fps : 0;
+                        var expSec = job.EndSeconds > job.StartSeconds ? job.EndSeconds - job.StartSeconds : job.SourceDuration;
+                        ctx.ExpectedSeconds = expSec;
+                        ctx.ExpectedFrames = job.FrameCount > 0 ? job.FrameCount : (expSec > 0 && job.SourceFps > 0 ? expSec * job.SourceFps : 0);
                         await ctx.RunHandBrakeAsync(hbSpec).ConfigureAwait(false);
                     },
                     FileName: Path.GetFileName(file),
@@ -2488,6 +2661,7 @@ public sealed class VideoPage : UserControl
             }
             else
             {
+                var cmdStr = Runner.FormatCommandLine(Tools.HasFfmpeg ? Tools.Ffmpeg : "ffmpeg", Cmd.VideoFirstStage(job));
                 specs.Add(new QueueJobSpec(
                     title,
                     async ctx =>
@@ -2495,10 +2669,12 @@ public sealed class VideoPage : UserControl
                         var mi = await Ff.ProbeAsync(file, ctx.Token).ConfigureAwait(false);
                         job.SourceDuration = mi?.Duration ?? 0;
                         job.SourceFps = mi?.Video?.Fps ?? 0;
+                        job.SourceAudioBitrateKbps = ExtractSourceAudioBitrateKbps(mi, job.AudioTrackIndex);
                         if (embedSub && string.IsNullOrEmpty(job.SubtitleFile) && mi is { Subs.Count: > 0 })
                             job.SubtitleTrackIndex = 0;
-                        ctx.ExpectedSeconds = job.SourceDuration;
-                        ctx.ExpectedFrames = job.SourceDuration > 0 && job.SourceFps > 0 ? job.SourceDuration * job.SourceFps : 0;
+                        var expSec = job.EndSeconds > job.StartSeconds ? job.EndSeconds - job.StartSeconds : job.SourceDuration;
+                        ctx.ExpectedSeconds = expSec;
+                        ctx.ExpectedFrames = job.FrameCount > 0 ? job.FrameCount : (expSec > 0 && job.SourceFps > 0 ? expSec * job.SourceFps : 0);
                         await ctx.RunVideoJobAsync(job).ConfigureAwait(false);
                     },
                     FileName: Path.GetFileName(file),
@@ -2517,38 +2693,75 @@ public sealed class VideoPage : UserControl
         var mediaOnly = list.Where(Pick.IsMediaFile).ToList();
         var candidates = mediaOnly.Count > 0 ? mediaOnly : list;
         if (candidates.Count == 0) return;
-        // Hash-based dedupe: a plain _batch.Any(...) per file would make adding N files O(N²).
+        // Hash-based dedupe + batched CollectionChanged suppression: adding 500 files updates UI once.
         var seen = new HashSet<string>(_batch, StringComparer.OrdinalIgnoreCase);
-        foreach (var f in candidates)
+        _suppressBatchEvents = true;
+        try
         {
-            if (seen.Add(f)) _batch.Add(f);
+            foreach (var f in candidates)
+            {
+                if (seen.Add(f)) _batch.Add(f);
+            }
         }
+        finally { _suppressBatchEvents = false; }
         UpdateBatchUi();
     }
 
-    private UIElement CreateBatchRow(string path)
+    private VideoBatchRow AcquireBatchRow(string path)
     {
-        var row = new Grid { ColumnSpacing = 6, Height = 34, Padding = new Thickness(12, 0, 8, 0) };
-        row.ColumnDefinitions.Add(new ColumnDefinition { Width = Ui.Star() });
-        row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-
-        var name = Ui.Label(Path.GetFileName(path));
-        name.TextTrimming = TextTrimming.CharacterEllipsis;
-        ToolTipService.SetToolTip(name, path);
-
-        var up = Ui.IconBtn("\uE74A", "上移", 24, 10);
-        up.Click += (_, _) => MoveBatchItem(path, -1);
-        var down = Ui.IconBtn("\uE74B", "下移", 24, 10);
-        down.Click += (_, _) => MoveBatchItem(path, +1);
-        var del = Ui.IconBtn("\uE711", "移除", 24, 10);
-        del.Click += (_, _) => _batch.Remove(path);
-
-        var actions = Ui.HStack(2, up, down, del);
-        Grid.SetColumn(name, 0);
-        Grid.SetColumn(actions, 1);
-        row.Children.Add(name);
-        row.Children.Add(actions);
+        var row = _batchRowPool.Count > 0 ? _batchRowPool.Pop() : new VideoBatchRow(this);
+        row.Bind(path);
         return row;
+    }
+
+    private void ReleaseBatchRow(VideoBatchRow row)
+    {
+        row.Unbind();
+        if (_batchRowPool.Count < 48) _batchRowPool.Push(row);
+    }
+
+    private sealed class VideoBatchRow : Grid
+    {
+        private readonly TextBlock _name;
+        private string _path = "";
+
+        public VideoBatchRow(VideoPage page)
+        {
+            ColumnSpacing = 6;
+            Height = 34;
+            Padding = new Thickness(12, 0, 8, 0);
+            ColumnDefinitions.Add(new ColumnDefinition { Width = Ui.Star() });
+            ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            _name = new TextBlock
+            {
+                FontFamily = S.UiFont,
+                FontSize = S.FontSize,
+                VerticalAlignment = VerticalAlignment.Center,
+                TextTrimming = TextTrimming.CharacterEllipsis,
+            };
+            var up = Ui.IconBtn("\uE74A", "上移", 24, 10);
+            up.Click += (_, _) => { if (_path.Length > 0) page.MoveBatchItem(_path, -1); };
+            var down = Ui.IconBtn("\uE74B", "下移", 24, 10);
+            down.Click += (_, _) => { if (_path.Length > 0) page.MoveBatchItem(_path, +1); };
+            var del = Ui.IconBtn("\uE711", "移除", 24, 10);
+            del.Click += (_, _) => { if (_path.Length > 0) page._batch.Remove(_path); };
+
+            var actions = Ui.HStack(2, up, down, del);
+            SetColumn(_name, 0);
+            SetColumn(actions, 1);
+            Children.Add(_name);
+            Children.Add(actions);
+        }
+
+        public void Bind(string path)
+        {
+            _path = path;
+            _name.Text = Path.GetFileName(path);
+            ToolTipService.SetToolTip(_name, path);
+        }
+
+        public void Unbind() => _path = "";
     }
 
     private void MoveBatchItem(string path, int delta)
@@ -2566,8 +2779,12 @@ public sealed class VideoPage : UserControl
         private readonly WeakReference<VideoPage> _owner;
         public BatchRowFactory(VideoPage owner) => _owner = new WeakReference<VideoPage>(owner);
         public UIElement GetElement(ElementFactoryGetArgs args) =>
-            _owner.TryGetTarget(out var owner) ? owner.CreateBatchRow(args.Data as string ?? "") : new Border();
-        public void RecycleElement(ElementFactoryRecycleArgs args) { }
+            _owner.TryGetTarget(out var owner) ? owner.AcquireBatchRow(args.Data as string ?? "") : new Border();
+        public void RecycleElement(ElementFactoryRecycleArgs args)
+        {
+            if (args.Element is VideoBatchRow row && _owner.TryGetTarget(out var owner))
+                owner.ReleaseBatchRow(row);
+        }
     }
 
     private static void SelectItem(ComboBox box, IReadOnlyList<string> items, string? value)
@@ -2580,6 +2797,7 @@ public sealed class VideoPage : UserControl
 
     private void Persist()
     {
+        _isDirty = false;
         var s = App.Settings;
         s.LastPresetName = _activePreset?.Name ?? "";
         s.VideoEngine = CurrentEngine;

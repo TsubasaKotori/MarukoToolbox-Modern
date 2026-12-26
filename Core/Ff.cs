@@ -61,11 +61,16 @@ public sealed class StreamInfo
         {
             if (BitDepth > 0) return BitDepth;
             if (BitsPerSample > 0) return BitsPerSample;
-            var p = PixelFormat ?? "";
-            if (p.Contains("12", StringComparison.Ordinal)) return 12;
-            if (p.Contains("10", StringComparison.Ordinal)) return 10;
-            if (p.Contains("16", StringComparison.Ordinal)) return 16;
-            return p.Length > 0 ? 8 : 0;
+            var p = (PixelFormat ?? "").ToLowerInvariant();
+            if (p.Length == 0) return 0;
+            if (p.Contains("16le", StringComparison.Ordinal) || p.Contains("16be", StringComparison.Ordinal) ||
+                p.Contains("p16", StringComparison.Ordinal) || p.Contains("16b", StringComparison.Ordinal)) return 16;
+            if (p.Contains("12le", StringComparison.Ordinal) || p.Contains("12be", StringComparison.Ordinal) ||
+                p.Contains("p12", StringComparison.Ordinal) || p.Contains("12b", StringComparison.Ordinal)) return 12;
+            if (p.Contains("10le", StringComparison.Ordinal) || p.Contains("10be", StringComparison.Ordinal) ||
+                p.Contains("p010", StringComparison.Ordinal) || p.Contains("p210", StringComparison.Ordinal) ||
+                p.Contains("p410", StringComparison.Ordinal) || p.Contains("10b", StringComparison.Ordinal)) return 10;
+            return 8;
         }
     }
 
@@ -430,6 +435,8 @@ public static class Ff
         var scaleExpr = $"scale='min({maxWidth},iw)':-2";
         var vf = !string.IsNullOrWhiteSpace(extraFilter) ? extraFilter + "," + scaleExpr : scaleExpr;
 
+        bool hasFrameTrim = !string.IsNullOrWhiteSpace(extraFilter) &&
+            extraFilter.Contains("trim=", StringComparison.OrdinalIgnoreCase);
         bool preserveTimestampsForSubs = seconds > 0 &&
             !string.IsNullOrWhiteSpace(extraFilter) &&
             (extraFilter.Contains("subtitles=", StringComparison.OrdinalIgnoreCase) ||
@@ -439,10 +446,13 @@ public static class Ff
         var args = new List<string>
         {
             "-y", "-hide_banner", "-loglevel", "error", "-nostdin",
-            "-ss", secText,
         };
-        if (preserveTimestampsForSubs)
-            args.Add("-copyts");
+        if (!hasFrameTrim)
+        {
+            args.AddRange(new[] { "-ss", secText });
+            if (preserveTimestampsForSubs)
+                args.Add("-copyts");
+        }
         args.AddRange(new[] { "-i", file });
 
         if (!string.IsNullOrWhiteSpace(watermarkPath))
@@ -490,9 +500,21 @@ public static class Ff
         try
         {
             var (code, _, _) = await Runner.CaptureAsync(Tools.Ffmpeg, args, ct, 12_000).ConfigureAwait(false);
-            return code == 0 && File.Exists(outPng) ? outPng : null;
+            if (code == 0 && File.Exists(outPng) && new FileInfo(outPng).Length > 0)
+                return outPng;
+            try { if (File.Exists(outPng)) File.Delete(outPng); } catch { }
+            return null;
         }
-        catch { return null; }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            try { if (File.Exists(outPng)) File.Delete(outPng); } catch { }
+            throw;
+        }
+        catch
+        {
+            try { if (File.Exists(outPng)) File.Delete(outPng); } catch { }
+            return null;
+        }
     }
 
     private static readonly Regex CropRegex = new(@"crop=(\d+:\d+:\d+:\d+)", RegexOptions.Compiled);
@@ -508,6 +530,7 @@ public static class Ff
         var counts = new Dictionary<string, int>();
         foreach (var sec in points)
         {
+            ct.ThrowIfCancellationRequested();
             var args = new List<string>
             {
                 "-hide_banner", "-nostdin",
@@ -526,6 +549,7 @@ public static class Ff
                     counts[val] = counts.GetValueOrDefault(val) + 1;
                 }
             }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
             catch { }
         }
         return counts.OrderByDescending(kv => kv.Value).Select(kv => kv.Key).FirstOrDefault();
@@ -647,8 +671,11 @@ public static class MediaInfoNative
 
     private static void ReleaseLocked()
     {
-        if (_lib == IntPtr.Zero) return;
-        try { NativeLibrary.Free(_lib); } catch { }
-        _lib = IntPtr.Zero;
+        if (_lib != IntPtr.Zero)
+        {
+            try { NativeLibrary.Free(_lib); } catch { }
+            _lib = IntPtr.Zero;
+        }
+        _libPath = null;
     }
 }

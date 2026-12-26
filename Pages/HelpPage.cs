@@ -48,9 +48,13 @@ public sealed class HelpPage : UserControl
         rescanBtn.Click += async (_, _) =>
         {
             rescanBtn.IsEnabled = false;
-            await Encoders.ScanAsync(force: true);
-            RefreshDiagnostics();
-            rescanBtn.IsEnabled = true;
+            try
+            {
+                await Encoders.ScanAsync(force: true);
+                RefreshDiagnostics();
+            }
+            catch { }
+            finally { rescanBtn.IsEnabled = true; }
         };
 
         var creditsText = L.IsEnglish
@@ -131,7 +135,7 @@ public sealed class HelpPage : UserControl
         var text =
             $"FFmpeg       : {(Tools.HasFfmpeg ? (string.IsNullOrEmpty(Encoders.FfmpegVersion) ? Tools.Ffmpeg : Encoders.FfmpegVersion) : L.T("未安装"))}\n" +
             $"FFprobe      : {Flag(Tools.HasFfprobe, Tools.Ffprobe)}\n" +
-            $"Player       : {Flag(!string.IsNullOrEmpty(Tools.Player), Tools.Player)}\n" +
+            $"Player       : {Flag(Tools.HasPlayer, Tools.Player)}\n" +
             $"MKVToolNix   : {Flag(Tools.HasMkvMerge, Tools.MkvMerge)}\n" +
             $"HandBrakeCLI : {Flag(Tools.HasHandBrakeCli, Tools.HandBrakeCli)}\n" +
             $"MediaInfo.dll: {Flag(Tools.HasMediaInfoDll, Tools.MediaInfoDll)}\n" +

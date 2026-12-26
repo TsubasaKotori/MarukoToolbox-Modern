@@ -25,7 +25,8 @@ public readonly record struct PresetSnapshot(
     string AudioMode,
     int AudioBitrate,
     bool HdrToSdr,
-    bool Deinterlace);
+    bool Deinterlace,
+    string ExtraVideoParams = "");
 
 public sealed class EncodingPreset
 {
@@ -129,7 +130,7 @@ public sealed class EncodingPreset
         if (!string.Equals(snap.Container, Container, StringComparison.OrdinalIgnoreCase)) return false;
         if (!string.Equals(snap.RateMode, RateMode, StringComparison.OrdinalIgnoreCase)) return false;
 
-        switch (RateMode)
+        switch ((RateMode ?? "quality").Trim().ToLowerInvariant())
         {
             case "quality":
                 if (Math.Abs(snap.Quality - Quality) > 0.01) return false;
@@ -161,6 +162,8 @@ public sealed class EncodingPreset
 
         if (snap.HdrToSdr != HdrToSdr) return false;
         if (snap.Deinterlace != Deinterlace) return false;
+        if (!string.Equals((snap.ExtraVideoParams ?? "").Trim(), (ExtraVideoParams ?? "").Trim(), StringComparison.Ordinal))
+            return false;
 
         return true;
     }
@@ -185,9 +188,12 @@ public sealed class EncodingPreset
         "qsv_h265" => "QSV HEVC",
         "qsv_h265_10bit" => "QSV HEVC 10bit",
         "qsv_av1" => "QSV AV1",
+        "qsv_av1_10bit" => "QSV AV1 10bit",
         "amf_h264" => "AMF H.264",
         "amf_h265" => "AMF HEVC",
+        "amf_h265_10bit" => "AMF HEVC 10bit",
         "amf_av1" => "AMF AV1",
+        "amf_av1_10bit" => "AMF AV1 10bit",
         _ => enc.Id,
     };
 }
@@ -430,13 +436,34 @@ public static class Presets
         return removed;
     }
 
+    private static readonly object SaveGate = new();
+
     private static void SaveCustomList(List<EncodingPreset> list)
     {
+        string? tmpPath = null;
         try
         {
-            Directory.CreateDirectory(AppPaths.DataDir);
-            File.WriteAllText(CustomPresetsPath, JsonSerializer.Serialize(list, JsonOpts));
+            lock (SaveGate)
+            {
+                Directory.CreateDirectory(AppPaths.DataDir);
+                var payload = JsonSerializer.Serialize(list, JsonOpts);
+                tmpPath = $"{CustomPresetsPath}.{Environment.ProcessId}.{Guid.NewGuid().ToString("N")[..6]}.tmp";
+                var bytes = System.Text.Encoding.UTF8.GetBytes(payload);
+                using (var fs = new FileStream(tmpPath, FileMode.CreateNew, FileAccess.Write, FileShare.None, 4096, FileOptions.WriteThrough))
+                {
+                    fs.Write(bytes, 0, bytes.Length);
+                    fs.Flush(flushToDisk: true);
+                }
+                File.Move(tmpPath, CustomPresetsPath, overwrite: true);
+                tmpPath = null;
+            }
         }
-        catch { }
+        catch
+        {
+            if (tmpPath != null)
+            {
+                try { if (File.Exists(tmpPath)) File.Delete(tmpPath); } catch { }
+            }
+        }
     }
 }

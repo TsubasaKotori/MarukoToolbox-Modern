@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using System.Text.Json;
+using System.Threading.Tasks;
 
 namespace MarukoToolbox.Core;
 
@@ -122,9 +123,13 @@ public sealed class AppSettings
     public static Action<string>? DiagnosticsLogger { get; set; }
 
     private static readonly object SaveGate = new();
+    private static readonly object PendingSaveGate = new();
+    private static string? _pendingPayload;
+    private static Task _saveWorker = Task.CompletedTask;
 
     public static AppSettings Load()
     {
+        FlushPendingSaves();
         try
         {
             if (File.Exists(FilePath))
@@ -133,7 +138,7 @@ public sealed class AppSettings
                 var s = JsonSerializer.Deserialize<AppSettings>(json, JsonOpts);
                 if (s != null)
                 {
-                    s.Normalize();
+                    s.Normalize(migrateLegacy: true);
                     return s;
                 }
                 DiagnosticsLogger?.Invoke("AppSettings.Load: settings.json deserialized to null; using defaults.");
@@ -152,7 +157,9 @@ public sealed class AppSettings
         return new AppSettings();
     }
 
-    public void Normalize()
+    public void Normalize() => Normalize(migrateLegacy: false);
+
+    private void Normalize(bool migrateLegacy)
     {
         VideoEngine = VideoEngine is "handbrake" ? "handbrake" : "ffmpeg";
         if (string.IsNullOrWhiteSpace(FfmpegDownloadSource)) FfmpegDownloadSource = "gyan";
@@ -165,20 +172,63 @@ public sealed class AppSettings
         if (TargetSizeMb <= 0) TargetSizeMb = 25;
         if (FpsNumA <= 0) FpsNumA = 24000;
         if (FpsNumB <= 0) FpsNumB = 1001;
-        if (ShutdownWhenDone && PostJobAction == "none") PostJobAction = "shutdown";
+        if (migrateLegacy && ShutdownWhenDone && PostJobAction == "none")
+            PostJobAction = "shutdown";
     }
 
+    /// <summary>
+    /// Snapshots settings immediately in memory and queues an atomic write-through save on a background
+    /// writer so UI interactions never block on disk flushes. Rapid consecutive saves coalesce cleanly.
+    /// </summary>
     public void Save()
+    {
+        string payload;
+        lock (SaveGate)
+        {
+            ShutdownWhenDone = PostJobAction == "shutdown";
+            Normalize(migrateLegacy: false);
+            payload = JsonSerializer.Serialize(this, JsonOpts);
+        }
+
+        lock (PendingSaveGate)
+        {
+            _pendingPayload = payload;
+            if (_saveWorker.IsCompleted)
+                _saveWorker = Task.Run(DrainPendingSaves);
+        }
+    }
+
+    /// <summary>Synchronously flushes any queued background settings writes (called on app exit and before Load).</summary>
+    public static void FlushPendingSaves()
+    {
+        Task worker;
+        lock (PendingSaveGate) worker = _saveWorker;
+        try { worker.GetAwaiter().GetResult(); } catch { }
+    }
+
+    private static void DrainPendingSaves()
+    {
+        while (true)
+        {
+            string? payload;
+            lock (PendingSaveGate)
+            {
+                payload = _pendingPayload;
+                _pendingPayload = null;
+                if (payload == null) return;
+            }
+            WritePayloadAtomically(payload);
+        }
+    }
+
+    private static void WritePayloadAtomically(string payload)
     {
         string? tmpPath = null;
         try
         {
             lock (SaveGate)
             {
-                Normalize();
-                ShutdownWhenDone = PostJobAction == "shutdown";
                 Directory.CreateDirectory(Dir);
-                var payload = JsonSerializer.Serialize(this, JsonOpts);
                 tmpPath = $"{FilePath}.{Environment.ProcessId}.{Guid.NewGuid().ToString("N")[..6]}.tmp";
                 var bytes = System.Text.Encoding.UTF8.GetBytes(payload);
                 using (var fs = new FileStream(tmpPath, FileMode.CreateNew, FileAccess.Write, FileShare.None, 4096, FileOptions.WriteThrough))

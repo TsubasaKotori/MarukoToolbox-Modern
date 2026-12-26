@@ -59,6 +59,8 @@ public sealed class MuxPage : UserControl
 
     private bool _syncTrackEditor;
     private bool _isBatchMode;
+    private bool _suppressBatchEvents;
+    private bool _unloaded;
     private string _statusNote = "";
     private ToggleButton? _muxModeBtn;
     private ToggleButton? _batchModeBtn;
@@ -70,14 +72,43 @@ public sealed class MuxPage : UserControl
     private Grid? _fileHost;
     private Grid? _optionsHost;
     private Button? _startBtn;
+    private TextBlock? _trackMetaHint;
     private bool _subscribed;
+    private Microsoft.UI.Dispatching.DispatcherQueueTimer? _cmdPreviewTimer;
+    private readonly Stack<MuxBatchRow> _batchRowPool = new();
 
     public MuxPage()
     {
         Build();
         SubscribeEvents();
+        EnsureTimers();
         Loaded += OnLoaded;
         Unloaded += OnUnloaded;
+    }
+
+    private void EnsureTimers()
+    {
+        if (_cmdPreviewTimer == null)
+        {
+            _cmdPreviewTimer = DispatcherQueue.CreateTimer();
+            _cmdPreviewTimer.Interval = TimeSpan.FromMilliseconds(150);
+            _cmdPreviewTimer.IsRepeating = false;
+            _cmdPreviewTimer.Tick += OnCmdPreviewTick;
+        }
+    }
+
+    private void OnCmdPreviewTick(Microsoft.UI.Dispatching.DispatcherQueueTimer sender, object args)
+    {
+        if (!_unloaded && _cmdPreviewCard?.Visibility == Visibility.Visible)
+            UpdateCommandPreview();
+    }
+
+    private void ScheduleCommandPreview()
+    {
+        if (_cmdPreviewCard?.Visibility != Visibility.Visible) return;
+        EnsureTimers();
+        _cmdPreviewTimer!.Stop();
+        _cmdPreviewTimer.Start();
     }
 
     private void SubscribeEvents()
@@ -90,6 +121,8 @@ public sealed class MuxPage : UserControl
 
     private void OnLoaded(object sender, RoutedEventArgs e)
     {
+        _unloaded = false;
+        EnsureTimers();
         // The repeater subscribes to the AppState-owned ObservableCollection through ItemsSource;
         // re-attach it on load and detach it on Unloaded so a discarded page is not kept alive.
         _batchRows.ItemsSource = _batch;
@@ -100,7 +133,21 @@ public sealed class MuxPage : UserControl
 
     private void OnUnloaded(object sender, RoutedEventArgs e)
     {
+        _unloaded = true;
+        if (_cmdPreviewTimer != null)
+        {
+            _cmdPreviewTimer.Stop();
+            _cmdPreviewTimer.Tick -= OnCmdPreviewTick;
+            _cmdPreviewTimer = null;
+        }
+        var outDir = _batchOut.Text.Trim();
+        if (!string.Equals(outDir, App.Settings.MuxOutputDir, StringComparison.Ordinal))
+        {
+            App.Settings.MuxOutputDir = outDir;
+            App.Settings.Save();
+        }
         _batchRows.ItemsSource = null;
+        _batchRowPool.Clear();
         if (!_subscribed) return;
         _subscribed = false;
         _batch.CollectionChanged -= OnBatchCollectionChanged;
@@ -109,11 +156,16 @@ public sealed class MuxPage : UserControl
 
     private void OnExternalMuxFiles(IReadOnlyList<string> files) => DispatcherQueue.TryEnqueue(() =>
     {
+        if (_unloaded || !_subscribed) return;
         if (_isBatchMode) AddBatchFiles(files);
         else foreach (var f in files) AddTrackByPath(f);
     });
 
-    private void OnBatchCollectionChanged(object? sender, NotifyCollectionChangedEventArgs e) => UpdateBatchUi();
+    private void OnBatchCollectionChanged(object? sender, NotifyCollectionChangedEventArgs e)
+    {
+        if (_suppressBatchEvents) return;
+        UpdateBatchUi();
+    }
 
     private void Build()
     {
@@ -188,7 +240,7 @@ public sealed class MuxPage : UserControl
         var delTrack = Ui.IconBtn("\uE711", "移除", 30, 11);
 
         addVid.Click += async (_, _) => { foreach (var f in await Pick.FilesAsync(Pick.MediaFilters)) AddTrack(f, "video"); };
-        addAud.Click += async (_, _) => { foreach (var f in await Pick.FilesAsync(Pick.AudioFilters)) AddTrack(f, "audio"); };
+        addAud.Click += async (_, _) => { foreach (var f in await Pick.FilesAsync(Pick.AudioFilters.Concat(Pick.MediaFilters))) AddTrack(f, "audio"); };
         addSub.Click += async (_, _) => { foreach (var f in await Pick.FilesAsync(Pick.SubFilters)) AddTrack(f, "subtitle"); };
         upBtn.Click += (_, _) => MoveSelectedTrack(-1);
         downBtn.Click += (_, _) => MoveSelectedTrack(+1);
@@ -222,7 +274,9 @@ public sealed class MuxPage : UserControl
         }, "拖放轨道文件");
 
         double lbl = L.IsEnglish ? 96 : 68;
+        _trackMetaHint = Ui.Hint("选中一条轨道后可编辑语言、标题、延迟与默认轨");
         var trackMetaPanel = Ui.VStack(6,
+            _trackMetaHint,
             Ui.Row(8,
                 (Ui.Px(lbl), Ui.Label("语言代码")), (Ui.Px(120), _langBox),
                 (Ui.Px(12), new Border()),
@@ -337,8 +391,9 @@ public sealed class MuxPage : UserControl
         {
             var fmt = _container.SelectedItem as string ?? "mp4";
             st.MuxContainer = fmt;
-            if (!string.IsNullOrWhiteSpace(_outRow.Text))
-                _outRow.Text = Cmd.ChangeExt(_outRow.Text, "." + fmt);
+            var rawOut = Cmd.NormalizePath(_outRow.Text);
+            if (!string.IsNullOrEmpty(rawOut) && !rawOut.EndsWith('\\') && !rawOut.EndsWith('/') && !Directory.Exists(rawOut))
+                _outRow.Text = Cmd.ChangeExt(rawOut, "." + fmt);
             UpdateMkvMergeState();
             _statusNote = "";
             UpdateSummary();
@@ -382,6 +437,7 @@ public sealed class MuxPage : UserControl
                 UpdateSummary();
             }
         };
+        _batchOut.Box.TextChanged += (_, _) => UpdateSummary();
         _batchOut.Box.LostFocus += (_, _) =>
         {
             var v = _batchOut.Text.Trim();
@@ -594,7 +650,9 @@ public sealed class MuxPage : UserControl
             var fmt = _container.SelectedItem as string ?? "mp4";
             _outRow.Text = Cmd.OutputIn(path, "_mux", "." + fmt, "", TaskQueue.Current.GetReservedOutputPaths());
         }
-        _statusNote = "";
+        _statusNote = kind == "video" && _tracks.All(t => t.Kind != "audio")
+            ? L.T("已添加视频轨（注意：多轨封装只保留视频流，如需保留原音轨请再点「添加音频」选同一文件）")
+            : "";
         RefreshTrackListUi();
         _trackList.SelectedIndex = _tracks.Count - 1;
         UpdateSummary();
@@ -611,12 +669,20 @@ public sealed class MuxPage : UserControl
         UpdateSummary();
     }
 
+    private static TextBlock CreateTrackItemText(MuxTrackItemState t) => new()
+    {
+        Text = t.DisplayName,
+        FontFamily = S.UiFont,
+        FontSize = S.FontSize,
+        TextTrimming = TextTrimming.CharacterEllipsis,
+    };
+
     private void RefreshTrackListUi()
     {
         var sel = _trackList.SelectedIndex;
         _trackList.Items.Clear();
         foreach (var t in _tracks)
-            _trackList.Items.Add(t.DisplayName);
+            _trackList.Items.Add(CreateTrackItemText(t));
         if (sel >= 0 && sel < _trackList.Items.Count) _trackList.SelectedIndex = sel;
         if (_trackHint != null) _trackHint.Visibility = _tracks.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         LoadSelectedTrackMeta();
@@ -626,6 +692,8 @@ public sealed class MuxPage : UserControl
     {
         bool hasSelection = _trackList.SelectedIndex >= 0 && _trackList.SelectedIndex < _tracks.Count;
         if (_trackMetaPanel != null) _trackMetaPanel.Opacity = hasSelection ? 1 : 0.45;
+        if (_trackMetaHint != null)
+            _trackMetaHint.Visibility = _tracks.Count > 0 && !hasSelection ? Visibility.Visible : Visibility.Collapsed;
         _langBox.IsEnabled = hasSelection;
         _titleBox.IsEnabled = hasSelection;
         _delayBox.IsEnabled = hasSelection;
@@ -659,8 +727,10 @@ public sealed class MuxPage : UserControl
         t.Title = _titleBox.Text.Trim();
         t.DelaySeconds = Ui.Val(_delayBox);
         t.IsDefault = _defaultChk.IsChecked == true;
-        _trackList.Items[idx] = t.DisplayName;
-        _trackList.SelectedIndex = idx;
+        // Mutate the item TextBlock in place instead of replacing _trackList.Items[idx],
+        // so ListView.SelectedIndex never flips to -1 and active TextBoxes never lose focus/caret.
+        if (idx < _trackList.Items.Count && _trackList.Items[idx] is TextBlock tb)
+            tb.Text = t.DisplayName;
         UpdateSummary();
     }
 
@@ -669,35 +739,77 @@ public sealed class MuxPage : UserControl
         var list = files.Where(f => !string.IsNullOrWhiteSpace(f)).ToList();
         var mediaOnly = list.Where(Pick.IsMediaFile).ToList();
         var candidates = mediaOnly.Count > 0 ? mediaOnly : list;
+        if (candidates.Count == 0) return;
+
+        var seen = new HashSet<string>(_batch, StringComparer.OrdinalIgnoreCase);
         bool added = false;
-        foreach (var f in candidates)
+        _suppressBatchEvents = true;
+        try
         {
-            if (_batch.Any(b => string.Equals(b, f, StringComparison.OrdinalIgnoreCase))) continue;
-            _batch.Add(f);
-            added = true;
+            foreach (var f in candidates)
+            {
+                if (seen.Add(f))
+                {
+                    _batch.Add(f);
+                    added = true;
+                }
+            }
         }
+        finally { _suppressBatchEvents = false; }
         if (added) _statusNote = "";
         UpdateBatchUi();
     }
 
-    private UIElement CreateBatchRow(string path)
+    private MuxBatchRow AcquireBatchRow(string path)
     {
-        var row = new Grid { ColumnSpacing = 8, Height = 34, Padding = new Thickness(12, 0, 8, 0) };
-        row.ColumnDefinitions.Add(new ColumnDefinition { Width = Ui.Star() });
-        row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-
-        var name = Ui.Label(Path.GetFileName(path));
-        name.TextTrimming = TextTrimming.CharacterEllipsis;
-        ToolTipService.SetToolTip(name, path);
-
-        var del = Ui.IconBtn("\uE711", "移除", 24, 10);
-        del.Click += (_, _) => _batch.Remove(path);
-
-        Grid.SetColumn(name, 0);
-        Grid.SetColumn(del, 1);
-        row.Children.Add(name);
-        row.Children.Add(del);
+        var row = _batchRowPool.Count > 0 ? _batchRowPool.Pop() : new MuxBatchRow(this);
+        row.Bind(path);
         return row;
+    }
+
+    private void ReleaseBatchRow(MuxBatchRow row)
+    {
+        row.Unbind();
+        if (_batchRowPool.Count < 48) _batchRowPool.Push(row);
+    }
+
+    private sealed class MuxBatchRow : Grid
+    {
+        private readonly TextBlock _name;
+        private string _path = "";
+
+        public MuxBatchRow(MuxPage page)
+        {
+            ColumnSpacing = 8;
+            Height = 34;
+            Padding = new Thickness(12, 0, 8, 0);
+            ColumnDefinitions.Add(new ColumnDefinition { Width = Ui.Star() });
+            ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            _name = new TextBlock
+            {
+                FontFamily = S.UiFont,
+                FontSize = S.FontSize,
+                VerticalAlignment = VerticalAlignment.Center,
+                TextTrimming = TextTrimming.CharacterEllipsis,
+            };
+            var del = Ui.IconBtn("\uE711", "移除", 24, 10);
+            del.Click += (_, _) => { if (_path.Length > 0) page._batch.Remove(_path); };
+
+            SetColumn(_name, 0);
+            SetColumn(del, 1);
+            Children.Add(_name);
+            Children.Add(del);
+        }
+
+        public void Bind(string path)
+        {
+            _path = path;
+            _name.Text = Path.GetFileName(path);
+            ToolTipService.SetToolTip(_name, path);
+        }
+
+        public void Unbind() => _path = "";
     }
 
     private sealed class BatchRowFactory : IElementFactory
@@ -707,8 +819,12 @@ public sealed class MuxPage : UserControl
         private readonly WeakReference<MuxPage> _owner;
         public BatchRowFactory(MuxPage owner) => _owner = new WeakReference<MuxPage>(owner);
         public UIElement GetElement(ElementFactoryGetArgs args) =>
-            _owner.TryGetTarget(out var owner) ? owner.CreateBatchRow(args.Data as string ?? "") : new Border();
-        public void RecycleElement(ElementFactoryRecycleArgs args) { }
+            _owner.TryGetTarget(out var owner) ? owner.AcquireBatchRow(args.Data as string ?? "") : new Border();
+        public void RecycleElement(ElementFactoryRecycleArgs args)
+        {
+            if (args.Element is MuxBatchRow row && _owner.TryGetTarget(out var owner))
+                owner.ReleaseBatchRow(row);
+        }
     }
 
     private void UpdateSummary()
@@ -716,7 +832,7 @@ public sealed class MuxPage : UserControl
         if (!string.IsNullOrEmpty(_statusNote))
         {
             _summary.Text = _statusNote;
-            if (_cmdPreviewCard?.Visibility == Visibility.Visible) UpdateCommandPreview();
+            if (_cmdPreviewCard?.Visibility == Visibility.Visible) ScheduleCommandPreview();
             return;
         }
 
@@ -733,7 +849,7 @@ public sealed class MuxPage : UserControl
             var engine = useMkvMerge ? "mkvmerge" : "FFmpeg";
             _summary.Text = L.F("[{0}] {1} 条轨道 · .{2}", "[{0}] {1} tracks · .{2}", engine, _tracks.Count, fmt);
         }
-        if (_cmdPreviewCard?.Visibility == Visibility.Visible) UpdateCommandPreview();
+        if (_cmdPreviewCard?.Visibility == Visibility.Visible) ScheduleCommandPreview();
     }
 
     private void UpdateCommandPreview()
@@ -778,8 +894,21 @@ public sealed class MuxPage : UserControl
 
     private async void OnStartAction(object sender, RoutedEventArgs e)
     {
-        if (_isBatchMode) OnBatchRemux();
-        else await OnMuxAsync();
+        var btn = sender as Button ?? _startBtn;
+        if (btn != null)
+        {
+            if (!btn.IsEnabled) return;
+            btn.IsEnabled = false;
+        }
+        try
+        {
+            if (_isBatchMode) OnBatchRemux();
+            else await OnMuxAsync();
+        }
+        finally
+        {
+            if (btn != null) btn.IsEnabled = true;
+        }
     }
 
     private async Task OnMuxAsync()
@@ -848,6 +977,7 @@ public sealed class MuxPage : UserControl
             TaskQueue.Current.Enqueue(
                 L.T("封装") + " (mkvmerge) · " + Path.GetFileName(output),
                 async ctx => await ctx.RunExternalAsync(Tools.MkvMerge, args).ConfigureAwait(false),
+                fileName: Path.GetFileName(output),
                 outputPath: output,
                 engineTag: "MKVToolNix",
                 commandPreview: Runner.FormatCommandLine(Tools.MkvMerge, args),
@@ -865,6 +995,7 @@ public sealed class MuxPage : UserControl
                     ctx.ExpectedSeconds = mi?.Duration ?? 0;
                     await ctx.RunFfmpegAsync(args).ConfigureAwait(false);
                 },
+                fileName: Path.GetFileName(output),
                 outputPath: output,
                 engineTag: "FFmpeg",
                 commandPreview: Runner.FormatCommandLine(Tools.HasFfmpeg ? Tools.Ffmpeg : "ffmpeg", args),
@@ -904,12 +1035,15 @@ public sealed class MuxPage : UserControl
                     ctx.ExpectedSeconds = mi?.Duration ?? 0;
                     await ctx.RunFfmpegAsync(args).ConfigureAwait(false);
                 },
+                FileName: Path.GetFileName(file),
                 OutputPath: output,
                 EngineTag: "FFmpeg",
                 CommandPreview: Runner.FormatCommandLine(Tools.HasFfmpeg ? Tools.Ffmpeg : "ffmpeg", args)));
         }
         TaskQueue.Current.EnqueueRange(specs, openWindow: true);
-        _statusNote = L.F("已加入批量封装队列：{0} 个文件", "Queued {0} remux jobs", files.Length);
+        _statusNote = toAac && format == "webm"
+            ? L.T("WebM 容器不支持 AAC，批量换封装已自动改为 Opus 音频。")
+            : L.F("已加入批量封装队列：{0} 个文件", "Queued {0} remux jobs", files.Length);
         UpdateSummary();
     }
 }

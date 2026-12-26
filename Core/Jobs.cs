@@ -2,9 +2,11 @@ using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -53,8 +55,16 @@ public sealed class JobContext
 
     public double ExpectedSeconds { get; set; }
     public double ExpectedFrames { get; set; }
+    public double ProgressTimeOffsetSeconds { get; set; }
     public double StageOffset { get; set; }
     public double StageScale { get; set; } = 1.0;
+
+    private static readonly Regex HandBrakeProgressRx = new(
+        @"Encoding:\s+task\s+\d+\s+of\s+\d+,\s+(\d+(?:\.\d+)?)\s*%(?:.*?\((\d+(?:\.\d+)?)\s*fps)?(?:.*?ETA\s+(\d+)h(\d+)m(\d+)s)?",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase);
+    private static readonly Regex MkvMergeProgressRx = new(
+        @"^Progress:\s*(\d+)%",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
     public IReadOnlyList<string> RecentLines
     {
@@ -100,10 +110,11 @@ public sealed class JobContext
             onStdout: line =>
             {
                 if (!parser.Feed(line, out var s)) return;
+                double effectiveOutSec = Math.Max(0, s.OutTimeSeconds - ProgressTimeOffsetSeconds);
                 double rawFrac = 0;
                 if (s.IsEnd) rawFrac = 1;
-                else if (ExpectedSeconds > 0 && s.OutTimeSeconds > 0)
-                    rawFrac = Math.Clamp(s.OutTimeSeconds / ExpectedSeconds, 0, 0.999);
+                else if (ExpectedSeconds > 0 && effectiveOutSec > 0)
+                    rawFrac = Math.Clamp(effectiveOutSec / ExpectedSeconds, 0, 0.999);
                 else if (ExpectedFrames > 0 && s.Frame > 0)
                     rawFrac = Math.Clamp(s.Frame / ExpectedFrames, 0, 0.999);
 
@@ -112,10 +123,11 @@ public sealed class JobContext
                 TimeSpan eta = default;
                 if (rawFrac > 0.005 && rawFrac < 1)
                 {
-                    if (s.Speed > 0.01 && ExpectedSeconds > 0 && s.OutTimeSeconds >= 0)
+                    if (s.Speed > 0.01 && ExpectedSeconds > 0 && effectiveOutSec >= 0)
                     {
-                        var remMedia = Math.Max(0, ExpectedSeconds - s.OutTimeSeconds);
-                        eta = TimeSpan.FromSeconds(remMedia / s.Speed);
+                        var remMedia = Math.Max(0, ExpectedSeconds - effectiveOutSec);
+                        var remSec = remMedia / s.Speed;
+                        if (remSec > 0 && remSec < 86400 * 7) eta = TimeSpan.FromSeconds(remSec);
                     }
                     else
                     {
@@ -152,19 +164,57 @@ public sealed class JobContext
     /// <summary>Backward-compatible alias delegating to <see cref="RunFfmpegAsync"/>.</summary>
     public Task RunAsync(IReadOnlyList<string> args) => RunFfmpegAsync(args);
 
-    /// <summary>Runs a generic external executable (e.g. mkvmerge, HandBrakeCLI).</summary>
+    /// <summary>Runs a generic external executable (e.g. mkvmerge, HandBrakeCLI) with structured progress parsing.</summary>
     public async Task RunExternalAsync(string exe, IReadOnlyList<string> args)
     {
         Log("$ " + Runner.FormatCommandLine(exe, args));
         var prio = Runner.ParsePriority(TaskQueue.SettingsProvider?.Invoke().ProcessPriority);
         int code = await Runner.RunAsync(exe, args, line =>
         {
+            if (TryParseExternalProgress(line, out var jp))
+            {
+                Detailed(jp);
+                return;
+            }
             Remember(line);
             Log(line);
         }, Token, priority: prio, controller: Controller).ConfigureAwait(false);
 
         if (code != 0)
             throw new InvalidOperationException(L.F("外部程序返回错误（退出码 {0}）：{1}", "External tool failed (exit code {0}): {1}", code, Tail(2)));
+    }
+
+    internal static bool TryParseExternalProgress(string line, out JobProgress progress)
+    {
+        progress = default;
+        if (string.IsNullOrWhiteSpace(line)) return false;
+
+        var hb = HandBrakeProgressRx.Match(line);
+        if (hb.Success && double.TryParse(hb.Groups[1].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out var pct))
+        {
+            double fps = 0;
+            if (hb.Groups[2].Success)
+                double.TryParse(hb.Groups[2].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out fps);
+            TimeSpan eta = default;
+            if (hb.Groups[3].Success &&
+                int.TryParse(hb.Groups[3].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var hh) &&
+                int.TryParse(hb.Groups[4].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var mm) &&
+                int.TryParse(hb.Groups[5].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var ss))
+            {
+                eta = new TimeSpan(hh, mm, ss);
+            }
+            progress = new JobProgress(Math.Clamp(pct / 100.0, 0, 1), Fps: fps, Eta: eta);
+            return true;
+        }
+
+        var mkv = MkvMergeProgressRx.Match(line.Trim());
+        if (mkv.Success && int.TryParse(mkv.Groups[1].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var mp))
+        {
+            progress = new JobProgress(Math.Clamp(mp / 100.0, 0, 1));
+            return true;
+        }
+
+        return false;
     }
 
     /// <summary>Runs a multi-stage FFmpeg video job with combined progress across passes.</summary>
@@ -176,6 +226,13 @@ public sealed class JobContext
             ownedPassLog = AppPaths.NewTempFile("passlog", ".log");
             job.PassLogFile = ownedPassLog;
         }
+        double seekOffset = 0;
+        if (job.SubtitleMode == "burn")
+        {
+            if (job.StartSeconds > 0) seekOffset = job.StartSeconds;
+            else if (job.StartFrame > 0 && job.SourceFps > 0) seekOffset = job.StartFrame / job.SourceFps;
+        }
+        ProgressTimeOffsetSeconds = seekOffset;
         try
         {
             var stages = Cmd.VideoStages(job);
@@ -198,6 +255,7 @@ public sealed class JobContext
         }
         finally
         {
+            ProgressTimeOffsetSeconds = 0;
             StageOffset = 0;
             StageScale = 1.0;
             if (ownedPassLog != null)
@@ -232,8 +290,12 @@ public sealed class JobContext
     public async Task RunHandBrakeAsync(HbSpec spec)
     {
         var encInfo = Encoders.Resolve(spec.Encoder);
-        bool forceFfmpeg = encInfo.Hardware || HbCatalog.EncoderByName(spec.Encoder)?.Hardware == true;
+        bool requiresFfmpeg = HbCore.RequiresFfmpegFallback(spec);
+        bool forceFfmpeg = encInfo.Hardware || HbCatalog.EncoderByName(spec.Encoder)?.Hardware == true || requiresFfmpeg;
         Exception? engineError = null;
+
+        if (requiresFfmpeg)
+            Log(L.T("检测到 HDR 转 SDR / 裁剪 / 自定义滤镜，将由 FFmpeg 引擎完整执行。"));
 
         if (!forceFfmpeg)
         {
@@ -241,9 +303,10 @@ public sealed class JobContext
             {
                 try
                 {
-                    if (File.Exists(spec.Output)) File.Delete(spec.Output);
+                    var cliArgs = HbCore.BuildCliArgs(spec);
+                    CommandPreviewChanged(Runner.FormatCommandLine(Tools.HandBrakeCli, cliArgs));
                     Log(L.T("使用独立进程 HandBrakeCLI 编码…"));
-                    await RunExternalAsync(Tools.HandBrakeCli, HbCore.BuildCliArgs(spec)).ConfigureAwait(false);
+                    await RunExternalAsync(Tools.HandBrakeCli, cliArgs).ConfigureAwait(false);
                     if (File.Exists(spec.Output) && new FileInfo(spec.Output).Length > 0) return;
                     throw new InvalidOperationException(L.T("没有生成输出文件。"));
                 }
@@ -265,6 +328,7 @@ public sealed class JobContext
             var job = ToVideoJob(spec);
             await RunVideoJobAsync(job).ConfigureAwait(false);
         }
+        catch (OperationCanceledException) when (Token.IsCancellationRequested) { throw; }
         catch (Exception ex)
         {
             throw new InvalidOperationException(DescribeFailure(ex, engineError), ex);
@@ -420,6 +484,7 @@ public sealed class QueueItem : ObservableObject
     internal TaskCompletionSource<JobRunResult> Completion { get; set; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     internal CancellationTokenSource? Cts { get; set; }
     internal ProcessController? Controller { get; set; }
+    internal volatile bool CancelRequested;
 
     public event Action<string>? LogAppended;
 
@@ -666,21 +731,37 @@ public sealed class TaskQueue : ObservableObject
     public void CancelItem(QueueItem item)
     {
         if (!item.IsActive) return;
-        if (item.Status == JobStatus.Pending)
+        bool alreadyClaimed;
+        CancellationTokenSource? cts;
+        ProcessController? ctrl;
+        lock (_gate)
         {
+            alreadyClaimed = _running.Contains(item);
+            item.CancelRequested = true;
+            cts = item.Cts;
+            ctrl = item.Controller;
+        }
+
+        if (!alreadyClaimed && item.Status == JobStatus.Pending)
+        {
+            var completion = item.Completion;
             OnUi(() =>
             {
+                if (item.Status != JobStatus.Pending) return;
                 item.Status = JobStatus.Cancelled;
                 item.StatusText = L.T("已取消");
                 item.FinishedAt = DateTime.Now;
                 NotifySummary();
             });
-            item.Completion.TrySetResult(new JobRunResult(JobStatus.Cancelled, null, item.LogPath));
+            completion.TrySetResult(new JobRunResult(JobStatus.Cancelled, null, item.LogPath));
             return;
         }
-        OnUi(() => item.StatusText = L.T("正在取消…"));
-        try { item.Controller?.Resume(); } catch { }
-        try { item.Cts?.Cancel(); } catch { }
+        OnUi(() =>
+        {
+            if (item.IsActive) item.StatusText = L.T("正在取消…");
+        });
+        try { ctrl?.Resume(); } catch { }
+        try { cts?.Cancel(); } catch { }
     }
 
     public void CancelAll()
@@ -741,7 +822,11 @@ public sealed class TaskQueue : ObservableObject
     {
         if (!item.CanRetry) return;
         item.ClearLogs();
-        item.Completion = new TaskCompletionSource<JobRunResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        lock (_gate)
+        {
+            item.CancelRequested = false;
+            item.Completion = new TaskCompletionSource<JobRunResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        }
         OnUi(() =>
         {
             item.Status = JobStatus.Pending;
@@ -826,7 +911,7 @@ public sealed class TaskQueue : ObservableObject
         lock (_gate)
         {
             if (_running.Count >= maxConcurrent) return;
-            var pending = Items.Where(i => i.Status == JobStatus.Pending && !_running.Contains(i)).ToList();
+            var pending = Items.Where(i => i.Status == JobStatus.Pending && !i.CancelRequested && !_running.Contains(i)).ToList();
             foreach (var item in pending)
             {
                 if (_running.Count >= maxConcurrent) break;
@@ -847,10 +932,15 @@ public sealed class TaskQueue : ObservableObject
             _ = Task.Run(() => AppPaths.PruneOldLogs(100));
         }
 
+        var completion = item.Completion;
         var cts = new CancellationTokenSource();
-        item.Cts = cts;
         var ctx = new JobContext { Token = cts.Token };
-        item.Controller = ctx.Controller;
+        lock (_gate)
+        {
+            item.Cts = cts;
+            item.Controller = ctx.Controller;
+            if (item.CancelRequested) cts.Cancel();
+        }
 
         string trackedOutputPath = item.OutputPath;
         bool outputExistedBefore = !string.IsNullOrEmpty(trackedOutputPath) && File.Exists(trackedOutputPath);
@@ -963,11 +1053,12 @@ public sealed class TaskQueue : ObservableObject
             {
                 try
                 {
+                    cts.Token.ThrowIfCancellationRequested();
                     await Task.Run(() => item.Body(ctx), cts.Token).ConfigureAwait(false);
                     finalStatus = JobStatus.Completed;
                     break;
                 }
-                catch (OperationCanceledException)
+                catch (OperationCanceledException) when (cts.IsCancellationRequested)
                 {
                     finalStatus = JobStatus.Cancelled;
                     break;
@@ -1008,16 +1099,18 @@ public sealed class TaskQueue : ObservableObject
                 try { writer?.Flush(); writer?.Dispose(); } catch { }
                 writer = null;
             }
+            lock (_gate)
+            {
+                item.Cts = null;
+                item.Controller = null;
+                _running.Remove(item);
+            }
             cts.Dispose();
-            item.Cts = null;
-            item.Controller = null;
 
-            lock (_gate) _running.Remove(item);
-
-            bool uiRan = false;
+            int uiRan = 0;
             OnUi(() =>
             {
-                uiRan = true;
+                Interlocked.Exchange(ref uiRan, 1);
                 try
                 {
                     item.Status = finalStatus;
@@ -1040,7 +1133,7 @@ public sealed class TaskQueue : ObservableObject
                 }
                 finally
                 {
-                    item.Completion.TrySetResult(new JobRunResult(finalStatus, errMsg, logPath));
+                    completion.TrySetResult(new JobRunResult(finalStatus, errMsg, logPath));
                 }
 
                 bool allDone;
@@ -1061,11 +1154,14 @@ public sealed class TaskQueue : ObservableObject
             });
 
             // Fallback when UI DispatcherQueue is already torn down during window close: never leave awaiters hanging.
-            if (!uiRan && UiDispatcher != null)
+            // Uses locally captured `completion` so a retried run's new TCS can never be corrupted.
+            if (Volatile.Read(ref uiRan) == 0 && UiDispatcher != null)
             {
-                _ = Task.Delay(250).ContinueWith(_ =>
-                    item.Completion.TrySetResult(new JobRunResult(finalStatus, errMsg, logPath)),
-                    TaskScheduler.Default);
+                _ = Task.Delay(500).ContinueWith(_ =>
+                {
+                    if (Volatile.Read(ref uiRan) == 0)
+                        completion.TrySetResult(new JobRunResult(finalStatus, errMsg, logPath));
+                }, TaskScheduler.Default);
             }
         }
     }
@@ -1111,8 +1207,10 @@ public sealed class TaskQueue : ObservableObject
             if (runningItem == null && item.Status is JobStatus.Running or JobStatus.Paused)
                 runningItem = item;
         }
-        _activeCount = active;
-        _runningCount = running;
+        int detachedRunning;
+        lock (_gate) detachedRunning = _running.Count(r => !Items.Contains(r));
+        _activeCount = active + detachedRunning;
+        _runningCount = running + detachedRunning;
         _pausedCount = paused;
         _pendingCount = pending;
         _failedCount = failed;

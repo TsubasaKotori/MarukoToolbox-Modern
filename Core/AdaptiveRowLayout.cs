@@ -20,7 +20,13 @@ public enum AdaptiveCellKind
 /// <param name="Natural">Desired width of the element measured with infinite width.</param>
 /// <param name="Nominal">Width the cell asks for while lines are packed (may be smaller than Natural for controls that can shrink).</param>
 /// <param name="IsGap">True for empty placeholder cells that only separate fields.</param>
-public readonly record struct AdaptiveCellSpec(AdaptiveCellKind Kind, double Size, double Natural, double Nominal, bool IsGap = false);
+public readonly record struct AdaptiveCellSpec(
+    AdaptiveCellKind Kind,
+    double Size,
+    double Natural,
+    double Nominal,
+    bool IsGap = false,
+    bool IsCollapsed = false);
 
 /// <summary>
 /// One packing token: either a logical unit (for example a label together with its control) that must
@@ -75,24 +81,35 @@ public static class AdaptiveRowLayout
             {
                 if (current.Count == 0 || token.Cells.Length == 0) continue;
                 int gap = token.Cells[0];
+                if (cells[gap].IsCollapsed) continue;
                 current.Add(gap);
                 used += spacing + cells[gap].Nominal;
                 continue;
             }
 
-            double unitWidth = spacing * Math.Max(0, token.Cells.Length - 1);
-            foreach (int idx in token.Cells) unitWidth += cells[idx].Nominal;
+            List<int>? visibleCells = null;
+            for (int t = 0; t < token.Cells.Length; t++)
+            {
+                int idx = token.Cells[t];
+                if (cells[idx].IsCollapsed) continue;
+                visibleCells ??= new List<int>(token.Cells.Length);
+                visibleCells.Add(idx);
+            }
+            if (visibleCells == null || visibleCells.Count == 0) continue;
+
+            double unitWidth = spacing * Math.Max(0, visibleCells.Count - 1);
+            foreach (int idx in visibleCells) unitWidth += cells[idx].Nominal;
 
             if (current.Count > 0 && used + spacing + unitWidth > width + Tolerance) Flush();
 
             if (current.Count == 0)
             {
-                current.AddRange(token.Cells);
+                current.AddRange(visibleCells);
                 used = unitWidth;
             }
             else
             {
-                current.AddRange(token.Cells);
+                current.AddRange(visibleCells);
                 used += spacing + unitWidth;
             }
         }
@@ -104,17 +121,25 @@ public static class AdaptiveRowLayout
     private static AdaptiveLine Allocate(List<int> line, IReadOnlyList<AdaptiveCellSpec> cells, double spacing, double width)
     {
         var result = new AdaptiveLine();
-        double fixedWidth = 0;
+        double pixelWidth = 0;
+        double autoWidth = 0;
         double starWeight = 0;
         foreach (int idx in line)
         {
             var cell = cells[idx];
-            if (cell.Kind == AdaptiveCellKind.Pixel) fixedWidth += cell.Size;
+            if (cell.Kind == AdaptiveCellKind.Pixel) pixelWidth += cell.Size;
             else if (cell.Kind == AdaptiveCellKind.Star) starWeight += cell.Size;
-            else fixedWidth += cell.Natural;
+            else autoWidth += cell.Natural;
         }
 
-        double remaining = width - fixedWidth - spacing * Math.Max(0, line.Count - 1);
+        double totalSpacing = spacing * Math.Max(0, line.Count - 1);
+        double maxAutoSpace = Math.Max(0, width - pixelWidth - totalSpacing);
+        double autoScale = (autoWidth > 0 && autoWidth > maxAutoSpace && width > 0)
+            ? maxAutoSpace / autoWidth
+            : 1.0;
+
+        double usedAuto = autoWidth * autoScale;
+        double remaining = width - pixelWidth - usedAuto - totalSpacing;
         double starSpace = Math.Max(0, remaining);
         foreach (int idx in line)
         {
@@ -123,7 +148,7 @@ public static class AdaptiveRowLayout
             {
                 AdaptiveCellKind.Pixel => cell.Size,
                 AdaptiveCellKind.Star => starWeight > 0 ? starSpace * cell.Size / starWeight : 0,
-                _ => cell.Natural,
+                _ => cell.Natural * autoScale,
             };
             result.Cells.Add(idx);
             result.Widths.Add(Math.Max(0, w));

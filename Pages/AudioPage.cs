@@ -43,7 +43,10 @@ public sealed class AudioPage : UserControl
     private readonly ItemsRepeater _batchRows = new() { Layout = new StackLayout { Spacing = 2 } };
 
     private bool _suppressEvents;
+    private bool _suppressBatchEvents;
     private bool _isBatchMode;
+    private bool _unloaded;
+    private bool _defaultsDirty;
     private ToggleButton? _singleModeBtn;
     private ToggleButton? _batchModeBtn;
     private Button? _clearBtn;
@@ -56,6 +59,9 @@ public sealed class AudioPage : UserControl
     private TextBlock? _batchNote;
     private Button? _encodeBtn;
     private string _statusNote = "";
+    private Microsoft.UI.Dispatching.DispatcherQueueTimer? _cmdPreviewTimer;
+    private Microsoft.UI.Dispatching.DispatcherQueueTimer? _persistTimer;
+    private readonly Stack<AudioBatchRow> _batchRowPool = new();
 
     private bool _subscribed;
 
@@ -63,8 +69,51 @@ public sealed class AudioPage : UserControl
     {
         Build();
         SubscribeEvents();
+        EnsureTimers();
         Loaded += OnLoaded;
         Unloaded += OnUnloaded;
+    }
+
+    private void EnsureTimers()
+    {
+        if (_cmdPreviewTimer == null)
+        {
+            _cmdPreviewTimer = DispatcherQueue.CreateTimer();
+            _cmdPreviewTimer.Interval = TimeSpan.FromMilliseconds(150);
+            _cmdPreviewTimer.IsRepeating = false;
+            _cmdPreviewTimer.Tick += OnCmdPreviewTick;
+        }
+        if (_persistTimer == null)
+        {
+            _persistTimer = DispatcherQueue.CreateTimer();
+            _persistTimer.Interval = TimeSpan.FromMilliseconds(400);
+            _persistTimer.IsRepeating = false;
+            _persistTimer.Tick += OnPersistTick;
+        }
+    }
+
+    private void OnCmdPreviewTick(Microsoft.UI.Dispatching.DispatcherQueueTimer sender, object args)
+    {
+        if (!_unloaded && _cmdPreviewCard?.Visibility == Visibility.Visible)
+            UpdateCommandPreview();
+    }
+
+    private void OnPersistTick(Microsoft.UI.Dispatching.DispatcherQueueTimer sender, object args) => FlushDefaults();
+
+    private void ScheduleCommandPreview()
+    {
+        if (_cmdPreviewCard?.Visibility != Visibility.Visible) return;
+        EnsureTimers();
+        _cmdPreviewTimer!.Stop();
+        _cmdPreviewTimer.Start();
+    }
+
+    private void SchedulePersistDefaults()
+    {
+        _defaultsDirty = true;
+        EnsureTimers();
+        _persistTimer!.Stop();
+        _persistTimer.Start();
     }
 
     private void SubscribeEvents()
@@ -73,10 +122,13 @@ public sealed class AudioPage : UserControl
         _subscribed = true;
         _batch.CollectionChanged += OnBatchCollectionChanged;
         AppState.Current.AudioInputRequested += OnExternalAudioInput;
+        AppState.Current.AudioBatchRequested += OnExternalAudioBatch;
     }
 
     private void OnLoaded(object sender, RoutedEventArgs e)
     {
+        _unloaded = false;
+        EnsureTimers();
         // The repeater subscribes to the AppState-owned ObservableCollection through ItemsSource;
         // re-attach it on load and detach it on Unloaded so a discarded page is not kept alive.
         _batchRows.ItemsSource = _batch;
@@ -94,21 +146,49 @@ public sealed class AudioPage : UserControl
 
     private void OnUnloaded(object sender, RoutedEventArgs e)
     {
+        _unloaded = true;
+        if (_cmdPreviewTimer != null)
+        {
+            _cmdPreviewTimer.Stop();
+            _cmdPreviewTimer.Tick -= OnCmdPreviewTick;
+            _cmdPreviewTimer = null;
+        }
+        if (_persistTimer != null)
+        {
+            _persistTimer.Stop();
+            _persistTimer.Tick -= OnPersistTick;
+            _persistTimer = null;
+        }
+        if (!string.Equals(_batchOut.Text.Trim(), App.Settings.AudioOutputDir, StringComparison.Ordinal))
+            _defaultsDirty = true;
+        FlushDefaults();
         _batchRows.ItemsSource = null;
+        _batchRowPool.Clear();
         if (!_subscribed) return;
         _subscribed = false;
         _batch.CollectionChanged -= OnBatchCollectionChanged;
         AppState.Current.AudioInputRequested -= OnExternalAudioInput;
+        AppState.Current.AudioBatchRequested -= OnExternalAudioBatch;
     }
 
     private void OnExternalAudioInput(string path) => DispatcherQueue.TryEnqueue(() =>
     {
+        if (_unloaded || !_subscribed) return;
         if (_isBatchMode) SetMode(false, save: false);
         SetInput(path);
     });
 
+    private void OnExternalAudioBatch(IReadOnlyList<string> files) => DispatcherQueue.TryEnqueue(() =>
+    {
+        if (_unloaded || !_subscribed) return;
+        if (!_isBatchMode) SetMode(true, save: false);
+        SyncMergeOutputDefault();
+        UpdateBatchUi();
+    });
+
     private void OnBatchCollectionChanged(object? sender, NotifyCollectionChangedEventArgs e)
     {
+        if (_suppressBatchEvents) return;
         SyncMergeOutputDefault();
         UpdateBatchUi();
     }
@@ -213,9 +293,10 @@ public sealed class AudioPage : UserControl
         };
         _out.Button.Click += async (_, _) =>
         {
-            if (string.IsNullOrWhiteSpace(_in.Text)) { Ui.ShowError("请先选择输入文件"); return; }
+            var rawIn = Cmd.NormalizePath(_in.Text);
+            if (string.IsNullOrWhiteSpace(rawIn)) { Ui.ShowError("请先选择输入文件"); return; }
             var ext = Cmd.AudioExtensionFor(Encoder);
-            var p = await Pick.SaveAsync(Path.GetFileNameWithoutExtension(_in.Text) + "_audio", ext);
+            var p = await Pick.SaveAsync(Path.GetFileNameWithoutExtension(rawIn) + "_audio", ext);
             if (p != null) _out.Text = p;
         };
 
@@ -389,6 +470,12 @@ public sealed class AudioPage : UserControl
                 SyncMergeOutputDefault();
                 UpdateSummary();
             }
+        };
+        _batchOut.Box.TextChanged += (_, _) =>
+        {
+            if (_suppressEvents) return;
+            _defaultsDirty = true;
+            UpdateSummary();
         };
         _batchOut.Box.LostFocus += (_, _) =>
         {
@@ -692,13 +779,21 @@ public sealed class AudioPage : UserControl
         var list = files.Where(f => !string.IsNullOrWhiteSpace(f)).ToList();
         var filtered = list.Where(f => Pick.IsAudioFile(f) || Pick.IsMediaFile(f)).ToList();
         var candidates = filtered.Count > 0 ? filtered : list;
+        var seen = new HashSet<string>(_batch, StringComparer.OrdinalIgnoreCase);
         bool added = false;
-        foreach (var f in candidates)
+        _suppressBatchEvents = true;
+        try
         {
-            if (_batch.Any(b => string.Equals(b, f, StringComparison.OrdinalIgnoreCase))) continue;
-            _batch.Add(f);
-            added = true;
+            foreach (var f in candidates)
+            {
+                if (seen.Add(f))
+                {
+                    _batch.Add(f);
+                    added = true;
+                }
+            }
         }
+        finally { _suppressBatchEvents = false; }
         if (added)
         {
             _statusNote = "";
@@ -707,29 +802,61 @@ public sealed class AudioPage : UserControl
         UpdateBatchUi();
     }
 
-    private UIElement CreateBatchRow(string path)
+    private AudioBatchRow AcquireBatchRow(string path)
     {
-        var row = new Grid { ColumnSpacing = 6, Height = 34, Padding = new Thickness(12, 0, 8, 0) };
-        row.ColumnDefinitions.Add(new ColumnDefinition { Width = Ui.Star() });
-        row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-
-        var name = Ui.Label(Path.GetFileName(path));
-        name.TextTrimming = TextTrimming.CharacterEllipsis;
-        ToolTipService.SetToolTip(name, path);
-
-        var up = Ui.IconBtn("\uE74A", "上移", 24, 10);
-        up.Click += (_, _) => MoveBatchItem(path, -1);
-        var down = Ui.IconBtn("\uE74B", "下移", 24, 10);
-        down.Click += (_, _) => MoveBatchItem(path, +1);
-        var del = Ui.IconBtn("\uE711", "移除", 24, 10);
-        del.Click += (_, _) => _batch.Remove(path);
-
-        var actions = Ui.HStack(2, up, down, del);
-        Grid.SetColumn(name, 0);
-        Grid.SetColumn(actions, 1);
-        row.Children.Add(name);
-        row.Children.Add(actions);
+        var row = _batchRowPool.Count > 0 ? _batchRowPool.Pop() : new AudioBatchRow(this);
+        row.Bind(path);
         return row;
+    }
+
+    private void ReleaseBatchRow(AudioBatchRow row)
+    {
+        row.Unbind();
+        if (_batchRowPool.Count < 48) _batchRowPool.Push(row);
+    }
+
+    private sealed class AudioBatchRow : Grid
+    {
+        private readonly TextBlock _name;
+        private string _path = "";
+
+        public AudioBatchRow(AudioPage page)
+        {
+            ColumnSpacing = 6;
+            Height = 34;
+            Padding = new Thickness(12, 0, 8, 0);
+            ColumnDefinitions.Add(new ColumnDefinition { Width = Ui.Star() });
+            ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            _name = new TextBlock
+            {
+                FontFamily = S.UiFont,
+                FontSize = S.FontSize,
+                VerticalAlignment = VerticalAlignment.Center,
+                TextTrimming = TextTrimming.CharacterEllipsis,
+            };
+            var up = Ui.IconBtn("\uE74A", "上移", 24, 10);
+            up.Click += (_, _) => { if (_path.Length > 0) page.MoveBatchItem(_path, -1); };
+            var down = Ui.IconBtn("\uE74B", "下移", 24, 10);
+            down.Click += (_, _) => { if (_path.Length > 0) page.MoveBatchItem(_path, +1); };
+            var del = Ui.IconBtn("\uE711", "移除", 24, 10);
+            del.Click += (_, _) => { if (_path.Length > 0) page._batch.Remove(_path); };
+
+            var actions = Ui.HStack(2, up, down, del);
+            SetColumn(_name, 0);
+            SetColumn(actions, 1);
+            Children.Add(_name);
+            Children.Add(actions);
+        }
+
+        public void Bind(string path)
+        {
+            _path = path;
+            _name.Text = Path.GetFileName(path);
+            ToolTipService.SetToolTip(_name, path);
+        }
+
+        public void Unbind() => _path = "";
     }
 
     private void MoveBatchItem(string path, int delta)
@@ -747,8 +874,12 @@ public sealed class AudioPage : UserControl
         private readonly WeakReference<AudioPage> _owner;
         public BatchRowFactory(AudioPage owner) => _owner = new WeakReference<AudioPage>(owner);
         public UIElement GetElement(ElementFactoryGetArgs args) =>
-            _owner.TryGetTarget(out var owner) ? owner.CreateBatchRow(args.Data as string ?? "") : new Border();
-        public void RecycleElement(ElementFactoryRecycleArgs args) { }
+            _owner.TryGetTarget(out var owner) ? owner.AcquireBatchRow(args.Data as string ?? "") : new Border();
+        public void RecycleElement(ElementFactoryRecycleArgs args)
+        {
+            if (args.Element is AudioBatchRow row && _owner.TryGetTarget(out var owner))
+                owner.ReleaseBatchRow(row);
+        }
     }
 
     private void UpdateEncoderUi()
@@ -794,7 +925,7 @@ public sealed class AudioPage : UserControl
             parts.Add(Path.GetFileName(_in.Text));
 
         _summary.Text = string.Join(" · ", parts);
-        if (_cmdPreviewCard?.Visibility == Visibility.Visible) UpdateCommandPreview();
+        if (_cmdPreviewCard?.Visibility == Visibility.Visible) ScheduleCommandPreview();
     }
 
     private void UpdateCommandPreview()
@@ -805,13 +936,14 @@ public sealed class AudioPage : UserControl
             {
                 var previewFiles = _batch.Count >= 2 ? _batch.ToArray() : new[] { "input1.mp3", "input2.mp3" };
                 var (outputLossless, outputReencode) = Cmd.ResolveAudioMergeOutputs(
-                    previewFiles[0], Encoder, _batchOut.Text.Trim(), _mergeOut.Text);
+                    previewFiles[0], Encoder, "", _mergeOut.Text);
                 var firstExt = Path.GetExtension(previewFiles[0]);
                 bool sameExt = !string.IsNullOrEmpty(firstExt) &&
                                previewFiles.All(f => string.Equals(Path.GetExtension(f), firstExt, StringComparison.OrdinalIgnoreCase));
-                var mergeArgs = sameExt
+                bool forceReencode = Loudnorm || SampleRate > 0 || Channels > 0 || !sameExt;
+                var mergeArgs = !forceReencode
                     ? Cmd.Concat("concat_list.txt", outputLossless)
-                    : Cmd.AudioConcatReencode(previewFiles, outputReencode, Encoder, Bitrate, _custom.Text);
+                    : Cmd.AudioConcatReencode(previewFiles, outputReencode, Encoder, Bitrate, _custom.Text, Loudnorm, SampleRate, Channels);
                 _cmdPreviewBox.Text = Runner.FormatCommandLine(Tools.HasFfmpeg ? Tools.Ffmpeg : "ffmpeg", mergeArgs);
                 return;
             }
@@ -833,8 +965,12 @@ public sealed class AudioPage : UserControl
         catch (Exception ex) { _cmdPreviewBox.Text = ex.Message; }
     }
 
-    private void PersistDefaults()
+    private void PersistDefaults() => SchedulePersistDefaults();
+
+    private void FlushDefaults()
     {
+        if (!_defaultsDirty) return;
+        _defaultsDirty = false;
         var s = App.Settings;
         s.AudioEncoder = Encoder;
         s.AudioBitrateDefault = Bitrate;
@@ -848,12 +984,25 @@ public sealed class AudioPage : UserControl
 
     private async void OnStartAction(object sender, RoutedEventArgs e)
     {
-        if (!_isBatchMode)
-            await OnEncodeAsync();
-        else if (IsMergeMode)
-            OnMerge(sender, e);
-        else
-            OnBatchEncode(sender, e);
+        var btn = sender as Button ?? _encodeBtn;
+        if (btn != null)
+        {
+            if (!btn.IsEnabled) return;
+            btn.IsEnabled = false;
+        }
+        try
+        {
+            if (!_isBatchMode)
+                await OnEncodeAsync();
+            else if (IsMergeMode)
+                OnMerge(sender, e);
+            else
+                OnBatchEncode(sender, e);
+        }
+        finally
+        {
+            if (btn != null) btn.IsEnabled = true;
+        }
     }
 
     private async Task OnEncodeAsync()
@@ -968,30 +1117,41 @@ public sealed class AudioPage : UserControl
         var enc = Encoder;
         var br = Bitrate;
         var custom = _custom.Text;
-        var outDir = _batchOut.Text.Trim();
-        var res = Cmd.ResolveAudioMergeOutputPair(first, enc, outDir, _mergeOut.Text, files, out var outputLossless, out var outputReencode,
+        var ln = Loudnorm;
+        var sr = SampleRate;
+        var ch = Channels;
+        // Merge mode hides _batchDirRow; resolve relative merge paths against the first input's folder, never a hidden stale dir.
+        var res = Cmd.ResolveAudioMergeOutputPair(first, enc, "", _mergeOut.Text, files, out var outputLossless, out var outputReencode,
             TaskQueue.Current.GetReservedOutputPaths());
         if (!res.Ok)
         {
             Ui.ShowOutputPathError(res, "输出文件");
             return;
         }
-        PersistDefaults();
+        _defaultsDirty = true;
+        FlushDefaults();
+
+        bool forceReencode = ln || sr > 0 || ch > 0;
+        var firstExt = Path.GetExtension(first);
+        bool sameExt = !string.IsNullOrEmpty(firstExt) &&
+                       files.All(f => string.Equals(Path.GetExtension(f), firstExt, StringComparison.OrdinalIgnoreCase));
+        var initialOutput = (forceReencode || !sameExt) ? outputReencode : outputLossless;
 
         TaskQueue.Current.Enqueue(
             L.T("合并音频") + $" ({files.Length})",
             async ctx =>
             {
-                // Probe codecs & sample rates: lossless concat when homogeneous, automatic re-encode when mixed
+                // Probe codecs & sample rates: lossless concat only when containers, codecs, sample rates, and channels all match and no filters are active.
                 string? refCodec = null;
                 int refRate = 0, refCh = 0;
-                bool homogeneous = true;
+                bool homogeneous = !forceReencode && sameExt;
                 double totalDur = 0;
 
                 foreach (var f in files)
                 {
                     var mi = await Ff.ProbeAsync(f, ctx.Token).ConfigureAwait(false);
                     totalDur += mi?.Duration ?? 0;
+                    if (!homogeneous) continue;
                     var a = mi?.Audios.FirstOrDefault();
                     if (a == null) { homogeneous = false; continue; }
                     if (refCodec == null) { refCodec = a.Codec; refRate = a.SampleRate; refCh = a.Channels; }
@@ -1002,6 +1162,7 @@ public sealed class AudioPage : UserControl
 
                 if (homogeneous)
                 {
+                    ctx.OutputPathChanged(outputLossless);
                     ctx.Log(L.T("编码参数一致，使用无损拼接…"));
                     var listFile = AppPaths.NewTempFile("concat", ".txt");
                     Cmd.WriteConcatList(files, listFile);
@@ -1014,12 +1175,13 @@ public sealed class AudioPage : UserControl
                 {
                     ctx.OutputPathChanged(outputReencode);
                     ctx.Log(L.T("检测到不同音频格式或采样率，自动转码无缝拼接…"));
-                    var args = Cmd.AudioConcatReencode(files, outputReencode, enc, br, custom);
+                    var args = Cmd.AudioConcatReencode(files, outputReencode, enc, br, custom, ln, sr, ch);
                     ctx.CommandPreviewChanged(Runner.FormatCommandLine(Tools.HasFfmpeg ? Tools.Ffmpeg : "ffmpeg", args));
                     await ctx.RunFfmpegAsync(args).ConfigureAwait(false);
                 }
             },
-            outputPath: outputLossless,
+            fileName: Path.GetFileName(initialOutput),
+            outputPath: initialOutput,
             engineTag: "FFmpeg",
             openWindow: true);
         _statusNote = L.T("合并任务已加入队列");

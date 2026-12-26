@@ -21,7 +21,9 @@ public static class S
 {
     public static readonly FontFamily UiFont = new("Microsoft YaHei UI");
     public static readonly FontFamily MonoFont = new("Consolas");
+    public static readonly FontFamily IconFont = new("Segoe Fluent Icons");
     public static readonly SolidColorBrush PageBg = new(Color.FromArgb(0, 0, 0, 0));
+    public static readonly SolidColorBrush TransparentBrush = new(Colors.Transparent);
 
     public const double BtnW = 84;
     public const double LabelW = 70;
@@ -62,16 +64,19 @@ public static class Ui
     /// <summary>Small ⓘ glyph with a tooltip; replaces long inline explanations.</summary>
     public static FontIcon Info(string tip, double size = 13)
     {
+        var localized = L.T(tip);
         var icon = new FontIcon
         {
             Glyph = "\uE946",
-            FontFamily = new FontFamily("Segoe Fluent Icons"),
+            FontFamily = S.IconFont,
             FontSize = size,
             VerticalAlignment = VerticalAlignment.Center,
             Opacity = 0.65,
             Margin = new Thickness(0, 2, 0, 0),
         };
-        ToolTipService.SetToolTip(icon, L.T(tip));
+        ToolTipService.SetToolTip(icon, localized);
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(icon, localized);
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetHelpText(icon, localized);
         return icon;
     }
 
@@ -87,7 +92,7 @@ public static class Ui
     public static FontIcon Icon(string glyph, double size = 13, double opacity = 0.82) => new()
     {
         Glyph = glyph,
-        FontFamily = new FontFamily("Segoe Fluent Icons"),
+        FontFamily = S.IconFont,
         FontSize = size,
         Opacity = opacity,
         VerticalAlignment = VerticalAlignment.Center,
@@ -105,7 +110,7 @@ public static class Ui
             MinWidth = size,
             MinHeight = size,
             Padding = new Thickness(0),
-            Background = new SolidColorBrush(Colors.Transparent),
+            Background = S.TransparentBrush,
             BorderThickness = new Thickness(0),
             CornerRadius = new CornerRadius(4),
             VerticalAlignment = VerticalAlignment.Center,
@@ -188,7 +193,7 @@ public static class Ui
             Height = height,
             MinHeight = 60,
             FontSize = S.FontSize,
-            FontFamily = new FontFamily(font),
+            FontFamily = string.Equals(font, "Consolas", StringComparison.OrdinalIgnoreCase) ? S.MonoFont : new FontFamily(font),
             Padding = new Thickness(8, 6, 8, 6),
             VerticalAlignment = VerticalAlignment.Top,
         };
@@ -207,7 +212,9 @@ public static class Ui
             VerticalAlignment = VerticalAlignment.Center,
             Padding = new Thickness(10, 4, 10, 4),
         };
-        if (!double.IsNaN(width) && width > 0) b.Width = width;
+        // Use MinWidth instead of fixed Width so concise Chinese labels keep a uniform baseline while
+        // longer English labels expand cleanly instead of clipping.
+        if (!double.IsNaN(width) && width > 0) b.MinWidth = width;
         return b;
     }
 
@@ -432,6 +439,7 @@ public static class Ui
 
         var icon = Icon(glyph, 16, 0.82);
         var titleLabel = Label(title, 0, true);
+        titleLabel.TextTrimming = TextTrimming.CharacterEllipsis;
         var textStack = new StackPanel { Spacing = 2, VerticalAlignment = VerticalAlignment.Center };
         textStack.Children.Add(titleLabel);
         if (!string.IsNullOrEmpty(description))
@@ -842,7 +850,7 @@ public static class Ui
     {
         target.AllowDrop = true;
         target.DragOver += (_, e) => HandleStorageDragOver(e, caption);
-        target.Drop += (_, e) => HandleStorageDrop(e, onFiles);
+        target.Drop += (_, e) => HandleStorageDrop(target, e, onFiles);
     }
 
     /// <summary>
@@ -853,7 +861,7 @@ public static class Ui
     {
         row.Box.AllowDrop = true;
         row.Box.AddHandler(UIElement.DragOverEvent, new DragEventHandler((_, e) => HandleStorageDragOver(e, caption)), true);
-        row.Box.AddHandler(UIElement.DropEvent, new DragEventHandler((_, e) => HandleStorageDrop(e, onFiles)), true);
+        row.Box.AddHandler(UIElement.DropEvent, new DragEventHandler((_, e) => HandleStorageDrop(row, e, onFiles)), true);
         AttachFileDrop(row, onFiles, caption);
     }
 
@@ -865,7 +873,7 @@ public static class Ui
         if (e.DragUIOverride != null) e.DragUIOverride.Caption = L.T(caption);
     }
 
-    private static async void HandleStorageDrop(DragEventArgs e, Action<IReadOnlyList<string>> onFiles)
+    private static async void HandleStorageDrop(UIElement target, DragEventArgs e, Action<IReadOnlyList<string>> onFiles)
     {
         if (!e.DataView.Contains(StandardDataFormats.StorageItems)) return;
         e.Handled = true;
@@ -889,6 +897,7 @@ public static class Ui
                 directFiles.AddRange(expanded);
             }
 
+            if (target is FrameworkElement fe && !fe.IsLoaded) return;
             if (directFiles.Count > 0) onFiles(directFiles);
         }
         catch { }
@@ -946,6 +955,8 @@ public sealed class PathRow : Grid
         ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         Box = Ui.Text();
         Button = Ui.Btn(buttonText, buttonWidth);
+        if (!string.IsNullOrWhiteSpace(buttonText))
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(Box, L.T(buttonText));
         SetColumn(Box, 0);
         SetColumn(Button, 1);
         Children.Add(Box);
