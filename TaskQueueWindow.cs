@@ -1279,16 +1279,13 @@ public sealed class TaskQueueWindow : Window
         }
         EmitGroup();
 
-        // Trim in one batched snapshot pass instead of calling RemoveAt(0) on every appended block.
+        // Trim only the oldest excess entries instead of clearing and re-adding the entire visual list,
+        // preserving text selection and tail scroll stability.
         if (_logListView.Items.Count > MaxLogBlocks + 50)
         {
-            var keep = new List<object>(MaxLogBlocks);
-            int start = _logListView.Items.Count - MaxLogBlocks;
-            for (int i = start; i < _logListView.Items.Count; i++)
-                keep.Add(_logListView.Items[i]);
-            _logListView.Items.Clear();
-            foreach (var item in keep)
-                _logListView.Items.Add(item);
+            int excess = _logListView.Items.Count - MaxLogBlocks;
+            for (int i = 0; i < excess; i++)
+                _logListView.Items.RemoveAt(0);
         }
 
         if (lastAdded != null && shouldAutoScroll)

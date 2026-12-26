@@ -65,6 +65,9 @@ public sealed class AvsPage : UserControl
     private readonly Grid _previewGrid = new() { ColumnSpacing = 12, Visibility = Visibility.Collapsed };
 
     private bool _manualEdit;
+    private bool _updatingScript;
+    private string? _lastBeforePng;
+    private string? _lastAfterPng;
 
     public AvsPage()
     {
@@ -74,6 +77,11 @@ public sealed class AvsPage : UserControl
         _video.Text = fs.VideoPath;
         _sub.Text = fs.SubtitlePath;
         _watermark.Text = fs.WatermarkPath;
+        if (!string.IsNullOrWhiteSpace(fs.WatermarkPosition))
+        {
+            var wmIdx = _wmPos.Items.IndexOf(fs.WatermarkPosition);
+            if (wmIdx >= 0) _wmPos.SelectedIndex = wmIdx;
+        }
         _out.Text = st.FilterOutput;
         _out.Box.PlaceholderText = L.T("留空则输出到源文件同目录");
         _cropText.PlaceholderText = "w:h:x:y  or  8,0,-8,0";
@@ -177,22 +185,55 @@ public sealed class AvsPage : UserControl
         {
             st.FilterScriptMode = _modeBox.SelectedIndex switch { 1 => "vs", 2 => "avs", _ => "ffmpeg" };
             _manualEdit = false;
+            st.FilterScriptManual = false;
             RefreshGeneratedScript();
         };
-        _script.TextChanged += (_, _) => st.FilterCustomScript = _script.Text;
+        _script.TextChanged += (_, _) =>
+        {
+            st.FilterCustomScript = _script.Text;
+            if (!_updatingScript)
+            {
+                _manualEdit = true;
+                st.FilterScriptManual = true;
+            }
+        };
 
-        var filters = new StackPanel { Spacing = 5 };
-        filters.Children.Add(Ui.Row(6, (Ui.Px(140), _color),
-            (Ui.Star(), Ui.HStack(6, Ui.Label("亮度"), _bright, Ui.Label("对比度"), _contrast, Ui.Label("饱和度"), _sat, Ui.Label("伽马"), _gamma))));
-        filters.Children.Add(Ui.Row(6, (Ui.Px(140), _resize),
-            (Ui.Star(), Ui.HStack(6, Ui.Label("宽度"), _width, Ui.Label("高度"), _height))));
+        var filters = new StackPanel { Spacing = 6 };
+        filters.Children.Add(Ui.Row(6,
+            (Ui.Px(140), _color),
+            (Ui.Auto(), Ui.Label("亮度")), (Ui.Auto(), _bright),
+            (Ui.Auto(), Ui.Label("对比度")), (Ui.Auto(), _contrast),
+            (Ui.Auto(), Ui.Label("饱和度")), (Ui.Auto(), _sat),
+            (Ui.Auto(), Ui.Label("伽马")), (Ui.Auto(), _gamma),
+            (Ui.Star(), new Border())));
+        filters.Children.Add(Ui.Row(6,
+            (Ui.Px(140), _resize),
+            (Ui.Auto(), Ui.Label("宽度")), (Ui.Auto(), _width),
+            (Ui.Auto(), Ui.Label("高度")), (Ui.Auto(), _height),
+            (Ui.Star(), new Border())));
         filters.Children.Add(Ui.Row(6, (Ui.Px(140), _crop), (Ui.Star(), _cropText)));
-        filters.Children.Add(Ui.Row(6, (Ui.Px(140), _pad),
-            (Ui.Star(), Ui.HStack(6, Ui.Label("左"), _padL, Ui.Label("上"), _padT, Ui.Label("右"), _padR, Ui.Label("下"), _padB))));
-        filters.Children.Add(Ui.Row(6, (Ui.Px(140), _trim),
-            (Ui.Star(), Ui.HStack(6, Ui.Label("起始帧"), _trimStart, Ui.Label("结束帧"), _trimEnd))));
-        filters.Children.Add(Ui.HStack(14, _deinterlace, _hdrToSdr, _deband));
-        filters.Children.Add(Ui.HStack(12, _denoise, _denoiseVal, _sharpen, _sharpenVal));
+        filters.Children.Add(Ui.Row(6,
+            (Ui.Px(140), _pad),
+            (Ui.Auto(), Ui.Label("左")), (Ui.Auto(), _padL),
+            (Ui.Auto(), Ui.Label("上")), (Ui.Auto(), _padT),
+            (Ui.Auto(), Ui.Label("右")), (Ui.Auto(), _padR),
+            (Ui.Auto(), Ui.Label("下")), (Ui.Auto(), _padB),
+            (Ui.Star(), new Border())));
+        filters.Children.Add(Ui.Row(6,
+            (Ui.Px(140), _trim),
+            (Ui.Auto(), Ui.Label("起始帧")), (Ui.Auto(), _trimStart),
+            (Ui.Auto(), Ui.Label("结束帧")), (Ui.Auto(), _trimEnd),
+            (Ui.Star(), new Border())));
+        filters.Children.Add(Ui.Row(12,
+            (Ui.Auto(), _deinterlace),
+            (Ui.Auto(), _hdrToSdr),
+            (Ui.Auto(), _deband),
+            (Ui.Star(), new Border())));
+        filters.Children.Add(Ui.Row(8,
+            (Ui.Auto(), _denoise), (Ui.Auto(), _denoiseVal),
+            (Ui.Px(10), new Border()),
+            (Ui.Auto(), _sharpen), (Ui.Auto(), _sharpenVal),
+            (Ui.Star(), new Border())));
 
         // ---- Preview section ----
         _previewGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = Ui.Star() });
@@ -207,11 +248,14 @@ public sealed class AvsPage : UserControl
         var extPreviewBtn = Ui.Btn("预览", 84);
         extPreviewBtn.Click += OnExternalPreview;
 
-        var previewBar = Ui.HStack(8, Ui.Label("时间点(秒)"), _previewSec, refreshPreviewBtn, extPreviewBtn);
+        var previewBar = Ui.Row(8,
+            (Ui.Auto(), Ui.Label("时间点(秒)")), (Ui.Auto(), _previewSec),
+            (Ui.Auto(), refreshPreviewBtn), (Ui.Auto(), extPreviewBtn),
+            (Ui.Star(), new Border()));
 
         // ---- Output / Script actions ----
         var regenBtn = Ui.Btn("重新生成", 88);
-        regenBtn.Click += (_, _) => { _manualEdit = false; RefreshGeneratedScript(); };
+        regenBtn.Click += (_, _) => { _manualEdit = false; st.FilterScriptManual = false; RefreshGeneratedScript(); };
         var saveBtn = Ui.Btn("保存脚本", 92);
         saveBtn.Click += OnSaveScript;
         var sendVideoBtn = Ui.Btn("发送到视频页", 112);
@@ -221,9 +265,37 @@ public sealed class AvsPage : UserControl
         var encBtn = Ui.AccentBtn("压制", 104);
         encBtn.Click += (_, _) => StartEncode(audioOnly: false);
 
+        var clearFilesBtn = Ui.ClearBtn();
+        clearFilesBtn.Click += (_, _) =>
+        {
+            CancelPreview();
+            ClearPreviewImages();
+            _video.Text = "";
+            _sub.Text = "";
+            _watermark.Text = "";
+            _out.Text = "";
+            _cropText.Text = "";
+            _color.IsChecked = false;
+            _resize.IsChecked = false;
+            _crop.IsChecked = false;
+            _pad.IsChecked = false;
+            _deinterlace.IsChecked = false;
+            _denoise.IsChecked = false;
+            _deband.IsChecked = false;
+            _sharpen.IsChecked = false;
+            _hdrToSdr.IsChecked = false;
+            _trim.IsChecked = false;
+            _manualEdit = false;
+            st.FilterScriptManual = false;
+            st.FilterCustomScript = "";
+            st.FilterOutput = "";
+            RefreshGeneratedScript();
+            _info.Text = L.T("已重置参数与文件路径");
+        };
+
         var filesPanel = Ui.VStack(6,
             _video, _sub,
-            Ui.Row(8, (Ui.Star(), _watermark), (Ui.Auto(), Ui.Label("水印位置")), (Ui.Px(90), _wmPos)),
+            Ui.Row(8, (Ui.Star(), _watermark), (Ui.Auto(), Ui.Label("水印位置")), (Ui.Px(L.IsEnglish ? 116 : 90), _wmPos)),
             _out);
 
         var scriptActions = Ui.Row(8,
@@ -237,17 +309,45 @@ public sealed class AvsPage : UserControl
             scriptActions);
 
         Content = Ui.Page(
-            Ui.Group("文件", filesPanel),
+            Ui.Group("文件", filesPanel, null, clearFilesBtn),
             Ui.Group("视频滤镜", filters, "勾选后自动生成 FFmpeg 滤镜链，可直接预览、发送到视频页或压制。"),
             Ui.Group("单帧效果预览", Ui.VStack(8, previewBar, _previewGrid)),
             Ui.Group("脚本与滤镜输出", scriptPanel));
 
-        if (!string.IsNullOrWhiteSpace(st.FilterCustomScript))
-            _script.Text = st.FilterCustomScript;
+        _manualEdit = st.FilterScriptManual;
+        if (!string.IsNullOrWhiteSpace(st.FilterCustomScript) && st.FilterScriptManual)
+        {
+            _updatingScript = true;
+            try { _script.Text = st.FilterCustomScript; }
+            finally { _updatingScript = false; }
+        }
         else
+        {
             RefreshGeneratedScript();
+        }
 
-        Unloaded += (_, _) => CancelPreview();
+        Unloaded += (_, _) =>
+        {
+            CancelPreview();
+            ClearPreviewImages();
+        };
+    }
+
+    private static void TryDeleteFile(string? path)
+    {
+        if (string.IsNullOrEmpty(path)) return;
+        try { if (File.Exists(path)) File.Delete(path); } catch { }
+    }
+
+    private void ClearPreviewImages()
+    {
+        _beforeImg.Source = null;
+        _afterImg.Source = null;
+        _previewGrid.Visibility = Visibility.Collapsed;
+        TryDeleteFile(_lastBeforePng);
+        TryDeleteFile(_lastAfterPng);
+        _lastBeforePng = null;
+        _lastAfterPng = null;
     }
 
     private CancellationTokenSource? _previewCts;
@@ -301,13 +401,25 @@ public sealed class AvsPage : UserControl
         // restores the current control values from AppState.FilterSpec.
         var fs = CaptureSpec();
         if (_manualEdit) return;
-        _script.Text = _modeBox.SelectedIndex switch
+        _updatingScript = true;
+        try
         {
-            1 => FilterBuilder.BuildVapourSynthScript(fs),
-            2 => FilterBuilder.BuildAviSynthPlusScript(fs),
-            _ => FilterBuilder.BuildFfmpegFilter(fs),
-        };
+            _script.Text = _modeBox.SelectedIndex switch
+            {
+                1 => FilterBuilder.BuildVapourSynthScript(fs),
+                2 => FilterBuilder.BuildAviSynthPlusScript(fs),
+                _ => FilterBuilder.BuildFfmpegFilter(fs),
+            };
+        }
+        finally { _updatingScript = false; }
     }
+
+    private static BitmapImage CreatePreviewBitmap(string path) => new()
+    {
+        CreateOptions = BitmapCreateOptions.IgnoreImageCache,
+        DecodePixelHeight = 256,
+        UriSource = new Uri(path),
+    };
 
     private async void OnRefreshPreview(object sender, RoutedEventArgs e)
     {
@@ -334,11 +446,25 @@ public sealed class AvsPage : UserControl
             var tBefore = Ff.ExtractFrameAsync(fs.VideoPath, sec, 420, ct: ct);
             var tAfter = Ff.ExtractFrameAsync(fs.VideoPath, sec, 420, vf, ct, fs.WatermarkPath, fs.WatermarkPosition);
             var results = await Task.WhenAll(tBefore, tAfter);
-            if (ct.IsCancellationRequested) return;
             var pBefore = results[0];
             var pAfter = results[1];
-            if (pBefore != null) _beforeImg.Source = new BitmapImage(new Uri(pBefore));
-            if (pAfter != null) _afterImg.Source = new BitmapImage(new Uri(pAfter));
+            if (ct.IsCancellationRequested)
+            {
+                TryDeleteFile(pBefore);
+                TryDeleteFile(pAfter);
+                return;
+            }
+
+            var oldBefore = _lastBeforePng;
+            var oldAfter = _lastAfterPng;
+            _lastBeforePng = pBefore;
+            _lastAfterPng = pAfter;
+
+            _beforeImg.Source = pBefore != null ? CreatePreviewBitmap(pBefore) : null;
+            _afterImg.Source = pAfter != null ? CreatePreviewBitmap(pAfter) : null;
+            TryDeleteFile(oldBefore);
+            TryDeleteFile(oldAfter);
+
             _previewGrid.Visibility = (pBefore != null || pAfter != null) ? Visibility.Visible : Visibility.Collapsed;
             _info.Text = pAfter != null ? L.T("预览已更新") : L.T("预览生成失败，请检查滤镜语法");
         }
@@ -356,8 +482,9 @@ public sealed class AvsPage : UserControl
         if (_modeBox.SelectedIndex == 0)
         {
             if (string.IsNullOrWhiteSpace(fs.VideoPath) || !File.Exists(fs.VideoPath)) { Ui.ShowError("请先选择视频"); return; }
-            var ffplay = Path.Combine(Path.GetDirectoryName(Tools.Ffmpeg) ?? "", "ffplay.exe");
-            var player = File.Exists(ffplay) ? ffplay : Tools.Player;
+            var ffDir = !string.IsNullOrEmpty(Tools.Ffmpeg) ? Path.GetDirectoryName(Tools.Ffmpeg) : null;
+            var ffplay = !string.IsNullOrEmpty(ffDir) ? Path.Combine(ffDir, "ffplay.exe") : "";
+            var player = !string.IsNullOrEmpty(ffplay) && File.Exists(ffplay) ? ffplay : (Tools.HasPlayer ? Tools.Player : "");
             if (string.IsNullOrEmpty(player)) { Ui.ShowError(L.T("未找到预览播放器，请在设置 → 组件中心指定 ffplay 或 mpv")); return; }
             var vf = !string.IsNullOrWhiteSpace(_script.Text) ? _script.Text.Trim() : FilterBuilder.BuildFfmpegFilter(fs);
             try
@@ -372,7 +499,7 @@ public sealed class AvsPage : UserControl
         }
 
         // Script file preview (VapourSynth / AviSynth+): write isolated temp file & pass PATH (not raw text!)
-        if (string.IsNullOrEmpty(Tools.Player))
+        if (!Tools.HasPlayer)
         {
             Ui.ShowError(L.T("未找到预览播放器，请在设置 → 组件中心指定（如 mpv / PotPlayer）。"));
             return;
@@ -431,17 +558,58 @@ public sealed class AvsPage : UserControl
             if (explicitFileOut && !string.Equals(Cmd.NormalizePath(_out.Text), output, StringComparison.OrdinalIgnoreCase))
                 _out.Text = output;
             fs.VideoPath = videoPath;
-            var args = FilterBuilder.BuildFfmpegEncodeArgs(fs, output, _script.Text, "x264", 22, audioOnly);
+
+            // Snapshot FilterSpec so modifying the page while this job is Pending never mutates the queued encode.
+            var specSnap = new FilterSpec
+            {
+                VideoPath = videoPath,
+                SubtitlePath = fs.SubtitlePath,
+                WatermarkPath = fs.WatermarkPath,
+                WatermarkPosition = fs.WatermarkPosition,
+                EnableColor = fs.EnableColor,
+                Brightness = fs.Brightness,
+                Contrast = fs.Contrast,
+                Saturation = fs.Saturation,
+                Gamma = fs.Gamma,
+                EnableResize = fs.EnableResize,
+                Width = fs.Width,
+                Height = fs.Height,
+                EnableCrop = fs.EnableCrop,
+                CropExpr = fs.CropExpr,
+                EnablePad = fs.EnablePad,
+                PadLeft = fs.PadLeft,
+                PadTop = fs.PadTop,
+                PadRight = fs.PadRight,
+                PadBottom = fs.PadBottom,
+                EnableDeinterlace = fs.EnableDeinterlace,
+                EnableDenoise = fs.EnableDenoise,
+                DenoiseStrength = fs.DenoiseStrength,
+                EnableDeband = fs.EnableDeband,
+                EnableSharpen = fs.EnableSharpen,
+                SharpenStrength = fs.SharpenStrength,
+                EnableHdrToSdr = fs.EnableHdrToSdr,
+                EnableTrim = fs.EnableTrim,
+                TrimStartFrame = fs.TrimStartFrame,
+                TrimEndFrame = fs.TrimEndFrame,
+            };
+            var scriptSnap = _script.Text;
+            var previewArgs = FilterBuilder.BuildFfmpegEncodeArgs(specSnap, output, scriptSnap, "x264", 22, audioOnly);
             TaskQueue.Current.Enqueue(
-                L.T("视频滤镜") + " · " + Path.GetFileName(fs.VideoPath),
+                L.T("视频滤镜") + " · " + Path.GetFileName(videoPath),
                 async ctx =>
                 {
-                    var mi = await Ff.ProbeAsync(fs.VideoPath, ctx.Token).ConfigureAwait(false);
-                    ctx.ExpectedSeconds = mi?.Duration ?? 0;
-                    await ctx.RunFfmpegAsync(args).ConfigureAwait(false);
+                    var mi = await Ff.ProbeAsync(videoPath, ctx.Token).ConfigureAwait(false);
+                    var fps = mi?.Video?.Fps ?? 0;
+                    var runArgs = FilterBuilder.BuildFfmpegEncodeArgs(specSnap, output, scriptSnap, "x264", 22, audioOnly, sourceFps: fps);
+                    ctx.CommandPreviewChanged(Runner.FormatCommandLine(Tools.HasFfmpeg ? Tools.Ffmpeg : "ffmpeg", runArgs));
+                    ctx.ExpectedSeconds = specSnap.EnableTrim && specSnap.TrimEndFrame > specSnap.TrimStartFrame && fps > 0.01
+                        ? (specSnap.TrimEndFrame - Math.Max(0, specSnap.TrimStartFrame)) / fps
+                        : (mi?.Duration ?? 0);
+                    await ctx.RunFfmpegAsync(runArgs).ConfigureAwait(false);
                 },
+                fileName: Path.GetFileName(videoPath),
                 outputPath: output,
-                commandPreview: Runner.FormatCommandLine(Tools.HasFfmpeg ? Tools.Ffmpeg : "ffmpeg", args),
+                commandPreview: Runner.FormatCommandLine(Tools.HasFfmpeg ? Tools.Ffmpeg : "ffmpeg", previewArgs),
                 openWindow: true);
             _info.Text = L.T("已加入任务队列");
             return;
@@ -463,46 +631,66 @@ public sealed class AvsPage : UserControl
             var output = outRes.Path;
             if (explicitFileOut && !string.Equals(Cmd.NormalizePath(_out.Text), output, StringComparison.OrdinalIgnoreCase))
                 _out.Text = output;
-            // AviSynth+ script encode using isolated per-job temp .avs file
             var scriptText = string.IsNullOrWhiteSpace(_script.Text) ? FilterBuilder.BuildAviSynthPlusScript(fs) : _script.Text;
-            var tempAvs = AppPaths.NewTempFile("avs-encode", ".avs");
-            File.WriteAllText(tempAvs, scriptText, new UTF8Encoding(false));
             bool isWebm = Cmd.IsWebmOutput(output);
-            var args = new System.Collections.Generic.List<string> { "-y", "-hide_banner", "-nostdin", "-i", tempAvs };
-            if (audioOnly)
+
+            static System.Collections.Generic.List<string> BuildAvsFfmpegArgs(string avsPath, string outPath, bool audOnly, bool webm)
             {
-                bool useOpus = isWebm ||
-                               output.EndsWith(".opus", StringComparison.OrdinalIgnoreCase) ||
-                               output.EndsWith(".ogg", StringComparison.OrdinalIgnoreCase);
-                args.AddRange(useOpus
-                    ? new[] { "-vn", "-c:a", "libopus", "-b:a", "160k", output }
-                    : new[] { "-vn", "-c:a", "aac", "-b:a", "160k", output });
-            }
-            else if (isWebm)
-            {
-                args.AddRange(new[] { "-c:v", "libvpx-vp9", "-deadline", "good", "-cpu-used", "4", "-row-mt", "1", "-crf", "22", "-b:v", "0", "-pix_fmt", "yuv420p", "-c:a", "libopus", "-b:a", "160k", output });
-            }
-            else
-            {
-                args.AddRange(new[] { "-c:v", "libx264", "-preset", "medium", "-crf", "22", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "160k" });
-                if (Cmd.IsMp4FamilyOutput(output))
-                    args.AddRange(new[] { "-movflags", "+faststart" });
-                args.Add(output);
+                var a = new System.Collections.Generic.List<string> { "-y", "-hide_banner", "-nostdin", "-i", avsPath };
+                if (audOnly)
+                {
+                    bool useOpus = webm ||
+                                   outPath.EndsWith(".opus", StringComparison.OrdinalIgnoreCase) ||
+                                   outPath.EndsWith(".ogg", StringComparison.OrdinalIgnoreCase);
+                    a.AddRange(useOpus
+                        ? new[] { "-vn", "-c:a", "libopus", "-b:a", "160k", outPath }
+                        : new[] { "-vn", "-c:a", "aac", "-b:a", "160k", outPath });
+                }
+                else if (webm)
+                {
+                    a.AddRange(new[] { "-c:v", "libvpx-vp9", "-deadline", "good", "-cpu-used", "4", "-row-mt", "1", "-crf", "22", "-b:v", "0", "-pix_fmt", "yuv420p", "-c:a", "libopus", "-b:a", "160k", outPath });
+                }
+                else
+                {
+                    a.AddRange(new[] { "-c:v", "libx264", "-preset", "medium", "-crf", "22", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "160k" });
+                    if (Cmd.IsMp4FamilyOutput(outPath))
+                        a.AddRange(new[] { "-movflags", "+faststart" });
+                    a.Add(outPath);
+                }
+                return a;
             }
 
+            var previewCmd = Runner.FormatCommandLine(Tools.HasFfmpeg ? Tools.Ffmpeg : "ffmpeg",
+                BuildAvsFfmpegArgs("script.avs", output, audioOnly, isWebm));
             TaskQueue.Current.Enqueue(
                 "AVS · " + Path.GetFileName(output),
                 async ctx =>
                 {
-                    try { await ctx.RunFfmpegAsync(args).ConfigureAwait(false); }
-                    finally { try { File.Delete(tempAvs); } catch { } }
+                    // Create and clean up temp .avs inside the job body so TaskQueue.RetryItem works
+                    // and pending cancellations never leak temp scripts.
+                    var tempAvs = AppPaths.NewTempFile("avs-encode", ".avs");
+                    try
+                    {
+                        File.WriteAllText(tempAvs, scriptText, new UTF8Encoding(false));
+                        if (!string.IsNullOrEmpty(defaultSrc))
+                        {
+                            var mi = await Ff.ProbeAsync(defaultSrc, ctx.Token).ConfigureAwait(false);
+                            ctx.ExpectedSeconds = mi?.Duration ?? 0;
+                        }
+                        var runArgs = BuildAvsFfmpegArgs(tempAvs, output, audioOnly, isWebm);
+                        ctx.CommandPreviewChanged(Runner.FormatCommandLine(Tools.HasFfmpeg ? Tools.Ffmpeg : "ffmpeg", runArgs));
+                        await ctx.RunFfmpegAsync(runArgs).ConfigureAwait(false);
+                    }
+                    finally { TryDeleteFile(tempAvs); }
                 },
+                fileName: Path.GetFileName(output),
                 outputPath: output,
-                commandPreview: Runner.FormatCommandLine(Tools.HasFfmpeg ? Tools.Ffmpeg : "ffmpeg", args),
+                commandPreview: previewCmd,
                 openWindow: true);
+            _info.Text = L.T("已加入任务队列");
             return;
         }
 
-        Ui.ShowError("VapourSynth (.vpy) 建议先保存脚本，或切回「FFmpeg 滤镜链」零依赖直接压制。");
+        Ui.ShowError(L.T("滤镜页仅支持 FFmpeg / AviSynth+ 直接压制；VapourSynth (.vpy) 请先保存脚本。"));
     }
 }

@@ -1213,6 +1213,226 @@ internal static class Program
             inFlight.Completion.Task.GetAwaiter().GetResult();
         });
 
+        Test("Audit regressions: AppSettings shutdown disable, AMF/CRF ranges, libx265 2-pass, and seek sync", () =>
+        {
+            // Turning off auto-shutdown must NOT be reverted back to "shutdown" on Save().
+            var s = new AppSettings { PostJobAction = "shutdown", ShutdownWhenDone = true };
+            s.PostJobAction = "none";
+            // Simulate Save() sequence (sync ShutdownWhenDone before Normalize).
+            s.ShutdownWhenDone = s.PostJobAction == "shutdown";
+            s.Normalize();
+            AssertEq(s.PostJobAction, "none", "PostJobAction must stay 'none' when disabling shutdown");
+            Assert(!s.ShutdownWhenDone, "ShutdownWhenDone must clear when disabling shutdown");
+
+            // AMF hevc_amf & av1_amf must NEVER emit -qp_b; av1_amf clamps quality >= 1.
+            var hevcAmf = Cmd.BuildRateControlArgs(Encoders.FindById("amf_h265"), "medium", "quality", 24, 2500);
+            Assert(!hevcAmf.Contains("-qp_b") && hevcAmf.Contains("-qp_i") && hevcAmf.Contains("-qp_p"),
+                "hevc_amf must omit -qp_b: " + string.Join(" ", hevcAmf));
+            var av1Amf = Cmd.BuildRateControlArgs(Encoders.FindById("amf_av1"), "medium", "quality", 0, 2500);
+            Assert(!av1Amf.Contains("-qp_b") && av1Amf[av1Amf.IndexOf("-qp_i") + 1] == "1",
+                "av1_amf must omit -qp_b and clamp min QP to 1: " + string.Join(" ", av1Amf));
+            var h264Amf = Cmd.BuildRateControlArgs(Encoders.FindById("amf_h264"), "medium", "quality", 22, 2500);
+            Assert(h264Amf.Contains("-qp_b"), "h264_amf keeps -qp_b");
+
+            // CRF clamping: x264 caps at 51, SVT-AV1/VP9 allow up to 63.
+            var x264Max = Cmd.BuildRateControlArgs(Encoders.FindById("x264"), "medium", "quality", 60, 2500);
+            AssertEq(x264Max[x264Max.IndexOf("-crf") + 1], "51", "libx264 CRF max must be 51");
+            var svtMax = Cmd.BuildRateControlArgs(Encoders.FindById("svt_av1"), "medium", "quality", 60, 2500);
+            AssertEq(svtMax[svtMax.IndexOf("-crf") + 1], "60", "libsvtav1 CRF up to 63 must be preserved");
+
+            // libx265 2-pass passes stats via -x265-params (not ignored -passlogfile).
+            var x265Stages = Cmd.VideoStages(new Cmd.VideoJob
+            {
+                Input = "in.mp4",
+                Output = "out.mp4",
+                Encoder = "x265",
+                RateMode = "twopass",
+                Bitrate = 2000,
+                PassLogFile = @"C:\temp\p.log",
+            });
+            AssertEq(x265Stages.Count, 2);
+            Assert(x265Stages[0].Contains("-x265-params") && !x265Stages[0].Contains("-passlogfile"),
+                "libx265 pass 1 must use -x265-params stats: " + string.Join(" ", x265Stages[0]));
+            var p1Param = x265Stages[0][x265Stages[0].IndexOf("-x265-params") + 1];
+            Assert(p1Param.Contains("pass=1:stats=C\\:/temp/p.log"), "Unexpected libx265 pass 1 params: " + p1Param);
+
+            // VideoStages maps 0:V:0 (skipping cover art) and seeks external soft subtitle input too.
+            var softSeek = Cmd.VideoStages(new Cmd.VideoJob
+            {
+                Input = "in.mp4",
+                Output = "out.mkv",
+                StartSeconds = 30,
+                EndSeconds = 45,
+                SubtitleMode = "soft",
+                SubtitleFile = "sub.srt",
+            })[0];
+            Assert(softSeek.Contains("0:V:0"), "VideoStages must map 0:V:0");
+            int firstSs = softSeek.IndexOf("-ss");
+            int secondSs = softSeek.LastIndexOf("-ss");
+            int subInputIdx = softSeek.IndexOf("sub.srt");
+            Assert(firstSs >= 0 && secondSs > firstSs && secondSs < subInputIdx,
+                "External soft subtitle must also receive -ss before its -i: " + string.Join(" ", softSeek));
+        });
+
+        Test("Audit regressions: HbCore CLI args, external progress parsing, ExtractStream, AudioEncode/Convert", () =>
+        {
+            var tmpSrt = AppPaths.NewTempFile("sub-test", ".srt");
+            var tmpAss = AppPaths.NewTempFile("sub-test", ".ass");
+            File.WriteAllText(tmpSrt, "1\n00:00:00,000 --> 00:00:01,000\n你好\n");
+            File.WriteAllText(tmpAss, "[Script Info]\n");
+            try
+            {
+                var hbSvt = HbCore.BuildCliArgs(new HbSpec
+                {
+                    Input = "in.mkv",
+                    Output = "out.mkv",
+                    Encoder = "svt_av1",
+                    Speed = "medium",
+                    Container = "MKV",
+                    FpsText = "23.976",
+                    AudioMode = 2,
+                    SubtitleMode = "burn",
+                    SubtitleFile = tmpSrt,
+                    StartSeconds = 10,
+                    EndSeconds = 25,
+                });
+                AssertEq(hbSvt[hbSvt.IndexOf("-f") + 1], "av_mkv", "Case-insensitive container");
+                AssertEq(hbSvt[hbSvt.IndexOf("--encoder-preset") + 1], "6", "SVT-AV1 numeric preset");
+                AssertEq(hbSvt[hbSvt.IndexOf("-r") + 1], "23.976", "Decimal FPS for HandBrakeCLI");
+                Assert(hbSvt.Contains("-a") && hbSvt[hbSvt.IndexOf("-a") + 1] == "none", "No-audio uses -a none");
+                Assert(hbSvt.Contains("--srt-codeset") && hbSvt.Contains("UTF-8") && hbSvt.Contains("--srt-burn=1"),
+                    "SRT burn must include UTF-8 codeset and single-token --srt-burn=1");
+                Assert(!hbSvt.Contains("--optimize"), "MKV must omit --optimize");
+                Assert(hbSvt.Contains("--start-at") && hbSvt.Contains("seconds:10") && hbSvt.Contains("seconds:15"),
+                    "Time range must emit --start-at/--stop-at duration");
+
+                var hbAss = HbCore.BuildCliArgs(new HbSpec
+                {
+                    Input = "in.mkv",
+                    Output = "out.mp4",
+                    Encoder = "VP9",
+                    AudioMode = 1,
+                    AudioTrackIndex = -1,
+                    SubtitleMode = "burn",
+                    SubtitleFile = tmpAss,
+                });
+                Assert(!hbAss.Contains("--encoder-preset"), "VP9 omits x264 --encoder-preset");
+                Assert(hbAss.Contains("--all-audio"), "AudioTrackIndex -1 emits --all-audio");
+                Assert(hbAss.Contains("--ssa-file") && hbAss.Contains("--ssa-burn=1"), "ASS subtitle uses --ssa-file/--ssa-burn=1");
+            }
+            finally
+            {
+                try { File.Delete(tmpSrt); } catch { }
+                try { File.Delete(tmpAss); } catch { }
+            }
+
+            // HandBrakeCLI & mkvmerge progress parsing.
+            Assert(JobContext.TryParseExternalProgress("Encoding: task 1 of 1, 45.23 % (120.45 fps, avg 115.20 fps, ETA 00h01m23s)", out var hbProg));
+            Assert(Math.Abs(hbProg.Fraction - 0.4523) < 0.001 && Math.Abs(hbProg.Fps - 120.45) < 0.01 && hbProg.Eta == new TimeSpan(0, 1, 23));
+            Assert(JobContext.TryParseExternalProgress("Progress: 76%", out var mkvProg) && Math.Abs(mkvProg.Fraction - 0.76) < 0.001);
+
+            // Attachment extraction must NOT decode full movie; big-endian PCM transcodes for WAV.
+            var attArgs = Cmd.ExtractStream("movie.mkv", new StreamInfo { Index = 4, Type = "attachment" }, "font.ttf");
+            Assert(attArgs.Contains("-t") && attArgs.Contains("0") && attArgs.Contains("-c") && attArgs.Contains("copy"),
+                "Attachment dump must pass -t 0 -c copy: " + string.Join(" ", attArgs));
+            var pcmBeArgs = Cmd.ExtractStream("bd.m2ts", new StreamInfo { Index = 1, Type = "audio", Codec = "pcm_s24be" }, "track.wav");
+            Assert(pcmBeArgs.Contains("pcm_s24le"), "Big-endian 24-bit PCM into WAV must convert to pcm_s24le");
+
+            // Loudnorm with sampleRate=0 pins 48kHz; Convert to WebM with aacAudio uses libopus + -sn.
+            var lnArgs = Cmd.AudioEncode("a.wav", "b.wav", "WAV", 160, loudnorm: true, sampleRate: 0);
+            Assert(lnArgs.Contains("-ar") && lnArgs[lnArgs.IndexOf("-ar") + 1] == "48000", "Loudnorm auto rate must pin 48000 Hz");
+            var webmRemux = Cmd.Convert("a.mkv", "b.webm", "webm", aacAudio: true, 160, 0);
+            Assert(webmRemux.Contains("libopus") && !webmRemux.Contains("aac") && webmRemux.Contains("-sn"),
+                "WebM batch remux with audio transcode must emit libopus and -sn");
+            Assert(!Cmd.AudioEncoderUsesBitrate("自定义"), "Custom audio encoder should not claim bitrate selector usage");
+        });
+
+        Test("Audit regressions: Ff bit-depth, Runner.ParseHms negative, AppPaths GUID, AppState handoff, FilterBuilder, AdaptiveRowLayout", () =>
+        {
+            AssertEq(new StreamInfo { PixelFormat = "nv12" }.EffectiveBitDepth, 8, "nv12 is 8-bit");
+            AssertEq(new StreamInfo { PixelFormat = "yuv410p" }.EffectiveBitDepth, 8, "yuv410p is 8-bit");
+            AssertEq(new StreamInfo { PixelFormat = "yuv420p10le" }.EffectiveBitDepth, 10, "yuv420p10le is 10-bit");
+            AssertEq(new StreamInfo { PixelFormat = "p010le" }.EffectiveBitDepth, 10, "p010le is 10-bit");
+            AssertEq(new StreamInfo { PixelFormat = "yuv420p12le" }.EffectiveBitDepth, 12, "yuv420p12le is 12-bit");
+
+            AssertEq(Runner.ParseHms("-00:01:30.000000"), -1.0, "Negative HMS must be rejected");
+            Assert(Math.Abs(Runner.ParseHms("00:01:30.500") - 90.5) < 0.001);
+
+            // Long prefix NewTempFile must always retain unique random GUID suffix.
+            var longPrefix = new string('a', 60);
+            var t1 = AppPaths.NewTempFile(longPrefix, ".tmp");
+            var t2 = AppPaths.NewTempFile(longPrefix, ".tmp");
+            Assert(t1 != t2, "Long prefix NewTempFile must still be unique");
+
+            // Cross-page handoffs must invalidate stale MediaInfo.
+            var st = new AppState
+            {
+                ExtractInput = "a.mkv",
+                ExtractMediaInfo = new MediaInfo { Path = "a.mkv" },
+                ClipInput = "a.mp4",
+                ClipMediaInfo = new MediaInfo { Path = "a.mp4", Duration = 100 },
+                MediaInfoPath = "a.mp4",
+                MediaInfoData = new MediaInfo { Path = "a.mp4" },
+                VideoInput = "a.mp4",
+                VideoMediaInfo = new MediaInfo { Path = "a.mp4" },
+            };
+            st.SendToExtract("b.mkv");
+            Assert(st.ExtractMediaInfo == null, "SendToExtract must clear stale ExtractMediaInfo");
+            st.SendToClip("b.mp4");
+            Assert(st.ClipMediaInfo == null, "SendToClip must clear stale ClipMediaInfo");
+            st.SendToMediaInfo("b.mp4");
+            Assert(st.MediaInfoData == null, "SendToMediaInfo must clear stale MediaInfoData");
+            st.SendFilterToVideo("eq=brightness=0.1", "b.mp4");
+            Assert(st.VideoMediaInfo == null, "SendFilterToVideo must clear stale VideoMediaInfo when source changes");
+
+            // MuxTrackItemState notifies DisplayName and includes Title.
+            var tr = new MuxTrackItemState { FilePath = "sub.ass", Kind = "subtitle" };
+            bool displayChanged = false;
+            tr.PropertyChanged += (_, e) => { if (e.PropertyName == nameof(MuxTrackItemState.DisplayName)) displayChanged = true; };
+            tr.Title = "CHS";
+            Assert(displayChanged && tr.DisplayName.Contains("CHS"), "MuxTrackItemState must include Title in DisplayName and raise notification");
+
+            // FilterBuilder trim syncs audio + AviSynth+ chooses LWLibavVideoSource for MKV & converts colon crop.
+            var fTrim = new FilterSpec { VideoPath = "a.mkv", EnableTrim = true, TrimStartFrame = 24, TrimEndFrame = 72, EnableCrop = true, CropExpr = "1920:800:0:140" };
+            var fArgs = FilterBuilder.BuildFfmpegEncodeArgs(fTrim, "out.mp4", null, sourceFps: 24);
+            Assert(fArgs.Contains("-af") && fArgs.Any(x => x.Contains("atrim=start=1:end=3")) && fArgs.Contains("-shortest"),
+                "FilterBuilder trim must sync audio with atrim and -shortest: " + string.Join(" ", fArgs));
+            var avsMkv = FilterBuilder.BuildAviSynthPlusScript(fTrim);
+            Assert(avsMkv.Contains("LWLibavVideoSource") && avsMkv.Contains("Crop(video, 0, 140, 1920, 800)") && avsMkv.Contains("Trim(video, 24, 71)"),
+                "AviSynth+ MKV script mismatch:\n" + avsMkv);
+
+            // AdaptiveRowLayout skips collapsed cells and clamps overflowing Auto cells.
+            var cells = new[]
+            {
+                new AdaptiveCellSpec(AdaptiveCellKind.Auto, 0, 100, 100),
+                new AdaptiveCellSpec(AdaptiveCellKind.Auto, 0, 80, 80, IsCollapsed: true),
+                new AdaptiveCellSpec(AdaptiveCellKind.Star, 1, 0, 0),
+            };
+            var tokens = new[]
+            {
+                new AdaptiveToken { Cells = new[] { 0 } },
+                new AdaptiveToken { Cells = new[] { 1 } },
+                new AdaptiveToken { Cells = new[] { 2 } },
+            };
+            var packed = AdaptiveRowLayout.Pack(cells, tokens, 8, 300);
+            AssertEq(packed.Count, 1);
+            AssertEq(string.Join(",", packed[0].Cells), "0,2", "Collapsed cell must be excluded");
+            Assert(Math.Abs(packed[0].Widths[1] - (300 - 100 - 8)) < 0.01, "Star cell must get space without collapsed cell's spacing");
+
+            // Tar guard accepts ACL mode suffix and rejects unparseable lines.
+            ToolDownloader.ValidateTarVerboseListing("-rw-r--r--+ 0 0 0 1024 Jan 1 00:00 mkvtoolnix/mkvmerge.exe\n");
+            bool tarRejected = false;
+            try { ToolDownloader.ValidateTarVerboseListing("unexpected unparsed tar output line 9999999999\n"); }
+            catch (InvalidOperationException) { tarRejected = true; }
+            Assert(tarRejected, "Unparseable tar -tvf lines must be rejected instead of bypassed");
+
+            // Verify new bilingual translations exist.
+            L.SetLanguage(L.English);
+            AssertEq(L.T("立即休眠"), "Sleep now");
+            AssertEq(L.T("1920×1080 (黑边适配)"), "1920×1080 (letterbox)");
+            L.SetLanguage(L.Chinese);
+        });
+
         Console.WriteLine($"-------------------------------");
         Console.WriteLine($"Total: {_passed + _failed}, Passed: {_passed}, Failed: {_failed}");
         return _failed == 0 ? 0 : 1;

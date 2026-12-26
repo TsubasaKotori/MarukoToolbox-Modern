@@ -30,6 +30,7 @@ public sealed class AdaptiveRow : Panel
     private readonly double _spacing;
     private List<AdaptiveLine> _lines = new();
     private AdaptiveCellSpec[] _specs = Array.Empty<AdaptiveCellSpec>();
+    private double _lastPackWidth = -1;
 
     public AdaptiveRow(double spacing, params (GridLength w, FrameworkElement c)[] cells)
     {
@@ -50,10 +51,28 @@ public sealed class AdaptiveRow : Panel
         for (int i = 0; i + 1 < _cells.Count; i++)
         {
             if (_cells[i].Element is not TextBlock label || _cells[i].Width.IsStar) continue;
-            var nextEl = _cells[i + 1].Element;
+            // Skip trailing unit suffixes (an Auto TextBlock immediately following an input control).
+            if (_cells[i].Width.IsAuto && i > 0 && !_cells[i - 1].IsGap && _cells[i - 1].Element is not TextBlock)
+                continue;
+
+            int nextIdx = i + 1;
+            // Look past an optional inline Info icon (ⓘ) between a label and its control.
+            if (nextIdx < _cells.Count && _cells[nextIdx].Element is IconElement) nextIdx++;
+            if (nextIdx >= _cells.Count) continue;
+
+            var nextEl = _cells[nextIdx].Element;
             if (nextEl is Border { Child: null }) continue;
-            var target = nextEl is PathRow pr ? (DependencyObject)pr.Box : nextEl;
-            if (target is TextBox or ComboBox or CheckBox or RadioButton or Slider or NumBox or ToggleSwitch or Button)
+
+            static DependencyObject? ResolveControl(FrameworkElement el) => el switch
+            {
+                PathRow pr => pr.Box,
+                TextBox or ComboBox or CheckBox or RadioButton or Slider or NumBox or ToggleSwitch or Button => el,
+                Panel p => FindFirstInput(p),
+                _ => null,
+            };
+
+            var target = ResolveControl(nextEl);
+            if (target != null)
             {
                 if (Microsoft.UI.Xaml.Automation.AutomationProperties.GetLabeledBy(target) is null &&
                     string.IsNullOrEmpty(Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(target)))
@@ -62,6 +81,19 @@ public sealed class AdaptiveRow : Panel
                 }
             }
         }
+    }
+
+    private static DependencyObject? FindFirstInput(Panel panel)
+    {
+        foreach (var child in panel.Children)
+        {
+            if (child is PathRow pr) return pr.Box;
+            if (child is TextBox or ComboBox or CheckBox or RadioButton or Slider or NumBox or ToggleSwitch or Button)
+                return child;
+            if (child is Panel nested && FindFirstInput(nested) is { } found)
+                return found;
+        }
+        return null;
     }
 
     private void BuildTokens()
@@ -130,6 +162,8 @@ public sealed class AdaptiveRow : Panel
                 return tb.TextTrimming != TextTrimming.None ? 0 : Math.Min(natural, 400);
             case Slider:
                 return 0;
+            case PathRow:
+                return Math.Min(natural, 180);
             case ComboBox or TextBox:
                 return Math.Min(natural, 120);
             default:
@@ -143,24 +177,32 @@ public sealed class AdaptiveRow : Panel
         if (n == 0) return new Size(0, 0);
 
         double sumNominal = 0;
+        int visibleCount = 0;
         for (int i = 0; i < n; i++)
         {
             var cell = _cells[i];
-            if (cell.IsGap)
+            bool collapsed = cell.Element.Visibility == Visibility.Collapsed;
+            if (collapsed)
+            {
+                cell.Natural = 0;
+                cell.MeasuredWidth = 0;
+                cell.Nominal = 0;
+            }
+            else if (cell.IsGap)
             {
                 cell.Natural = 0;
                 cell.MeasuredWidth = 0;
                 cell.Nominal = cell.Width.IsAbsolute ? cell.Width.Value : 0;
+                visibleCount++;
             }
             else if (cell.Width.IsAbsolute)
             {
-                // Fixed-pixel cells always pack at Width.Value (AdaptiveRowLayout never reads Natural for Pixel cells),
-                // so measure them directly at their final pixel width once instead of measuring at Infinity and re-measuring.
                 double px = Math.Max(0, cell.Width.Value);
                 cell.Element.Measure(new Size(px, double.PositiveInfinity));
                 cell.Natural = px;
                 cell.MeasuredWidth = px;
                 cell.Nominal = px;
+                visibleCount++;
             }
             else
             {
@@ -170,20 +212,22 @@ public sealed class AdaptiveRow : Panel
                 cell.Natural = natural;
                 cell.MeasuredWidth = natural;
                 cell.Nominal = cell.Width.IsAuto ? natural : StarNominal(cell.Element, natural);
+                visibleCount++;
             }
             sumNominal += cell.Nominal;
 
             var kind = cell.Width.IsAbsolute ? AdaptiveCellKind.Pixel
                 : cell.Width.IsAuto ? AdaptiveCellKind.Auto
                 : AdaptiveCellKind.Star;
-            _specs[i] = new AdaptiveCellSpec(kind, cell.Width.Value, cell.Natural, cell.Nominal, cell.IsGap);
+            _specs[i] = new AdaptiveCellSpec(kind, cell.Width.Value, cell.Natural, cell.Nominal, cell.IsGap, collapsed);
         }
 
         double width = availableSize.Width;
         if (double.IsInfinity(width) || double.IsNaN(width))
-            width = sumNominal + _spacing * Math.Max(0, n - 1);
+            width = sumNominal + _spacing * Math.Max(0, visibleCount - 1);
         width = Math.Max(0, width);
 
+        _lastPackWidth = width;
         _lines = AdaptiveRowLayout.Pack(_specs, _tokens, _spacing, width);
 
         double y = 0;
@@ -212,6 +256,23 @@ public sealed class AdaptiveRow : Panel
 
     protected override Size ArrangeOverride(Size finalSize)
     {
+        if (_cells.Count > 0 && Math.Abs(finalSize.Width - _lastPackWidth) > 1.0 && finalSize.Width > 0)
+        {
+            _lastPackWidth = finalSize.Width;
+            _lines = AdaptiveRowLayout.Pack(_specs, _tokens, _spacing, finalSize.Width);
+            foreach (var line in _lines)
+            {
+                double lineHeight = 0;
+                for (int k = 0; k < line.Cells.Count; k++)
+                {
+                    var cell = _cells[line.Cells[k]];
+                    if (cell.IsGap) continue;
+                    lineHeight = Math.Max(lineHeight, cell.Element.DesiredSize.Height);
+                }
+                line.Height = lineHeight;
+            }
+        }
+
         double y = 0;
         foreach (var line in _lines)
         {

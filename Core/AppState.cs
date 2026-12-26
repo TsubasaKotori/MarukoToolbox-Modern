@@ -89,6 +89,7 @@ public sealed class AppState : ObservableObject
     public string FilterOutput { get; set; } = "";
     public string FilterScriptMode { get; set; } = "ffmpeg"; // ffmpeg | vs | avs
     public string FilterCustomScript { get; set; } = "";
+    public bool FilterScriptManual { get; set; }
 
     // ---- MediaInfo page state ----
     public string MediaInfoPath { get; set; } = "";
@@ -96,8 +97,10 @@ public sealed class AppState : ObservableObject
 
     // Cross-page handoff events so an already-constructed target page updates cleanly
     public event Action<string>? VideoInputRequested;
+    public event Action<IReadOnlyList<string>>? VideoBatchRequested;
     public event Action<string>? VideoFilterRequested;
     public event Action<string>? AudioInputRequested;
+    public event Action<IReadOnlyList<string>>? AudioBatchRequested;
     public event Action<string>? ExtractInputRequested;
     public event Action<string>? ClipInputRequested;
     public event Action<IReadOnlyList<string>>? MuxFilesRequested;
@@ -110,32 +113,82 @@ public sealed class AppState : ObservableObject
             VideoAudioTrackIndex = null;
             VideoSubtitleTrackIndex = null;
             VideoMediaInfo = null;
+            VideoOutput = "";
+            VideoSubtitle = "";
         }
         VideoInput = filePath;
         VideoInputRequested?.Invoke(filePath);
     }
 
+    public void SendBatchToVideo(IReadOnlyList<string> files)
+    {
+        if (files.Count == 0) return;
+        var seen = new HashSet<string>(VideoBatch, StringComparer.OrdinalIgnoreCase);
+        foreach (var f in files)
+        {
+            if (!string.IsNullOrWhiteSpace(f) && seen.Add(f))
+                VideoBatch.Add(f);
+        }
+        VideoBatchRequested?.Invoke(files);
+    }
+
     public void SendFilterToVideo(string filterExpr, string? sourceVideo = null)
     {
         VideoExtraFilter = filterExpr;
-        if (!string.IsNullOrWhiteSpace(sourceVideo)) VideoInput = sourceVideo;
+        if (!string.IsNullOrWhiteSpace(sourceVideo))
+        {
+            if (!string.Equals(VideoInput, sourceVideo, StringComparison.OrdinalIgnoreCase))
+            {
+                VideoAudioTrackIndex = null;
+                VideoSubtitleTrackIndex = null;
+                VideoMediaInfo = null;
+                VideoOutput = "";
+                VideoSubtitle = "";
+            }
+            VideoInput = sourceVideo;
+        }
         VideoFilterRequested?.Invoke(filterExpr);
     }
 
     public void SendToAudio(string filePath)
     {
+        if (!string.Equals(AudioInput, filePath, StringComparison.OrdinalIgnoreCase))
+            AudioOutput = "";
         AudioInput = filePath;
         AudioInputRequested?.Invoke(filePath);
     }
 
+    public void SendBatchToAudio(IReadOnlyList<string> files)
+    {
+        if (files.Count == 0) return;
+        var seen = new HashSet<string>(AudioBatch, StringComparer.OrdinalIgnoreCase);
+        foreach (var f in files)
+        {
+            if (!string.IsNullOrWhiteSpace(f) && seen.Add(f))
+                AudioBatch.Add(f);
+        }
+        AudioBatchRequested?.Invoke(files);
+    }
+
     public void SendToExtract(string filePath)
     {
+        if (!string.Equals(ExtractInput, filePath, StringComparison.OrdinalIgnoreCase))
+        {
+            ExtractMediaInfo = null;
+            ExtractSelectedStreams.Clear();
+            ExtractHasSavedSelection = false;
+        }
         ExtractInput = filePath;
         ExtractInputRequested?.Invoke(filePath);
     }
 
     public void SendToClip(string filePath)
     {
+        if (!string.Equals(ClipInput, filePath, StringComparison.OrdinalIgnoreCase))
+        {
+            ClipMediaInfo = null;
+            ClipOutput = "";
+        }
         ClipInput = filePath;
         ClipInputRequested?.Invoke(filePath);
     }
@@ -148,6 +201,8 @@ public sealed class AppState : ObservableObject
 
     public void SendToMediaInfo(string filePath)
     {
+        if (!string.Equals(MediaInfoPath, filePath, StringComparison.OrdinalIgnoreCase))
+            MediaInfoData = null;
         MediaInfoPath = filePath;
         MediaInfoRequested?.Invoke(filePath);
     }
@@ -163,13 +218,13 @@ public sealed class MuxTrackItemState : ObservableObject
     private bool _isDefault;
     private double _delaySeconds;
 
-    public string FilePath { get => _filePath; set => SetProperty(ref _filePath, value); }
-    public string Kind { get => _kind; set => SetProperty(ref _kind, value); }
-    public int StreamIndex { get => _streamIndex; set => SetProperty(ref _streamIndex, value); }
-    public string Language { get => _language; set => SetProperty(ref _language, value); }
-    public string Title { get => _title; set => SetProperty(ref _title, value); }
-    public bool IsDefault { get => _isDefault; set => SetProperty(ref _isDefault, value); }
-    public double DelaySeconds { get => _delaySeconds; set => SetProperty(ref _delaySeconds, value); }
+    public string FilePath { get => _filePath; set { if (SetProperty(ref _filePath, value)) OnPropertyChanged(nameof(DisplayName)); } }
+    public string Kind { get => _kind; set { if (SetProperty(ref _kind, value)) OnPropertyChanged(nameof(DisplayName)); } }
+    public int StreamIndex { get => _streamIndex; set { if (SetProperty(ref _streamIndex, value)) OnPropertyChanged(nameof(DisplayName)); } }
+    public string Language { get => _language; set { if (SetProperty(ref _language, value)) OnPropertyChanged(nameof(DisplayName)); } }
+    public string Title { get => _title; set { if (SetProperty(ref _title, value)) OnPropertyChanged(nameof(DisplayName)); } }
+    public bool IsDefault { get => _isDefault; set { if (SetProperty(ref _isDefault, value)) OnPropertyChanged(nameof(DisplayName)); } }
+    public double DelaySeconds { get => _delaySeconds; set { if (SetProperty(ref _delaySeconds, value)) OnPropertyChanged(nameof(DisplayName)); } }
 
     public string DisplayName
     {
@@ -183,6 +238,7 @@ public sealed class MuxTrackItemState : ObservableObject
                 _ => Kind,
             };
             return $"{kindLabel} · {System.IO.Path.GetFileName(FilePath)}" +
+                (string.IsNullOrEmpty(Title) ? "" : $" 「{Title}」") +
                 (string.IsNullOrEmpty(Language) ? "" : $" [{Language}]") +
                 (Math.Abs(DelaySeconds) > 0.001 ? $" ({DelaySeconds:+0.###;-0.###}s)" : "") +
                 (IsDefault ? $" [{L.T("默认")}]" : "");

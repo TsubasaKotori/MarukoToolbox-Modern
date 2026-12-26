@@ -20,8 +20,15 @@ namespace MarukoToolbox.Pages;
 /// </summary>
 public sealed class MediaInfoPage : UserControl
 {
-    private readonly PathRow _fileRow = new("选择视频", 96);
+    private readonly PathRow _fileRow = new("选择媒体", 96);
     private readonly StackPanel _badgeRow = new() { Orientation = Orientation.Horizontal, Spacing = 6 };
+    private readonly ScrollViewer _badgeScroll = new()
+    {
+        HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
+        VerticalScrollBarVisibility = ScrollBarVisibility.Disabled,
+        HorizontalScrollMode = ScrollMode.Auto,
+        VerticalScrollMode = ScrollMode.Disabled,
+    };
     private readonly StackPanel _sections = new() { Spacing = 6 };
     private readonly ScrollViewer _scroll = new()
     {
@@ -64,22 +71,22 @@ public sealed class MediaInfoPage : UserControl
         };
         _fileRow.Box.TextChanged += async (_, _) =>
         {
-            if (_settingText) return;
-            var t = _fileRow.Text.Trim();
+            if (_settingText || _unloaded) return;
+            var t = Cmd.NormalizePath(_fileRow.Text);
             if (t.Length == 0 || string.Equals(t, _current, StringComparison.OrdinalIgnoreCase)) return;
             var checkVer = Interlocked.Increment(ref _textCheckVersion);
             await Task.Delay(180);
-            if (checkVer != _textCheckVersion) return;
+            if (_unloaded || checkVer != _textCheckVersion) return;
             bool exists = await Task.Run(() =>
             {
                 try { return File.Exists(t); } catch { return false; }
             });
-            if (checkVer != _textCheckVersion || !exists) return;
+            if (_unloaded || checkVer != _textCheckVersion || !exists) return;
             if (!string.Equals(t, _current, StringComparison.OrdinalIgnoreCase))
                 await ShowAsync(t);
         };
 
-        _sendVideoBtn.Click += (_, _) => { if (!string.IsNullOrEmpty(_current)) { AppState.Current.SendToVideo(_current); App.Window?.SelectTab("video"); } };
+        _sendVideoBtn.Click += (_, _) => { if (!string.IsNullOrEmpty(_current)) { App.Settings.VideoBatchMode = false; AppState.Current.SendToVideo(_current); App.Window?.SelectTab("video"); } };
         _sendExtractBtn.Click += (_, _) => { if (!string.IsNullOrEmpty(_current)) { AppState.Current.SendToExtract(_current); App.Window?.SelectTab("extract"); } };
         _sendClipBtn.Click += (_, _) => { if (!string.IsNullOrEmpty(_current)) { AppState.Current.SendToClip(_current); App.Window?.SelectTab("common"); } };
         _copyBtn.Click += (_, _) => { Ui.CopyToClipboard(_plain); Ui.FlashButtonText(_copyBtn, "已复制"); };
@@ -91,6 +98,7 @@ public sealed class MediaInfoPage : UserControl
         var clearBtn = Ui.ClearBtn();
         clearBtn.Click += (_, _) =>
         {
+            Interlocked.Increment(ref _textCheckVersion);
             CancelProbe();
             _current = "";
             _plain = "";
@@ -108,7 +116,8 @@ public sealed class MediaInfoPage : UserControl
         root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         root.RowDefinitions.Add(new RowDefinition { Height = Ui.Star() });
 
-        var fileGroup = Ui.Group("文件", Ui.VStack(6, _fileRow, _badgeRow), null, clearBtn);
+        _badgeScroll.Content = _badgeRow;
+        var fileGroup = Ui.Group("文件", Ui.VStack(6, _fileRow, _badgeScroll), null, clearBtn);
 
         var treeHost = Ui.EntranceChildren(new Grid(), 10);
         treeHost.Children.Add(_empty);
@@ -152,7 +161,9 @@ public sealed class MediaInfoPage : UserControl
         Loaded += OnLoaded;
         Unloaded += OnUnloaded;
 
-        if (AppState.Current.MediaInfoData is { } cached && File.Exists(cached.Path))
+        if (AppState.Current.MediaInfoData is { } cached &&
+            (string.IsNullOrWhiteSpace(AppState.Current.MediaInfoPath) ||
+             string.Equals(cached.Path, AppState.Current.MediaInfoPath, StringComparison.OrdinalIgnoreCase)))
         {
             _current = cached.Path;
             _settingText = true;
@@ -167,6 +178,7 @@ public sealed class MediaInfoPage : UserControl
     }
 
     private bool _subscribed;
+    private bool _unloaded;
 
     private void SubscribeEvents()
     {
@@ -175,20 +187,24 @@ public sealed class MediaInfoPage : UserControl
         AppState.Current.MediaInfoRequested += OnExternalMediaInfo;
     }
 
-    private void OnLoaded(object sender, RoutedEventArgs e)
+    private async void OnLoaded(object sender, RoutedEventArgs e)
     {
+        _unloaded = false;
         SubscribeEvents();
         var pending = AppState.Current.MediaInfoPath;
         if (!string.IsNullOrWhiteSpace(pending) &&
-            !string.Equals(_current, pending, StringComparison.OrdinalIgnoreCase) &&
-            File.Exists(pending))
+            !string.Equals(_current, pending, StringComparison.OrdinalIgnoreCase))
         {
-            _ = ShowAsync(pending);
+            bool exists = await Task.Run(() => { try { return File.Exists(pending); } catch { return false; } });
+            if (!_unloaded && exists && string.Equals(AppState.Current.MediaInfoPath, pending, StringComparison.OrdinalIgnoreCase))
+                await ShowAsync(pending);
         }
     }
 
     private void OnUnloaded(object sender, RoutedEventArgs e)
     {
+        _unloaded = true;
+        Interlocked.Increment(ref _textCheckVersion);
         if (_subscribed)
         {
             _subscribed = false;
@@ -197,7 +213,10 @@ public sealed class MediaInfoPage : UserControl
         CancelProbe();
     }
 
-    private void OnExternalMediaInfo(string path) => DispatcherQueue.TryEnqueue(() => _ = ShowAsync(path));
+    private void OnExternalMediaInfo(string path) => DispatcherQueue.TryEnqueue(() =>
+    {
+        if (!_unloaded && _subscribed) _ = ShowAsync(path);
+    });
 
     private void SetButtonsEnabled(bool enabled)
     {
@@ -265,6 +284,7 @@ public sealed class MediaInfoPage : UserControl
 
         if (mi == null)
         {
+            AppState.Current.MediaInfoData = null;
             ShowEmpty(L.T("无法读取媒体信息（不是媒体文件，或 ffprobe 不可用）。"));
             return;
         }
@@ -418,10 +438,11 @@ public sealed class MediaInfoPage : UserControl
     private static Grid Row(string key, string value)
     {
         var g = new Grid { ColumnSpacing = 10, Margin = new Thickness(0, 1, 0, 1) };
-        g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(98) });
+        g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(L.IsEnglish ? 116 : 98) });
         g.ColumnDefinitions.Add(new ColumnDefinition { Width = Ui.Star() });
         var k = Ui.Hint(key);
         k.TextWrapping = TextWrapping.NoWrap;
+        k.TextTrimming = TextTrimming.CharacterEllipsis;
         var v = Ui.Tabular(new TextBlock
         {
             Text = string.IsNullOrEmpty(value) ? "-" : value,
@@ -453,7 +474,7 @@ public sealed class MediaInfoPage : UserControl
 
     private static string ClockText(double seconds)
     {
-        if (seconds <= 0) return "-";
+        if (double.IsNaN(seconds) || double.IsInfinity(seconds) || seconds <= 0 || seconds > 86400 * 365) return "-";
         var t = TimeSpan.FromSeconds(seconds);
         return t.TotalHours >= 1
             ? $"{(int)t.TotalHours}:{t.Minutes:00}:{t.Seconds:00}.{t.Milliseconds:000}"
@@ -467,6 +488,12 @@ public sealed class MediaInfoPage : UserControl
         if (string.IsNullOrEmpty(profile)) return "-";
         if (s.Level <= 0) return profile;
         var codec = (s.Codec ?? "").ToLowerInvariant();
+        if (codec == "av1")
+        {
+            int major = 2 + (s.Level >> 2);
+            int minor = s.Level & 3;
+            return $"{profile}@L{major}.{minor}";
+        }
         var lv = codec == "hevc" ? s.Level / 30.0 : s.Level / 10.0;
         return $"{profile}@L{lv.ToString("0.#", CultureInfo.InvariantCulture)}";
     }

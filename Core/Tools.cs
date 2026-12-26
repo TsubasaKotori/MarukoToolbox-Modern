@@ -60,68 +60,70 @@ public static class Tools
     public static void Refresh(AppSettings? explicitSettings = null)
     {
         InvalidateExistsCache();
-        var pathDirs = GetPathDirs();
+        string[]? pathDirs = null;
+        string[] LazyPathDirs() => pathDirs ??= GetPathDirs();
+
         var s = explicitSettings ?? SettingsProvider?.Invoke() ?? new AppSettings();
         var managedFfmpegBin = Path.Combine(AppPaths.ManagedToolsDir, "ffmpeg", "bin");
         var managedFfmpegRoot = Path.Combine(AppPaths.ManagedToolsDir, "ffmpeg");
         var appTools = Path.Combine(AppContext.BaseDirectory, "tools");
 
         Ffmpeg = FirstExisting(
-            s.FfmpegPath,
-            Path.Combine(appTools, FfmpegName),
-            Path.Combine(appTools, "ffmpeg", FfmpegName),
-            Path.Combine(managedFfmpegBin, FfmpegName),
-            Path.Combine(managedFfmpegRoot, FfmpegName),
-            FindOnPath(FfmpegName, pathDirs)) ?? "";
+            () => CleanConfiguredPath(s.FfmpegPath),
+            () => Path.Combine(appTools, FfmpegName),
+            () => Path.Combine(appTools, "ffmpeg", FfmpegName),
+            () => Path.Combine(managedFfmpegBin, FfmpegName),
+            () => Path.Combine(managedFfmpegRoot, FfmpegName),
+            () => FindOnPath(FfmpegName, LazyPathDirs())) ?? "";
 
         Ffprobe = FirstExisting(
-            s.FfprobePath,
-            SiblingOf(Ffmpeg, FfprobeName),
-            Path.Combine(appTools, FfprobeName),
-            Path.Combine(managedFfmpegBin, FfprobeName),
-            Path.Combine(managedFfmpegRoot, FfprobeName),
-            FindOnPath(FfprobeName, pathDirs)) ?? "";
+            () => CleanConfiguredPath(s.FfprobePath),
+            () => SiblingOf(Ffmpeg, FfprobeName),
+            () => Path.Combine(appTools, FfprobeName),
+            () => Path.Combine(managedFfmpegBin, FfprobeName),
+            () => Path.Combine(managedFfmpegRoot, FfprobeName),
+            () => FindOnPath(FfprobeName, LazyPathDirs())) ?? "";
 
         Player = FirstExisting(
-            s.PlayerPath,
-            Path.Combine(appTools, "mpv.exe"),
-            Path.Combine(appTools, "ffplay.exe"),
-            SiblingOf(Ffmpeg, "ffplay.exe"),
-            FindOnPath("mpv.exe", pathDirs),
-            FindOnPath("ffplay.exe", pathDirs),
-            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "DAUM", "PotPlayer", "PotPlayerMini64.exe"),
-            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "VideoLAN", "VLC", "vlc.exe")) ?? "";
+            () => CleanConfiguredPath(s.PlayerPath),
+            () => Path.Combine(appTools, "mpv.exe"),
+            () => Path.Combine(appTools, "ffplay.exe"),
+            () => SiblingOf(Ffmpeg, "ffplay.exe"),
+            () => FindOnPath("mpv.exe", LazyPathDirs()),
+            () => FindOnPath("ffplay.exe", LazyPathDirs()),
+            () => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "DAUM", "PotPlayer", "PotPlayerMini64.exe"),
+            () => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "VideoLAN", "VLC", "vlc.exe")) ?? "";
 
         var mkvDefaultDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "MKVToolNix");
         MkvMerge = FirstExisting(
-            s.MkvMergePath,
-            Path.Combine(appTools, "mkvtoolnix", "mkvmerge.exe"),
-            Path.Combine(AppPaths.ManagedToolsDir, "mkvtoolnix", "mkvmerge.exe"),
-            Path.Combine(mkvDefaultDir, "mkvmerge.exe"),
-            FindOnPath("mkvmerge.exe", pathDirs)) ?? "";
+            () => CleanConfiguredPath(s.MkvMergePath),
+            () => Path.Combine(appTools, "mkvtoolnix", "mkvmerge.exe"),
+            () => Path.Combine(AppPaths.ManagedToolsDir, "mkvtoolnix", "mkvmerge.exe"),
+            () => Path.Combine(mkvDefaultDir, "mkvmerge.exe"),
+            () => FindOnPath("mkvmerge.exe", LazyPathDirs())) ?? "";
 
         MkvExtract = FirstExisting(
-            s.MkvExtractPath,
-            SiblingOf(MkvMerge, "mkvextract.exe"),
-            Path.Combine(appTools, "mkvtoolnix", "mkvextract.exe"),
-            Path.Combine(AppPaths.ManagedToolsDir, "mkvtoolnix", "mkvextract.exe"),
-            Path.Combine(mkvDefaultDir, "mkvextract.exe"),
-            FindOnPath("mkvextract.exe", pathDirs)) ?? "";
+            () => CleanConfiguredPath(s.MkvExtractPath),
+            () => SiblingOf(MkvMerge, "mkvextract.exe"),
+            () => Path.Combine(appTools, "mkvtoolnix", "mkvextract.exe"),
+            () => Path.Combine(AppPaths.ManagedToolsDir, "mkvtoolnix", "mkvextract.exe"),
+            () => Path.Combine(mkvDefaultDir, "mkvextract.exe"),
+            () => FindOnPath("mkvextract.exe", LazyPathDirs())) ?? "";
 
         HandBrakeCli = FirstExisting(
-            s.HandBrakePath,
-            Path.Combine(appTools, "handbrake", "HandBrakeCLI.exe"),
-            Path.Combine(appTools, "HandBrakeCLI.exe"),
-            Path.Combine(AppPaths.ManagedToolsDir, "handbrake", "HandBrakeCLI.exe"),
-            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "HandBrake", "HandBrakeCLI.exe"),
-            FindOnPath("HandBrakeCLI.exe", pathDirs)) ?? "";
+            () => CleanConfiguredPath(s.HandBrakePath),
+            () => Path.Combine(appTools, "handbrake", "HandBrakeCLI.exe"),
+            () => Path.Combine(appTools, "HandBrakeCLI.exe"),
+            () => Path.Combine(AppPaths.ManagedToolsDir, "handbrake", "HandBrakeCLI.exe"),
+            () => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "HandBrake", "HandBrakeCLI.exe"),
+            () => FindOnPath("HandBrakeCLI.exe", LazyPathDirs())) ?? "";
 
         MediaInfoDll = FirstExisting(
-            s.MediaInfoPath,
-            Path.Combine(AppContext.BaseDirectory, "MediaInfo.dll"),
-            Path.Combine(appTools, "MediaInfo.dll"),
-            Path.Combine(AppPaths.ManagedToolsDir, "mediainfo", "MediaInfo.dll"),
-            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "MediaInfo", "MediaInfo.dll")) ?? "";
+            () => CleanConfiguredPath(s.MediaInfoPath),
+            () => Path.Combine(AppContext.BaseDirectory, "MediaInfo.dll"),
+            () => Path.Combine(appTools, "MediaInfo.dll"),
+            () => Path.Combine(AppPaths.ManagedToolsDir, "mediainfo", "MediaInfo.dll"),
+            () => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "MediaInfo", "MediaInfo.dll")) ?? "";
     }
 
     /// <summary>Overrides tool paths directly (used by unit tests).</summary>
@@ -130,6 +132,12 @@ public static class Tools
         InvalidateExistsCache();
         Ffmpeg = ffmpeg ?? "";
         Ffprobe = ffprobe ?? "";
+    }
+
+    private static string? CleanConfiguredPath(string? p)
+    {
+        var norm = Cmd.NormalizePath(p);
+        return string.IsNullOrEmpty(norm) ? null : norm;
     }
 
     private static string? SiblingOf(string path, string exe)
@@ -141,7 +149,15 @@ public static class Tools
 
     private static string? Existing(string? p) => ExistsCached(p) ? p : null;
 
-    private static string? FirstExisting(params string?[] paths) => paths.Select(Existing).FirstOrDefault(p => p != null);
+    private static string? FirstExisting(params Func<string?>[] providers)
+    {
+        foreach (var provider in providers)
+        {
+            var candidate = Existing(provider());
+            if (candidate != null) return candidate;
+        }
+        return null;
+    }
 
     public static string? FindOnPath(string exe)
     {

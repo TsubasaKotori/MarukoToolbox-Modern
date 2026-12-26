@@ -9,6 +9,7 @@ namespace MarukoToolbox.Core;
 /// </summary>
 public static class AppPaths
 {
+    private static readonly object PathGate = new();
     private static string? _dataDir;
     private static string? _sessionTempDir;
 
@@ -21,30 +22,34 @@ public static class AppPaths
         get
         {
             if (_dataDir != null) return _dataDir;
-
-            var candidates = new[]
+            lock (PathGate)
             {
-                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "MarukoToolbox"),
-                Path.Combine(Path.GetTempPath(), "MarukoToolbox"),
-                AppContext.BaseDirectory,
-            };
+                if (_dataDir != null) return _dataDir;
 
-            foreach (var dir in candidates)
-            {
-                try
+                var candidates = new[]
                 {
-                    Directory.CreateDirectory(dir);
-                    var probe = Path.Combine(dir, ".writable");
-                    File.WriteAllText(probe, "1");
-                    File.Delete(probe);
-                    _dataDir = dir;
-                    return dir;
-                }
-                catch { }
-            }
+                    Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "MarukoToolbox"),
+                    Path.Combine(Path.GetTempPath(), "MarukoToolbox"),
+                    AppContext.BaseDirectory,
+                };
 
-            _dataDir = Path.GetTempPath();
-            return _dataDir;
+                foreach (var dir in candidates)
+                {
+                    try
+                    {
+                        Directory.CreateDirectory(dir);
+                        var probe = Path.Combine(dir, $".writable-{Environment.ProcessId}-{Guid.NewGuid().ToString("N")[..8]}");
+                        File.WriteAllText(probe, "1");
+                        File.Delete(probe);
+                        _dataDir = dir;
+                        return dir;
+                    }
+                    catch { }
+                }
+
+                _dataDir = Path.GetTempPath();
+                return _dataDir;
+            }
         }
     }
 
@@ -74,10 +79,14 @@ public static class AppPaths
         get
         {
             if (_sessionTempDir != null) return _sessionTempDir;
-            var dir = Path.Combine(Path.GetTempPath(), "MarukoToolbox", $"session-{Environment.ProcessId}-{Guid.NewGuid():N}"[..24]);
-            try { Directory.CreateDirectory(dir); } catch { }
-            _sessionTempDir = dir;
-            return dir;
+            lock (PathGate)
+            {
+                if (_sessionTempDir != null) return _sessionTempDir;
+                var dir = Path.Combine(Path.GetTempPath(), "MarukoToolbox", $"session-{Environment.ProcessId}-{Guid.NewGuid().ToString("N")[..8]}");
+                try { Directory.CreateDirectory(dir); } catch { }
+                _sessionTempDir = dir;
+                return dir;
+            }
         }
     }
 
@@ -86,17 +95,21 @@ public static class AppPaths
     {
         if (!ext.StartsWith('.')) ext = "." + ext;
         try { Directory.CreateDirectory(SessionTempDir); } catch { }
-        return Path.Combine(SessionTempDir, $"{prefix}-{Guid.NewGuid():N}"[..Math.Min(prefix.Length + 9, 40)] + ext);
+        var safePrefix = string.IsNullOrWhiteSpace(prefix) ? "tmp" : prefix.Trim();
+        if (safePrefix.Length > 24) safePrefix = safePrefix[..24];
+        return Path.Combine(SessionTempDir, $"{safePrefix}-{Guid.NewGuid().ToString("N")[..8]}{ext}");
     }
 
     /// <summary>Deletes all files created in this process's session temp directory.</summary>
     public static void CleanupSessionTemp()
     {
-        if (string.IsNullOrEmpty(_sessionTempDir)) return;
+        string? dir;
+        lock (PathGate) dir = _sessionTempDir;
+        if (string.IsNullOrEmpty(dir)) return;
         try
         {
-            if (Directory.Exists(_sessionTempDir))
-                Directory.Delete(_sessionTempDir, true);
+            if (Directory.Exists(dir))
+                Directory.Delete(dir, true);
         }
         catch { }
     }

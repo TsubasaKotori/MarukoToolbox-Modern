@@ -151,7 +151,7 @@ public static class Encoders
                 {
                     if (_ffmpegCodecs.Count > 0 && !_ffmpegCodecs.Contains(e.Codec))
                         continue;
-                    if (e.Hardware && _hwProbed && !_verifiedHwIds.Contains(e.Id))
+                    if (e.Hardware && (!_hwProbed || !_verifiedHwIds.Contains(e.Id)))
                         continue;
                     list.Add(e);
                 }
@@ -181,8 +181,8 @@ public static class Encoders
         string[] priority = preference.ToLowerInvariant() switch
         {
             "h264" => new[] { "nvenc_h264", "qsv_h264", "amf_h264", "nvenc_h265", "qsv_h265", "amf_h265" },
-            "hevc10" => new[] { "nvenc_h265_10bit", "qsv_h265_10bit", "nvenc_h265", "qsv_h265", "amf_h265", "nvenc_h264", "qsv_h264", "amf_h264" },
-            "av1" => new[] { "nvenc_av1_10bit", "nvenc_av1", "qsv_av1", "amf_av1", "nvenc_h265_10bit", "qsv_h265_10bit", "amf_h265" },
+            "hevc10" => new[] { "nvenc_h265_10bit", "qsv_h265_10bit", "amf_h265_10bit", "nvenc_h265", "qsv_h265", "amf_h265", "nvenc_h264", "qsv_h264", "amf_h264" },
+            "av1" => new[] { "nvenc_av1_10bit", "qsv_av1_10bit", "amf_av1_10bit", "nvenc_av1", "qsv_av1", "amf_av1", "nvenc_h265_10bit", "qsv_h265_10bit", "amf_h265_10bit", "amf_h265" },
             _ => new[] { "nvenc_h265", "qsv_h265", "amf_h265", "nvenc_h264", "qsv_h264", "amf_h264" },
         };
         foreach (var id in priority)
@@ -303,6 +303,7 @@ public static class Encoders
             if (vCode == 0)
                 versionLine = vOut.Split('\n').FirstOrDefault(l => !string.IsNullOrWhiteSpace(l))?.Trim() ?? "";
         }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
         catch { }
 
         try
@@ -310,6 +311,7 @@ public static class Encoders
             var (eCode, eOut, _) = await Runner.CaptureAsync(exe, new[] { "-hide_banner", "-encoders" }, ct, 5000).ConfigureAwait(false);
             if (eCode == 0) codecs = ParseEncoderList(eOut);
         }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
         catch { }
 
         // Publish software encoders right away before waiting on hardware probes
@@ -333,7 +335,7 @@ public static class Encoders
         {
             using var sem = new SemaphoreSlim(2, 2);
 
-            async Task<bool> ProbeAsync(VideoEncoderInfo enc)
+            async Task<bool> ProbeAsync(VideoEncoderInfo enc, int timeoutMs = 2500)
             {
                 await sem.WaitAsync(ct).ConfigureAwait(false);
                 try
@@ -347,9 +349,10 @@ public static class Encoders
                         "-pix_fmt", enc.PixelFormat,
                         "-f", "null", "-"
                     };
-                    var (code, _, _) = await Runner.CaptureAsync(exe, args, ct, 1500).ConfigureAwait(false);
+                    var (code, _, _) = await Runner.CaptureAsync(exe, args, ct, timeoutMs).ConfigureAwait(false);
                     return code == 0;
                 }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
                 catch { return false; }
                 finally { sem.Release(); }
             }
@@ -363,7 +366,8 @@ public static class Encoders
                 v.Items,
                 Gate = v.Items.FirstOrDefault(e => e.BitDepth == 8 && e.Codec.StartsWith("h264", StringComparison.OrdinalIgnoreCase)) ?? v.Items[0],
             }).ToList();
-            var gateTasks = gates.Select(g => ProbeAsync(g.Gate)).ToList();
+            // Give the first vendor gate probe a slightly wider budget to tolerate dGPU D3cold wake-up.
+            var gateTasks = gates.Select(g => ProbeAsync(g.Gate, 3000)).ToList();
             await Task.WhenAll(gateTasks).ConfigureAwait(false);
 
             var rest = new List<VideoEncoderInfo>();
@@ -378,12 +382,14 @@ public static class Encoders
             }
             await Task.WhenAll(rest.Select(async enc =>
             {
-                if (await ProbeAsync(enc).ConfigureAwait(false))
+                if (await ProbeAsync(enc, 2000).ConfigureAwait(false))
                 {
                     lock (verified) verified.Add(enc.Id);
                 }
             })).ConfigureAwait(false);
         }
+
+        ct.ThrowIfCancellationRequested();
 
         lock (Gate)
         {

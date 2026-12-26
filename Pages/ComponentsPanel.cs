@@ -52,6 +52,9 @@ public sealed class ComponentsPanel : UserControl
     private bool _downloading;
     private CancellationTokenSource? _dlCts;
     private ComponentRow? _activeRow;
+    private bool _subscribed;
+    private bool _unloaded;
+    private int _refreshVersion;
 
     public ComponentsPanel()
     {
@@ -94,11 +97,129 @@ public sealed class ComponentsPanel : UserControl
             new Border { Style = S.AppStyle("CardBorderStyle"), Child = list },
             _info);
 
-        Loaded += async (_, _) =>
+        Loaded += OnLoaded;
+        Unloaded += OnUnloaded;
+    }
+
+    private void SubscribeDownloadEvents()
+    {
+        if (_subscribed) return;
+        _subscribed = true;
+        ToolDownloader.DownloadProgressChanged += OnGlobalDownloadProgress;
+        ToolDownloader.DownloadFinished += OnGlobalDownloadFinished;
+    }
+
+    private void UnsubscribeDownloadEvents()
+    {
+        if (!_subscribed) return;
+        _subscribed = false;
+        ToolDownloader.DownloadProgressChanged -= OnGlobalDownloadProgress;
+        ToolDownloader.DownloadFinished -= OnGlobalDownloadFinished;
+    }
+
+    private async void OnLoaded(object sender, RoutedEventArgs e)
+    {
+        _unloaded = false;
+        SubscribeDownloadEvents();
+        SyncActiveDownloadFromGlobal();
+        await RefreshStatusAsync(rescanTools: true);
+    }
+
+    private void OnUnloaded(object sender, RoutedEventArgs e)
+    {
+        _unloaded = true;
+        UnsubscribeDownloadEvents();
+    }
+
+    private ComponentRow? RowForKey(string? key) => key switch
+    {
+        "ffmpeg" => _ffmpeg,
+        "mkvtoolnix" => _mkv,
+        "mediainfo" => _mediaInfo,
+        "handbrake" => _handBrake,
+        _ => null,
+    };
+
+    private void SyncActiveDownloadFromGlobal()
+    {
+        if (!ToolDownloader.IsDownloading) return;
+        var row = RowForKey(ToolDownloader.ActiveComponent);
+        if (row?.Download is not { } btn) return;
+
+        _downloading = true;
+        _activeRow = row;
+        btn.Content = L.T("取消下载");
+        if (ReferenceEquals(row, _ffmpeg)) btn.Flyout = null;
+        SetBusyState(row);
+        row.Progress.Visibility = Visibility.Visible;
+        if (ToolDownloader.LastProgress is { } lp)
         {
-            await RefreshStatusAsync(rescanTools: true);
-        };
-        _ = RefreshStatusAsync(rescanTools: false);
+            ApplyDownloadProgress(row, lp);
+        }
+        else
+        {
+            row.Progress.IsIndeterminate = true;
+            row.Subtitle.Text = L.T("正在准备下载…");
+        }
+    }
+
+    private static void ApplyDownloadProgress(ComponentRow row, ToolDownloader.DownloadProgress p)
+    {
+        row.Progress.IsIndeterminate = p.Fraction <= 0;
+        row.Progress.Value = p.Fraction;
+        var mb = p.TotalBytes is > 0
+            ? $" ({p.BytesReceived / 1024.0 / 1024.0:0.0} / {p.TotalBytes.Value / 1024.0 / 1024.0:0.0} MB)"
+            : "";
+        row.Subtitle.Text = p.Stage + mb;
+    }
+
+    private void OnGlobalDownloadProgress(string component, ToolDownloader.DownloadProgress p)
+    {
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            if (_unloaded) return;
+            var row = RowForKey(component);
+            if (row == null) return;
+            if (!_downloading || !ReferenceEquals(_activeRow, row))
+                SyncActiveDownloadFromGlobal();
+            ApplyDownloadProgress(row, p);
+        });
+    }
+
+    private void OnGlobalDownloadFinished(string component, bool succeeded, bool cancelled, string? errorMsg)
+    {
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            if (_unloaded) return;
+            var row = RowForKey(component) ?? _activeRow;
+            _downloading = false;
+            _activeRow = null;
+            if (row?.Download is { } btn && ReferenceEquals(row, _ffmpeg))
+                btn.Flyout = _ffmpegSourceMenu;
+            if (row != null)
+                row.Progress.Visibility = Visibility.Collapsed;
+            SetBusyState(null);
+            if (succeeded)
+            {
+                SetInfo(component switch
+                {
+                    "ffmpeg" => L.T("FFmpeg 安装完成"),
+                    "mkvtoolnix" => L.T("MKVToolNix 安装完成"),
+                    "mediainfo" => L.T("MediaInfo 安装完成"),
+                    "handbrake" => L.T("HandBrake 安装完成"),
+                    _ => "",
+                });
+            }
+            else if (cancelled)
+            {
+                SetInfo(L.T("已取消下载"));
+            }
+            else if (!string.IsNullOrWhiteSpace(errorMsg))
+            {
+                SetInfo(L.T("失败") + ": " + errorMsg);
+            }
+            _ = RefreshStatusAsync(rescanTools: true);
+        });
     }
 
     private static ComponentRow CreateRow(Part kind, string glyph, string title, string description, string ext, Button? download)
@@ -371,6 +492,7 @@ public sealed class ComponentsPanel : UserControl
 
     private async Task RefreshStatusAsync(bool rescanTools)
     {
+        int ver = Interlocked.Increment(ref _refreshVersion);
         var s = App.Settings;
         var probes = await Task.Run(() =>
         {
@@ -384,6 +506,7 @@ public sealed class ComponentsPanel : UserControl
                 [Part.Player] = ProbeRowDisk(Part.Player, s.PlayerPath, ResolvedPath(_player)),
             };
         });
+        if (_unloaded || ver != _refreshVersion) return;
         ApplyStatusProbes(s, probes);
     }
 
@@ -488,7 +611,7 @@ public sealed class ComponentsPanel : UserControl
             L.F("删除 {0}？", "Delete {0}?", name),
             L.F("将删除集成下载的组件文件及其所在目录：\n{0}\n\n你自己安装或指定的文件不受影响。",
                 "This deletes the component files downloaded by the app and their folder:\n{0}\n\nFiles you installed or picked yourself are not touched.", dir),
-            L.T("删除"), L.T("取消"));
+            L.T("确认删除"), L.T("取消"));
         if (!ok) return;
 
         try
@@ -520,7 +643,7 @@ public sealed class ComponentsPanel : UserControl
                     break;
             }
             s.Save();
-            Tools.Refresh(s);
+            await RefreshStatusAsync(rescanTools: true);
             App.Window?.RefreshFfmpegBanner();
             if (row.Kind == Part.Ffmpeg) _ = Encoders.ScanAsync(force: true);
             SetInfo(L.F("已删除 {0}", "Removed {0}", name));
@@ -530,11 +653,7 @@ public sealed class ComponentsPanel : UserControl
             SetInfo(L.T("删除失败：") + ex.Message);
             Ui.ShowError(L.F("删除失败：{0}\n\n请先停止正在使用该组件的任务（压制、预览等），或关闭占用文件的程序后重试。",
                 "Delete failed: {0}\n\nStop any task that is using this component (encode, preview, …) or close the program holding the file, then try again.", ex.Message));
-        }
-        finally
-        {
-            Tools.Refresh(App.Settings);
-            RefreshStatus();
+            _ = RefreshStatusAsync(rescanTools: true);
         }
     }
 
@@ -549,10 +668,11 @@ public sealed class ComponentsPanel : UserControl
 
     private void OnDownloadClick(ComponentRow row)
     {
-        if (_downloading)
+        if (_downloading || ToolDownloader.IsDownloading)
         {
-            if (ReferenceEquals(row, _activeRow))
+            if (ReferenceEquals(row, _activeRow) || ReferenceEquals(row, RowForKey(ToolDownloader.ActiveComponent)))
             {
+                ToolDownloader.CancelActiveDownload();
                 try { _dlCts?.Cancel(); } catch { /* ignore */ }
             }
             return;
@@ -618,47 +738,33 @@ public sealed class ComponentsPanel : UserControl
         row.Subtitle.Text = L.T("正在准备下载…");
         SetInfo("");
 
-        void OnProgress(ToolDownloader.DownloadProgress p)
-        {
-            DispatcherQueue.TryEnqueue(() =>
-            {
-                if (!ReferenceEquals(_activeRow, row)) return;
-                row.Progress.IsIndeterminate = p.Fraction <= 0;
-                row.Progress.Value = p.Fraction;
-                var mb = p.TotalBytes is > 0
-                    ? $" ({p.BytesReceived / 1024.0 / 1024.0:0.0} / {p.TotalBytes.Value / 1024.0 / 1024.0:0.0} MB)"
-                    : "";
-                row.Subtitle.Text = p.Stage + mb;
-            });
-        }
-
         try
         {
             switch (row.Kind)
             {
                 case Part.Ffmpeg:
                 {
-                    var exe = await ToolDownloader.DownloadFfmpegAsync(OnProgress, ct, source, customUrl);
+                    var exe = await ToolDownloader.DownloadFfmpegAsync(null, ct, source, customUrl);
                     App.Settings.FfmpegPath = exe;
                     App.Settings.FfprobePath = null;
                     break;
                 }
                 case Part.MkvToolNix:
                 {
-                    var exe = await ToolDownloader.DownloadMkvToolNixAsync(OnProgress, ct);
+                    var exe = await ToolDownloader.DownloadMkvToolNixAsync(null, ct);
                     App.Settings.MkvMergePath = exe;
                     App.Settings.MkvExtractPath = null;
                     break;
                 }
                 case Part.MediaInfo:
                 {
-                    var dll = await ToolDownloader.DownloadMediaInfoAsync(OnProgress, ct);
+                    var dll = await ToolDownloader.DownloadMediaInfoAsync(null, ct);
                     App.Settings.MediaInfoPath = dll;
                     break;
                 }
                 case Part.HandBrake:
                 {
-                    var exe = await ToolDownloader.DownloadHandBrakeAsync(OnProgress, ct);
+                    var exe = await ToolDownloader.DownloadHandBrakeAsync(null, ct);
                     App.Settings.HandBrakePath = exe;
                     break;
                 }
@@ -667,36 +773,25 @@ public sealed class ComponentsPanel : UserControl
             }
 
             App.Settings.Save();
-            Tools.Refresh(App.Settings);
+            await Task.Run(() => Tools.Refresh(App.Settings));
             App.Window?.RefreshFfmpegBanner();
             if (row.Kind == Part.Ffmpeg) _ = Encoders.ScanAsync(force: true);
-            SetInfo(row.Kind switch
-            {
-                Part.Ffmpeg => L.T("FFmpeg 安装完成"),
-                Part.MkvToolNix => L.T("MKVToolNix 安装完成"),
-                Part.MediaInfo => L.T("MediaInfo 安装完成"),
-                Part.HandBrake => L.T("HandBrake 安装完成"),
-                _ => "",
-            });
         }
-        catch (OperationCanceledException)
-        {
-            SetInfo(L.T("已取消下载"));
-        }
-        catch (Exception ex)
-        {
-            SetInfo(L.T("失败") + ": " + ex.Message);
-        }
+        catch (OperationCanceledException) { }
+        catch { }
         finally
         {
-            _downloading = false;
-            _activeRow = null;
             _dlCts?.Dispose();
             _dlCts = null;
-            if (ReferenceEquals(row, _ffmpeg)) btn.Flyout = _ffmpegSourceMenu;
-            row.Progress.Visibility = Visibility.Collapsed;
-            SetBusyState(null);
-            RefreshStatus();
+            if (!_unloaded)
+            {
+                _downloading = false;
+                _activeRow = null;
+                if (ReferenceEquals(row, _ffmpeg)) btn.Flyout = _ffmpegSourceMenu;
+                row.Progress.Visibility = Visibility.Collapsed;
+                SetBusyState(null);
+                RefreshStatus();
+            }
         }
     }
 

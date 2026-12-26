@@ -81,9 +81,19 @@ public sealed class SettingsPage : UserControl
         var resetBtn = Ui.Btn("还原默认设置", 116);
         resetBtn.Click += (_, _) =>
         {
+            bool wasEnglish = L.IsEnglish;
             App.ResetSettings();
             App.Settings.Save();
-            Tools.Refresh(App.Settings);
+            L.SetLanguage(App.Settings.Language);
+            _ = Encoders.ScanAsync(force: true);
+            TaskQueue.Current.Pump();
+            if (wasEnglish != L.IsEnglish)
+            {
+                // ApplyLanguage rebuilds SettingsPage cleanly and refreshes shell/banner/theme.
+                App.Window?.ApplyTheme();
+                App.Window?.ApplyLanguage();
+                return;
+            }
             _components.ReloadFromSettings();
             LoadFromSettings();
             App.Window?.ApplyTheme();
@@ -91,10 +101,10 @@ public sealed class SettingsPage : UserControl
             _info.Text = L.T("已还原默认设置");
         };
 
-        var openLogsBtn = Ui.Btn("打开目录", 96);
+        var openLogsBtn = Ui.Btn("打开日志目录", 96);
         openLogsBtn.Click += (_, _) => Runner.OpenFolder(AppPaths.LogsDir);
 
-        var viewCrashBtn = Ui.Btn("查看日志", 96);
+        var viewCrashBtn = Ui.Btn("查看崩溃日志", 96);
         viewCrashBtn.Click += (_, _) =>
         {
             var p = Path.Combine(AppPaths.DataDir, "crash.log");
@@ -103,18 +113,23 @@ public sealed class SettingsPage : UserControl
         };
 
         var delLogsBtn = Ui.Btn("删除日志", 96);
-        delLogsBtn.Click += (_, _) =>
+        delLogsBtn.Click += async (_, _) =>
         {
+            delLogsBtn.IsEnabled = false;
             try
             {
-                var crash = Path.Combine(AppPaths.DataDir, "crash.log");
-                if (File.Exists(crash)) File.Delete(crash);
-                if (Directory.Exists(AppPaths.LogsDir))
-                    foreach (var f in Directory.GetFiles(AppPaths.LogsDir, "job-*.log"))
-                        try { File.Delete(f); } catch { }
+                await System.Threading.Tasks.Task.Run(() =>
+                {
+                    var crash = Path.Combine(AppPaths.DataDir, "crash.log");
+                    if (File.Exists(crash)) File.Delete(crash);
+                    if (Directory.Exists(AppPaths.LogsDir))
+                        foreach (var f in Directory.GetFiles(AppPaths.LogsDir, "job-*.log"))
+                            try { File.Delete(f); } catch { }
+                });
                 _info.Text = L.T("日志已删除");
             }
             catch (Exception ex) { Ui.ShowError(ex.Message); }
+            finally { delLogsBtn.IsEnabled = true; }
         };
 
         // ---- Section 1: Appearance & Language (flat SettingsCards, zero nested cards) ----
@@ -157,6 +172,13 @@ public sealed class SettingsPage : UserControl
             perfSection,
             queueSection,
             Ui.VStack(6, footerRow, _info));
+
+        Unloaded += (_, _) =>
+        {
+            // Flush unsaved custom FFmpeg args when leaving via keyboard shortcuts (Ctrl+1..9) before LostFocus.
+            if (!string.Equals(_customArgs.Text.Trim(), App.Settings.CustomFfmpegArgs, StringComparison.Ordinal))
+                AutoSave();
+        };
     }
 
     private void LoadFromSettings()

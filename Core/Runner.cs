@@ -110,8 +110,9 @@ public sealed class ProcessController
         lock (_gate)
         {
             if (_paused) return true;
+            if (_process != null && !TrySuspendNoThrow(_process)) return false;
             _paused = true;
-            return _process == null || TrySuspendNoThrow(_process);
+            return true;
         }
     }
 
@@ -120,8 +121,9 @@ public sealed class ProcessController
         lock (_gate)
         {
             if (!_paused) return true;
+            if (_process != null && !TryResumeNoThrow(_process)) return false;
             _paused = false;
-            return _process == null || TryResumeNoThrow(_process);
+            return true;
         }
     }
 
@@ -226,6 +228,8 @@ public static class Runner
         foreach (var a in args) psi.ArgumentList.Add(a);
         if (!string.IsNullOrEmpty(workDir)) psi.WorkingDirectory = workDir;
 
+        ct.ThrowIfCancellationRequested();
+
         using var p = new Process { StartInfo = psi };
         if (!p.Start()) throw new InvalidOperationException(L.T("无法启动进程：") + exe);
 
@@ -248,6 +252,7 @@ public static class Runner
             controller?.Resume();
             try { if (!p.HasExited) p.Kill(entireProcessTree: true); } catch { }
             try { await p.WaitForExitAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false); } catch { }
+            try { await Task.WhenAll(errTask, outTask).WaitAsync(TimeSpan.FromMilliseconds(500)).ConfigureAwait(false); } catch { }
             throw;
         }
         finally
@@ -303,9 +308,17 @@ public static class Runner
 
     private static async Task Pump(StreamReader reader, Action<string>? onLine)
     {
-        string? line;
-        while ((line = await reader.ReadLineAsync().ConfigureAwait(false)) != null)
-            onLine?.Invoke(line);
+        try
+        {
+            string? line;
+            while ((line = await reader.ReadLineAsync().ConfigureAwait(false)) != null)
+            {
+                if (onLine == null) continue;
+                try { onLine(line); }
+                catch { /* never stop draining stdout/stderr or the child pipe will deadlock */ }
+            }
+        }
+        catch { }
     }
 
     /// <summary>Parses "HH:MM:SS.sss" to seconds or returns -1.</summary>
@@ -313,11 +326,14 @@ public static class Runner
     {
         if (string.IsNullOrWhiteSpace(text) || text.StartsWith("N/A", StringComparison.OrdinalIgnoreCase))
             return -1;
-        var hms = text.Trim().Split(':');
+        var trimmed = text.Trim();
+        if (trimmed.StartsWith('-')) return -1;
+        var hms = trimmed.Split(':');
         if (hms.Length != 3) return -1;
         if (double.TryParse(hms[0], NumberStyles.Float, CultureInfo.InvariantCulture, out var h) &&
             double.TryParse(hms[1], NumberStyles.Float, CultureInfo.InvariantCulture, out var m) &&
-            double.TryParse(hms[2], NumberStyles.Float, CultureInfo.InvariantCulture, out var sec))
+            double.TryParse(hms[2], NumberStyles.Float, CultureInfo.InvariantCulture, out var sec) &&
+            h >= 0 && m >= 0 && sec >= 0)
             return h * 3600 + m * 60 + sec;
         return -1;
     }
@@ -387,15 +403,29 @@ public static class Runner
             if (s.IndexOfAny(new[] { ' ', '\t', '"', '&', '|', '<', '>', ';', '^', '(', ')', '%', '!', '$', '`', '{', '}', ',', '\'', '@', '#' }) < 0)
                 return s;
 
-            // Escape embedded quotes with doubled quotes ("") so both Windows cmd.exe quote toggling
-            // and modern MSVC CommandLineToArgvW / PowerShell stay balanced; double trailing backslashes
-            // so the closing quote is never treated as an escaped character.
-            var escaped = s.Replace("\"", "\"\"");
-            int trailingBackslashes = 0;
-            for (int i = escaped.Length - 1; i >= 0 && escaped[i] == '\\'; i--)
-                trailingBackslashes++;
-            if (trailingBackslashes > 0)
-                escaped += new string('\\', trailingBackslashes);
+            // Escape embedded quotes and any backslashes immediately preceding them (or at the end)
+            // so Windows CommandLineToArgvW / cmd / PowerShell keep quoting balanced.
+            var escaped = new StringBuilder(s.Length + 4);
+            int backslashes = 0;
+            foreach (var ch in s)
+            {
+                if (ch == '\\')
+                {
+                    backslashes++;
+                }
+                else if (ch == '"')
+                {
+                    escaped.Append('\\', backslashes * 2);
+                    backslashes = 0;
+                    escaped.Append("\"\"");
+                }
+                else
+                {
+                    if (backslashes > 0) { escaped.Append('\\', backslashes); backslashes = 0; }
+                    escaped.Append(ch);
+                }
+            }
+            if (backslashes > 0) escaped.Append('\\', backslashes * 2);
             return "\"" + escaped + "\"";
         }
 
@@ -414,7 +444,7 @@ public static class Runner
     {
         var psi = new ProcessStartInfo { FileName = exe, UseShellExecute = false };
         foreach (var a in args) psi.ArgumentList.Add(a);
-        Process.Start(psi);
+        using var _ = Process.Start(psi);
     }
 
     /// <summary>Optional UI callback invoked when Explorer / shell open fails (e.g. Low Integrity Level sandbox).</summary>

@@ -250,6 +250,8 @@ public static class Cmd
         /// <summary>copy | aac | opus | flac | none</summary>
         public string AudioMode { get; set; } = "copy";
         public int AudioBitrate { get; set; } = 160;
+        /// <summary>Known source audio bitrate (kbps) used for target-size math when AudioMode is "copy".</summary>
+        public int SourceAudioBitrateKbps { get; set; }
         /// <summary>-1 = all audio streams, 0..N = specific audio stream index.</summary>
         public int AudioTrackIndex { get; set; } = 0;
 
@@ -327,7 +329,14 @@ public static class Cmd
             double dur = j.EndSeconds > j.StartSeconds
                 ? j.EndSeconds - j.StartSeconds
                 : j.FrameCount > 0 && j.SourceFps > 0 ? j.FrameCount / j.SourceFps : j.SourceDuration;
-            effectiveBitrate = ComputeBitrateForTargetSize(j.TargetSizeMb, dur, j.AudioBitrate, audioMode == "none");
+            int audioKbpsForBudget = audioMode switch
+            {
+                "none" => 0,
+                "flac" => 900,
+                "copy" => j.SourceAudioBitrateKbps > 0 ? j.SourceAudioBitrateKbps : j.AudioBitrate,
+                _ => j.AudioBitrate,
+            };
+            effectiveBitrate = ComputeBitrateForTargetSize(j.TargetSizeMb, dur, audioKbpsForBudget, audioMode == "none");
             effectiveRateMode = enc.Hardware ? "bitrate" : "twopass";
         }
 
@@ -363,12 +372,20 @@ public static class Cmd
         inputArgs.AddRange(new[] { "-i", j.Input });
 
         if (softExternalSub)
+        {
+            // Keep external soft subtitle timestamps aligned with a seeked video input.
+            if (seekSec > 0)
+                inputArgs.AddRange(new[] { "-ss", seekSec.ToString(Inv, CultureInfo.InvariantCulture) });
             inputArgs.AddRange(new[] { "-i", j.SubtitleFile! });
+        }
 
         // ---- Output duration / frame count (ALWAYS after -i!) ----
         var outputRangeArgs = new List<string>();
         if (accurateSeekForBurnSub)
+        {
             outputRangeArgs.AddRange(new[] { "-ss", seekSec.ToString(Inv, CultureInfo.InvariantCulture) });
+            outputRangeArgs.AddRange(new[] { "-avoid_negative_ts", "make_zero" });
+        }
         if (j.EndSeconds > j.StartSeconds && j.EndSeconds > 0)
         {
             var dur = j.EndSeconds - Math.Max(0, j.StartSeconds);
@@ -380,7 +397,8 @@ public static class Cmd
         }
 
         // ---- Stream mapping ----
-        var mapArgs = new List<string> { "-map", "0:v:0" };
+        // Use uppercase V (0:V:0) so attached cover art (mjpeg/png attached_pic) is never selected as the video stream.
+        var mapArgs = new List<string> { "-map", "0:V:0" };
         if (audioMode != "none")
         {
             mapArgs.Add("-map");
@@ -461,7 +479,7 @@ public static class Cmd
         {
             if (enc.Codec == "libx264")
                 codecArgs.AddRange(new[] { "-x264-params", j.ExtraVideoParams.Trim() });
-            else if (enc.Codec == "libx265")
+            else if (enc.Codec == "libx265" && !runFileTwoPass)
                 codecArgs.AddRange(new[] { "-x265-params", j.ExtraVideoParams.Trim() });
             else if (enc.Codec == "libsvtav1")
                 codecArgs.AddRange(new[] { "-svtav1-params", j.ExtraVideoParams.Trim() });
@@ -507,13 +525,26 @@ public static class Cmd
                 try { Directory.CreateDirectory(logDir); } catch { }
             }
 
+            string BuildX265TwoPassParams(int pass)
+            {
+                // libx265 ignores FFmpeg's -passlogfile and reads pass/stats strictly via -x265-params.
+                var escapedStats = log.Replace("\\", "/").Replace(":", "\\:");
+                var passPart = $"pass={pass}:stats={escapedStats}";
+                return string.IsNullOrWhiteSpace(j.ExtraVideoParams)
+                    ? passPart
+                    : j.ExtraVideoParams.Trim().TrimEnd(':') + ":" + passPart;
+            }
+
             var p1 = new List<string>();
             p1.AddRange(inputArgs);
             p1.AddRange(outputRangeArgs);
-            p1.AddRange(new[] { "-map", "0:v:0" });
+            p1.AddRange(new[] { "-map", "0:V:0" });
             p1.AddRange(vfArgs);
             p1.AddRange(codecArgs);
-            p1.AddRange(new[] { "-pass", "1", "-passlogfile", log, "-an", "-sn", "-f", "null", "NUL" });
+            if (enc.Codec == "libx265")
+                p1.AddRange(new[] { "-x265-params", BuildX265TwoPassParams(1), "-an", "-sn", "-f", "null", "NUL" });
+            else
+                p1.AddRange(new[] { "-pass", "1", "-passlogfile", log, "-an", "-sn", "-f", "null", "NUL" });
             stages.Add(p1);
             if (firstStageOnly) return stages;
 
@@ -523,7 +554,10 @@ public static class Cmd
             p2.AddRange(mapArgs);
             p2.AddRange(vfArgs);
             p2.AddRange(codecArgs);
-            p2.AddRange(new[] { "-pass", "2", "-passlogfile", log });
+            if (enc.Codec == "libx265")
+                p2.AddRange(new[] { "-x265-params", BuildX265TwoPassParams(2) });
+            else
+                p2.AddRange(new[] { "-pass", "2", "-passlogfile", log });
             p2.AddRange(audioArgs);
             p2.AddRange(subArgs);
             p2.AddRange(tailArgs);
@@ -558,8 +592,9 @@ public static class Cmd
     {
         var list = new List<string>();
         var mappedSpeed = Encoders.MapSpeed(enc, speed);
-        var q = Math.Clamp(quality, 0, 63).ToString(Inv, CultureInfo.InvariantCulture);
-        var qInt = Math.Clamp((int)Math.Round(quality), 0, 51).ToString(CultureInfo.InvariantCulture);
+        var q51 = Math.Clamp(quality, 0, 51).ToString(Inv, CultureInfo.InvariantCulture);
+        var q51Int = Math.Clamp((int)Math.Round(quality), 0, 51).ToString(CultureInfo.InvariantCulture);
+        var q63Int = Math.Clamp((int)Math.Round(quality), 0, 63).ToString(CultureInfo.InvariantCulture);
         var br = Math.Max(100, bitrateKbps);
         bool useBitrate = rateMode is "bitrate" or "twopass";
 
@@ -569,19 +604,19 @@ public static class Cmd
             case "libx265":
                 list.AddRange(new[] { "-preset", mappedSpeed });
                 if (useBitrate) list.AddRange(new[] { "-b:v", br + "k" });
-                else list.AddRange(new[] { "-crf", q });
+                else list.AddRange(new[] { "-crf", q51 });
                 break;
 
             case "libsvtav1":
                 list.AddRange(new[] { "-preset", mappedSpeed });
                 if (useBitrate) list.AddRange(new[] { "-b:v", br + "k" });
-                else list.AddRange(new[] { "-crf", qInt });
+                else list.AddRange(new[] { "-crf", q63Int });
                 break;
 
             case "libvpx-vp9":
                 list.AddRange(new[] { "-deadline", "good", "-cpu-used", mappedSpeed, "-row-mt", "1" });
                 if (useBitrate) list.AddRange(new[] { "-b:v", br + "k" });
-                else list.AddRange(new[] { "-crf", qInt, "-b:v", "0" });
+                else list.AddRange(new[] { "-crf", q63Int, "-b:v", "0" });
                 break;
 
             case "h264_nvenc":
@@ -593,7 +628,7 @@ public static class Cmd
                 if (useBitrate)
                     list.AddRange(new[] { "-b:v", br + "k", "-maxrate", (int)(br * 1.5) + "k", "-bufsize", (br * 2) + "k" });
                 else
-                    list.AddRange(new[] { "-cq", q, "-b:v", "0" });
+                    list.AddRange(new[] { "-cq", q51, "-b:v", "0" });
                 break;
 
             case "h264_qsv":
@@ -601,23 +636,42 @@ public static class Cmd
             case "av1_qsv":
                 list.AddRange(new[] { "-preset", mappedSpeed });
                 if (useBitrate) list.AddRange(new[] { "-b:v", br + "k", "-maxrate", (int)(br * 1.5) + "k" });
-                else list.AddRange(new[] { "-global_quality", qInt });
+                else list.AddRange(new[] { "-global_quality", q51Int });
                 break;
 
             case "h264_amf":
-            case "hevc_amf":
-            case "av1_amf":
                 list.AddRange(new[] { "-quality", mappedSpeed });
                 if (useBitrate)
                     list.AddRange(new[] { "-rc", "vbr_peak", "-b:v", br + "k", "-maxrate", (int)(br * 1.5) + "k" });
                 else
-                    list.AddRange(new[] { "-rc", "cqp", "-qp_i", qInt, "-qp_p", qInt, "-qp_b", qInt });
+                    list.AddRange(new[] { "-rc", "cqp", "-qp_i", q51Int, "-qp_p", q51Int, "-qp_b", q51Int });
+                break;
+
+            case "hevc_amf":
+                // hevc_amf only exposes -qp_i and -qp_p (passing -qp_b fails immediately).
+                list.AddRange(new[] { "-quality", mappedSpeed });
+                if (useBitrate)
+                    list.AddRange(new[] { "-rc", "vbr_peak", "-b:v", br + "k", "-maxrate", (int)(br * 1.5) + "k" });
+                else
+                    list.AddRange(new[] { "-rc", "cqp", "-qp_i", q51Int, "-qp_p", q51Int });
+                break;
+
+            case "av1_amf":
+                // av1_amf omits -qp_b and uses AV1 Q-index range 1..255.
+                list.AddRange(new[] { "-quality", mappedSpeed });
+                if (useBitrate)
+                    list.AddRange(new[] { "-rc", "vbr_peak", "-b:v", br + "k", "-maxrate", (int)(br * 1.5) + "k" });
+                else
+                {
+                    var qAv1 = Math.Clamp((int)Math.Round(quality), 1, 255).ToString(CultureInfo.InvariantCulture);
+                    list.AddRange(new[] { "-rc", "cqp", "-qp_i", qAv1, "-qp_p", qAv1 });
+                }
                 break;
 
             default:
                 list.AddRange(new[] { "-preset", mappedSpeed });
                 if (useBitrate) list.AddRange(new[] { "-b:v", br + "k" });
-                else list.AddRange(new[] { "-crf", q });
+                else list.AddRange(new[] { "-crf", q51 });
                 break;
         }
         return list;
@@ -872,7 +926,7 @@ public static class Cmd
 
     public static bool AudioEncoderUsesBitrate(string encoder) => (encoder ?? "AAC").Trim().ToUpperInvariant() switch
     {
-        "FLAC" or "ALAC" or "WAV" => false,
+        "FLAC" or "ALAC" or "WAV" or "自定义" => false,
         _ => true,
     };
 
@@ -905,7 +959,13 @@ public static class Cmd
     {
         var a = new List<string> { "-y", "-hide_banner", "-nostdin", "-i", input, "-vn" };
         if (loudnorm)
+        {
             a.AddRange(new[] { "-af", $"loudnorm=I={targetLufs.ToString("0.#", CultureInfo.InvariantCulture)}:TP=-1.5:LRA=11" });
+            // loudnorm internally upsamples to 192 kHz; pin to 48 kHz when the user kept sample rate automatic
+            // so lossless outputs (WAV/FLAC/ALAC) do not silently bloat 4x.
+            if (sampleRate <= 0)
+                a.AddRange(new[] { "-ar", "48000" });
+        }
         if (sampleRate > 0)
             a.AddRange(new[] { "-ar", sampleRate.ToString(CultureInfo.InvariantCulture) });
         if (channels > 0)
@@ -915,15 +975,33 @@ public static class Cmd
         return a;
     }
 
-    /// <summary>Re-encoding concat fallback when merging audio files with differing codecs or sample rates.</summary>
-    public static List<string> AudioConcatReencode(IReadOnlyList<string> files, string output, string encoder, int kbps, string custom = "")
+    /// <summary>Re-encoding concat fallback when merging audio files with differing codecs, sample rates, or filters.</summary>
+    public static List<string> AudioConcatReencode(
+        IReadOnlyList<string> files,
+        string output,
+        string encoder,
+        int kbps,
+        string custom = "",
+        bool loudnorm = false,
+        int sampleRate = 0,
+        int channels = 0,
+        double targetLufs = -16)
     {
         var a = new List<string> { "-y", "-hide_banner", "-nostdin" };
         for (int i = 0; i < files.Count; i++)
             a.AddRange(new[] { "-i", files[i] });
 
         var inputs = string.Concat(Enumerable.Range(0, files.Count).Select(i => $"[{i}:a:0]"));
-        a.AddRange(new[] { "-filter_complex", $"{inputs}concat=n={files.Count}:v=0:a=1[aout]", "-map", "[aout]" });
+        var fc = loudnorm
+            ? $"{inputs}concat=n={files.Count}:v=0:a=1,loudnorm=I={targetLufs.ToString("0.#", CultureInfo.InvariantCulture)}:TP=-1.5:LRA=11[aout]"
+            : $"{inputs}concat=n={files.Count}:v=0:a=1[aout]";
+        a.AddRange(new[] { "-filter_complex", fc, "-map", "[aout]" });
+        if (sampleRate > 0)
+            a.AddRange(new[] { "-ar", sampleRate.ToString(CultureInfo.InvariantCulture) });
+        else if (loudnorm)
+            a.AddRange(new[] { "-ar", "48000" });
+        if (channels > 0)
+            a.AddRange(new[] { "-ac", channels.ToString(CultureInfo.InvariantCulture) });
         a.AddRange(AudioCodec(encoder, kbps, custom));
         a.Add(output);
         return a;
@@ -955,10 +1033,20 @@ public static class Cmd
                 ?? (container ?? "mp4").Trim().ToLowerInvariant();
         var a = new List<string> { "-y", "-hide_banner", "-nostdin" };
 
-        // Each track entry maps to its own input index so per-track -itsoffset works cleanly.
-        for (int i = 0; i < tracks.Count; i++)
+        var attachArgs = new List<string>();
+        var mediaTracks = new List<MuxTrackInput>(tracks.Count);
+        foreach (var t in tracks)
         {
-            var t = tracks[i];
+            if (t.Kind.Equals("attachment", StringComparison.OrdinalIgnoreCase))
+                attachArgs.AddRange(new[] { "-attach", t.FilePath });
+            else
+                mediaTracks.Add(t);
+        }
+
+        // Each track entry maps to its own input index so per-track -itsoffset works cleanly.
+        for (int i = 0; i < mediaTracks.Count; i++)
+        {
+            var t = mediaTracks[i];
             if (Math.Abs(t.DelaySeconds) > 0.0005)
                 a.AddRange(new[] { "-itsoffset", t.DelaySeconds.ToString(Inv, CultureInfo.InvariantCulture) });
             a.AddRange(new[] { "-i", t.FilePath });
@@ -967,13 +1055,13 @@ public static class Cmd
         int vOut = 0, aOut = 0, sOut = 0;
         var metaArgs = new List<string>();
         bool hasSub = false;
-        bool hasDefaultVideo = tracks.Any(t => t.IsDefault && t.Kind.Equals("video", StringComparison.OrdinalIgnoreCase));
-        bool hasDefaultAudio = tracks.Any(t => t.IsDefault && t.Kind.Equals("audio", StringComparison.OrdinalIgnoreCase));
-        bool hasDefaultSub = tracks.Any(t => t.IsDefault && t.Kind.Equals("subtitle", StringComparison.OrdinalIgnoreCase));
+        bool hasDefaultVideo = mediaTracks.Any(t => t.IsDefault && t.Kind.Equals("video", StringComparison.OrdinalIgnoreCase));
+        bool hasDefaultAudio = mediaTracks.Any(t => t.IsDefault && t.Kind.Equals("audio", StringComparison.OrdinalIgnoreCase));
+        bool hasDefaultSub = mediaTracks.Any(t => t.IsDefault && t.Kind.Equals("subtitle", StringComparison.OrdinalIgnoreCase));
 
-        for (int i = 0; i < tracks.Count; i++)
+        for (int i = 0; i < mediaTracks.Count; i++)
         {
-            var t = tracks[i];
+            var t = mediaTracks[i];
             string spec;
             string outSel;
             bool kindHasDefault = false;
@@ -1020,6 +1108,8 @@ public static class Cmd
             a.AddRange(new[] { "-c:s", "webvtt" });
 
         a.AddRange(metaArgs);
+        if (c == "mkv" && attachArgs.Count > 0)
+            a.AddRange(attachArgs);
 
         var fpsExpr = NormalizeFpsExpr(fps);
         if (!string.IsNullOrEmpty(fpsExpr))
@@ -1050,11 +1140,17 @@ public static class Cmd
         foreach (var t in tracks)
         {
             var kind = t.Kind.ToLowerInvariant();
+            if (kind == "attachment")
+            {
+                a.AddRange(new[] { "--attach-file", t.FilePath });
+                continue;
+            }
             bool kindHasDefault = false;
             switch (kind)
             {
                 case "video":
                     a.AddRange(new[] { "--no-audio", "--no-subtitles" });
+                    if (t.StreamIndex > 0) a.AddRange(new[] { "--video-tracks", t.StreamIndex.ToString(CultureInfo.InvariantCulture) });
                     if (!string.IsNullOrEmpty(fpsExpr))
                         a.AddRange(new[] { "--default-duration", $"-1:{fpsExpr}p" });
                     if (!string.IsNullOrEmpty(validDar))
@@ -1063,10 +1159,12 @@ public static class Cmd
                     break;
                 case "audio":
                     a.AddRange(new[] { "--no-video", "--no-subtitles" });
+                    if (t.StreamIndex > 0) a.AddRange(new[] { "--audio-tracks", t.StreamIndex.ToString(CultureInfo.InvariantCulture) });
                     kindHasDefault = hasDefaultAudio;
                     break;
                 case "subtitle":
                     a.AddRange(new[] { "--no-video", "--no-audio" });
+                    if (t.StreamIndex > 0) a.AddRange(new[] { "--subtitle-tracks", t.StreamIndex.ToString(CultureInfo.InvariantCulture) });
                     kindHasDefault = hasDefaultSub;
                     break;
             }
@@ -1144,7 +1242,13 @@ public static class Cmd
         }
         if (s.IsAttachedPic)
         {
-            return codec is "png" ? ".png" : ".jpg";
+            return codec switch
+            {
+                "png" => ".png",
+                "webp" => ".webp",
+                "bmp" => ".bmp",
+                _ => ".jpg",
+            };
         }
         // Video stream wrapped cleanly in container
         return codec is "vp8" or "vp9" or "av1" ? ".mkv" : ".mp4";
@@ -1169,11 +1273,13 @@ public static class Cmd
     {
         if (stream.Type == "attachment")
         {
+            // -t 0 -c copy prevents FFmpeg from software-decoding the entire video/audio just to dump an attachment.
             return new List<string>
             {
                 "-y", "-hide_banner", "-nostdin",
                 $"-dump_attachment:{stream.Index}", output,
                 "-i", input,
+                "-t", "0", "-c", "copy",
                 "-f", "null", "NUL"
             };
         }
@@ -1182,7 +1288,7 @@ public static class Cmd
             return new List<string>
             {
                 "-y", "-hide_banner", "-nostdin", "-i", input,
-                "-map", $"0:{stream.Index}", "-c", "copy", output
+                "-map", $"0:{stream.Index}", "-frames:v", "1", "-update", "1", "-c:v", "copy", output
             };
         }
         if (stream.Type == "subtitle")
@@ -1196,7 +1302,15 @@ public static class Cmd
             };
         }
         if (stream.Type == "audio")
-            return new List<string> { "-y", "-hide_banner", "-nostdin", "-i", input, "-vn", "-sn", "-map", $"0:{stream.Index}", "-c:a", "copy", output };
+        {
+            var codec = (stream.Codec ?? "").ToLowerInvariant();
+            // WAV RIFF containers cannot stream-copy big-endian or Blu-ray/DVD PCM directly; convert cleanly to little-endian PCM.
+            string audioCodec = output.EndsWith(".wav", StringComparison.OrdinalIgnoreCase) &&
+                                (codec.EndsWith("be", StringComparison.Ordinal) || codec is "pcm_bluray" or "pcm_dvd")
+                ? (codec.Contains("24", StringComparison.Ordinal) ? "pcm_s24le" : "pcm_s16le")
+                : "copy";
+            return new List<string> { "-y", "-hide_banner", "-nostdin", "-i", input, "-vn", "-sn", "-map", $"0:{stream.Index}", "-c:a", audioCodec, output };
+        }
 
         return new List<string> { "-y", "-hide_banner", "-nostdin", "-i", input, "-an", "-sn", "-map", $"0:{stream.Index}", "-c:v", "copy", output };
     }
@@ -1279,8 +1393,10 @@ public static class Cmd
     {
         var startSec = Runner.ParseHms(start);
         var endSec = Runner.ParseHms(end);
-        if (startSec < 0) startSec = TimeSpan.TryParse(start, out var sTs) ? sTs.TotalSeconds : 0;
-        if (endSec < 0) endSec = TimeSpan.TryParse(end, out var eTs) ? eTs.TotalSeconds : 0;
+        if (startSec < 0) startSec = double.TryParse(start?.Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out var sRaw) ? sRaw : 0;
+        if (endSec < 0) endSec = double.TryParse(end?.Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out var eRaw) ? eRaw : 0;
+        startSec = Math.Max(0, startSec);
+        endSec = Math.Max(0, endSec);
         var durSec = endSec - startSec;
 
         var a = new List<string>
@@ -1446,10 +1562,22 @@ public static class Cmd
 
     public static List<string> Convert(string input, string output, string format, bool aacAudio, int kbps, int threads)
     {
-        var a = new List<string> { "-y", "-hide_banner", "-nostdin", "-i", input, "-c:v", "copy" };
-        a.AddRange(aacAudio ? new[] { "-c:a", "aac", "-b:a", kbps + "k" } : new[] { "-c:a", "copy" });
-        if (threads > 0) a.AddRange(new[] { "-threads", threads.ToString(CultureInfo.InvariantCulture) });
         var fmt = (format ?? "").Trim().ToLowerInvariant();
+        var a = new List<string> { "-y", "-hide_banner", "-nostdin", "-i", input, "-c:v", "copy" };
+        if (aacAudio)
+        {
+            a.AddRange(fmt == "webm"
+                ? new[] { "-c:a", "libopus", "-b:a", kbps + "k" }
+                : new[] { "-c:a", "aac", "-b:a", kbps + "k" });
+        }
+        else
+        {
+            a.AddRange(new[] { "-c:a", "copy" });
+        }
+        // Strip incompatible subtitle codecs (e.g. ASS/PGS in MKV) when remuxing into containers that reject them.
+        if (fmt is "ts" or "flv" or "webm")
+            a.Add("-sn");
+        if (threads > 0) a.AddRange(new[] { "-threads", threads.ToString(CultureInfo.InvariantCulture) });
         var muxer = fmt switch
         {
             "mkv" => "matroska",

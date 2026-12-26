@@ -70,6 +70,9 @@ public sealed partial class MainWindow : Window
     private QueueItem? _pendingQueueFocusItem;
     private bool _downloadingFfmpeg;
     private CancellationTokenSource? _bannerDlCts;
+    private Button? _bannerDlBtn;
+    private ProgressBar? _bannerProg;
+    private TextBlock? _bannerDlStatus;
     private bool _closed;
     private bool _forceClosing;
     private bool _confirmingClose;
@@ -106,6 +109,8 @@ public sealed partial class MainWindow : Window
         TaskQueue.Current.SummaryChanged += OnQueueSummaryChanged;
         TaskQueue.Current.QueueOpenedRequested += OnQueueOpenedRequested;
         TaskQueue.Current.AllJobsCompleted += OnAllJobsCompleted;
+        ToolDownloader.DownloadProgressChanged += OnGlobalDownloadProgress;
+        ToolDownloader.DownloadFinished += OnGlobalDownloadFinished;
 
         ApplyTheme();
         BuildBanner();
@@ -182,44 +187,118 @@ public sealed partial class MainWindow : Window
     private void RouteSidebarDrop(string tag, IReadOnlyList<string> files)
     {
         if (files.Count == 0) return;
-        SelectTab(tag);
+        bool alreadyOnTab = string.Equals((Nav.SelectedItem as NavigationViewItem)?.Tag as string, tag, StringComparison.OrdinalIgnoreCase);
+
         switch (tag)
         {
             case "video":
+            {
                 var videos = files.Where(Pick.IsMediaFile).ToList();
                 var vList = videos.Count > 0 ? videos : files;
-                if (vList.Count == 1) AppState.Current.SendToVideo(vList[0]);
+                if (vList.Count == 1)
+                {
+                    if (!alreadyOnTab)
+                    {
+                        App.Settings.VideoBatchMode = false;
+                        AppState.Current.SendToVideo(vList[0]);
+                        SelectTab(tag);
+                    }
+                    else
+                    {
+                        AppState.Current.SendToVideo(vList[0]);
+                    }
+                }
                 else
                 {
-                    foreach (var f in vList)
-                        if (!AppState.Current.VideoBatch.Any(b => string.Equals(b, f, StringComparison.OrdinalIgnoreCase)))
-                            AppState.Current.VideoBatch.Add(f);
+                    App.Settings.VideoBatchMode = true;
+                    App.Settings.Save();
+                    if (!alreadyOnTab)
+                    {
+                        AppState.Current.SendBatchToVideo(vList);
+                        SelectTab(tag);
+                    }
+                    else
+                    {
+                        AppState.Current.SendBatchToVideo(vList);
+                    }
                 }
                 break;
+            }
             case "audio":
+            {
                 var audios = files.Where(f => Pick.IsAudioFile(f) || Pick.IsMediaFile(f)).ToList();
                 var aList = audios.Count > 0 ? audios : files;
-                if (aList.Count == 1) AppState.Current.SendToAudio(aList[0]);
+                if (aList.Count == 1)
+                {
+                    if (!alreadyOnTab)
+                    {
+                        App.Settings.AudioBatchMode = false;
+                        AppState.Current.SendToAudio(aList[0]);
+                        SelectTab(tag);
+                    }
+                    else
+                    {
+                        AppState.Current.SendToAudio(aList[0]);
+                    }
+                }
                 else
                 {
-                    foreach (var f in aList)
-                        if (!AppState.Current.AudioBatch.Any(b => string.Equals(b, f, StringComparison.OrdinalIgnoreCase)))
-                            AppState.Current.AudioBatch.Add(f);
+                    App.Settings.AudioBatchMode = true;
+                    App.Settings.Save();
+                    if (!alreadyOnTab)
+                    {
+                        AppState.Current.SendBatchToAudio(aList);
+                        SelectTab(tag);
+                    }
+                    else
+                    {
+                        AppState.Current.SendBatchToAudio(aList);
+                    }
                 }
                 break;
+            }
             case "common":
+            {
                 var clip = files.FirstOrDefault(Pick.IsMediaFile) ?? files[0];
-                AppState.Current.SendToClip(clip);
+                if (!alreadyOnTab)
+                {
+                    AppState.Current.SendToClip(clip);
+                    SelectTab(tag);
+                }
+                else
+                {
+                    AppState.Current.SendToClip(clip);
+                }
                 break;
+            }
             case "mux":
+                if (!alreadyOnTab) SelectTab(tag);
                 AppState.Current.SendToMux(files);
                 break;
             case "extract":
+            {
                 var ex = files.FirstOrDefault(f => Pick.IsMediaFile(f) || Pick.IsAudioFile(f)) ?? files[0];
-                AppState.Current.SendToExtract(ex);
+                if (!alreadyOnTab)
+                {
+                    AppState.Current.SendToExtract(ex);
+                    SelectTab(tag);
+                }
+                else
+                {
+                    AppState.Current.SendToExtract(ex);
+                }
                 break;
+            }
             case "mediainfo":
-                AppState.Current.SendToMediaInfo(files[0]);
+                if (!alreadyOnTab)
+                {
+                    AppState.Current.SendToMediaInfo(files[0]);
+                    SelectTab(tag);
+                }
+                else
+                {
+                    AppState.Current.SendToMediaInfo(files[0]);
+                }
                 break;
         }
     }
@@ -282,14 +361,61 @@ public sealed partial class MainWindow : Window
         {
             BannerHost.Visibility = Visibility.Collapsed;
             BannerHost.Children.Clear();
+            _bannerDlBtn = null;
+            _bannerProg = null;
+            _bannerDlStatus = null;
             return;
         }
         BuildBanner();
     }
 
+    private void OnGlobalDownloadProgress(string component, ToolDownloader.DownloadProgress p)
+    {
+        if (component != "ffmpeg" || _closed) return;
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            if (_closed || _bannerProg == null || _bannerDlStatus == null || _bannerDlBtn == null) return;
+            _bannerDlBtn.Content = L.T("取消下载");
+            _bannerProg.Visibility = Visibility.Visible;
+            _bannerProg.IsIndeterminate = p.Fraction <= 0;
+            _bannerProg.Value = p.Fraction;
+            var mb = p.TotalBytes is > 0
+                ? $" ({p.BytesReceived / 1024.0 / 1024.0:0.0} / {p.TotalBytes.Value / 1024.0 / 1024.0:0.0} MB)"
+                : "";
+            _bannerDlStatus.Visibility = Visibility.Visible;
+            _bannerDlStatus.Text = p.Stage + mb;
+        });
+    }
+
+    private void OnGlobalDownloadFinished(string component, bool succeeded, bool cancelled, string? errorMsg)
+    {
+        if (component != "ffmpeg" || _closed) return;
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            if (_closed) return;
+            if (succeeded)
+            {
+                RefreshFfmpegBanner();
+                return;
+            }
+            if (_bannerDlBtn != null) _bannerDlBtn.Content = L.T("一键下载 FFmpeg");
+            if (_bannerProg != null) _bannerProg.Visibility = Visibility.Collapsed;
+            if (_bannerDlStatus != null)
+            {
+                _bannerDlStatus.Visibility = Visibility.Visible;
+                _bannerDlStatus.Text = cancelled
+                    ? L.T("已取消下载")
+                    : L.T("失败") + ": " + (errorMsg ?? L.T("未知错误"));
+            }
+        });
+    }
+
     private void BuildBanner()
     {
         BannerHost.Children.Clear();
+        _bannerDlBtn = null;
+        _bannerProg = null;
+        _bannerDlStatus = null;
         if (Tools.HasFfmpeg)
         {
             BannerHost.Visibility = Visibility.Collapsed;
@@ -301,6 +427,30 @@ public sealed partial class MainWindow : Window
         var prog = new ProgressBar { Minimum = 0, Maximum = 1, Height = 4, Visibility = Visibility.Collapsed, Margin = new Thickness(0, 4, 0, 0) };
         var dlStatus = Ui.Hint("");
         dlStatus.Visibility = Visibility.Collapsed;
+        _bannerDlBtn = dlBtn;
+        _bannerProg = prog;
+        _bannerDlStatus = dlStatus;
+
+        // Reconnect UI immediately if FFmpeg is already downloading (e.g. after runtime language switch).
+        if (ToolDownloader.IsDownloading && ToolDownloader.ActiveComponent == "ffmpeg")
+        {
+            dlBtn.Content = L.T("取消下载");
+            prog.Visibility = Visibility.Visible;
+            if (ToolDownloader.LastProgress is { } lp)
+            {
+                prog.IsIndeterminate = lp.Fraction <= 0;
+                prog.Value = lp.Fraction;
+                var mb = lp.TotalBytes is > 0
+                    ? $" ({lp.BytesReceived / 1024.0 / 1024.0:0.0} / {lp.TotalBytes.Value / 1024.0 / 1024.0:0.0} MB)"
+                    : "";
+                dlStatus.Text = lp.Stage + mb;
+                dlStatus.Visibility = Visibility.Visible;
+            }
+            else
+            {
+                prog.IsIndeterminate = true;
+            }
+        }
 
         setBtn.Click += (_, _) =>
         {
@@ -314,15 +464,19 @@ public sealed partial class MainWindow : Window
         };
         dlBtn.Click += async (_, _) =>
         {
-            if (_downloadingFfmpeg)
+            if (_downloadingFfmpeg || (ToolDownloader.IsDownloading && ToolDownloader.ActiveComponent == "ffmpeg"))
             {
+                ToolDownloader.CancelActiveDownload();
                 try { _bannerDlCts?.Cancel(); } catch { }
                 return;
             }
             if (ToolDownloader.IsDownloading)
             {
-                dlStatus.Visibility = Visibility.Visible;
-                dlStatus.Text = L.T("已有组件正在下载，请等待当前下载完成后再试。");
+                if (_bannerDlStatus != null)
+                {
+                    _bannerDlStatus.Visibility = Visibility.Visible;
+                    _bannerDlStatus.Text = L.T("已有组件正在下载，请等待当前下载完成后再试。");
+                }
                 return;
             }
             _downloadingFfmpeg = true;
@@ -330,24 +484,13 @@ public sealed partial class MainWindow : Window
             _bannerDlCts = new CancellationTokenSource();
             var ct = _bannerDlCts.Token;
 
-            dlBtn.Content = L.T("取消下载");
-            prog.Visibility = Visibility.Visible;
-            prog.IsIndeterminate = true;
-            dlStatus.Visibility = Visibility.Visible;
+            if (_bannerDlBtn != null) _bannerDlBtn.Content = L.T("取消下载");
+            if (_bannerProg != null) { _bannerProg.Visibility = Visibility.Visible; _bannerProg.IsIndeterminate = true; }
+            if (_bannerDlStatus != null) _bannerDlStatus.Visibility = Visibility.Visible;
             try
             {
-                var exe = await ToolDownloader.DownloadFfmpegAsync(p =>
-                {
-                    DispatcherQueue.TryEnqueue(() =>
-                    {
-                        prog.IsIndeterminate = p.Fraction <= 0;
-                        prog.Value = p.Fraction;
-                        var mb = p.TotalBytes is > 0
-                            ? $" ({p.BytesReceived / 1024.0 / 1024.0:0.0} / {p.TotalBytes.Value / 1024.0 / 1024.0:0.0} MB)"
-                            : "";
-                        dlStatus.Text = p.Stage + mb;
-                    });
-                }, ct, App.Settings.FfmpegDownloadSource, App.Settings.FfmpegMirrorUrl);
+                var exe = await ToolDownloader.DownloadFfmpegAsync(
+                    onProgress: null, ct, App.Settings.FfmpegDownloadSource, App.Settings.FfmpegMirrorUrl);
 
                 App.Settings.FfmpegPath = exe;
                 App.Settings.FfprobePath = null;
@@ -358,22 +501,13 @@ public sealed partial class MainWindow : Window
                     settingsPage.ReloadComponents();
                 RefreshFfmpegBanner();
             }
-            catch (OperationCanceledException)
-            {
-                dlStatus.Text = L.T("已取消下载");
-                prog.Visibility = Visibility.Collapsed;
-            }
-            catch (Exception ex)
-            {
-                dlStatus.Text = L.T("失败") + ": " + ex.Message;
-                prog.Visibility = Visibility.Collapsed;
-            }
+            catch (OperationCanceledException) { }
+            catch { }
             finally
             {
                 _downloadingFfmpeg = false;
                 _bannerDlCts?.Dispose();
                 _bannerDlCts = null;
-                dlBtn.Content = L.T("一键下载 FFmpeg");
             }
         };
 
@@ -492,7 +626,7 @@ public sealed partial class MainWindow : Window
                 case "sleep":
                     Activate();
                     if (await Ui.ShowConfirmAsync("队列完成", "所有任务已完成，是否立即使电脑休眠？", "立即休眠", "取消"))
-                        Process.Start(new ProcessStartInfo("rundll32.exe", "powrprof.dll,SetSuspendState 0,1,0") { UseShellExecute = false });
+                        SetSuspendState(hibernate: false, forceCritical: false, disableWakeEvent: false);
                     break;
                 case "shutdown":
                     Activate();
@@ -746,6 +880,8 @@ public sealed partial class MainWindow : Window
         TaskQueue.Current.SummaryChanged -= OnQueueSummaryChanged;
         TaskQueue.Current.QueueOpenedRequested -= OnQueueOpenedRequested;
         TaskQueue.Current.AllJobsCompleted -= OnAllJobsCompleted;
+        ToolDownloader.DownloadProgressChanged -= OnGlobalDownloadProgress;
+        ToolDownloader.DownloadFinished -= OnGlobalDownloadFinished;
         Runner.ShellErrorHandler = null;
         ToolDownloader.CancelActiveDownload();
         TaskQueue.Current.CancelAll();
@@ -770,6 +906,7 @@ public sealed partial class MainWindow : Window
         Host.Children.Clear();
         _pages.Clear();
         SaveWindowPlacement();
+        AppSettings.FlushPendingSaves();
         if (App.Settings.CleanupTempOnExit) AppPaths.CleanupSessionTemp();
     }
 
@@ -913,7 +1050,7 @@ public sealed partial class MainWindow : Window
             if (!_startCompact && s.WindowWidth is > 0 and var savedW && s.WindowHeight is > 0 and var savedH)
             {
                 var scale = GetWindowScale();
-                bool hasWork = TryGetWorkArea(out var work);
+                bool hasWork = TryGetWorkAreaForPoint(s.WindowX, s.WindowY, out var work);
                 var (minW, minH) = ComputeMinimumPhysicalSize(scale, work, hasWork);
                 int w = Math.Max(minW, (int)Math.Round(savedW * scale));
                 int h = Math.Max(minH, (int)Math.Round(savedH * scale));
@@ -986,6 +1123,21 @@ public sealed partial class MainWindow : Window
             return work.Width > 0 && work.Height > 0;
         }
         catch { work = default; return false; }
+    }
+
+    private bool TryGetWorkAreaForPoint(int? x, int? y, out RectInt32 work)
+    {
+        if (x.HasValue && y.HasValue)
+        {
+            try
+            {
+                var da = DisplayArea.GetFromPoint(new PointInt32(x.Value + 40, y.Value + 40), DisplayAreaFallback.Nearest);
+                work = da.WorkArea;
+                if (work.Width > 0 && work.Height > 0) return true;
+            }
+            catch { }
+        }
+        return TryGetWorkArea(out work);
     }
 
     private (int MinW, int MinH) ComputeMinimumPhysicalSize(double scale, RectInt32 work, bool hasWork)
@@ -1071,4 +1223,11 @@ public sealed partial class MainWindow : Window
 
     [DllImport("user32.dll")]
     private static extern bool MessageBeep(uint uType);
+
+    [DllImport("powrprof.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool SetSuspendState(
+        [MarshalAs(UnmanagedType.Bool)] bool hibernate,
+        [MarshalAs(UnmanagedType.Bool)] bool forceCritical,
+        [MarshalAs(UnmanagedType.Bool)] bool disableWakeEvent);
 }

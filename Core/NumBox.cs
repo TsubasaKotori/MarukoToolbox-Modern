@@ -15,8 +15,9 @@ namespace MarukoToolbox.Core;
 public sealed class NumBox : TextBox
 {
     private double _value;
+    private double _step = 1;
 
-    public NumBox(double value)
+    public NumBox(double value, double step = 1)
     {
         FontSize = S.FontSize;
         FontFamily = S.UiFont;
@@ -27,6 +28,7 @@ public sealed class NumBox : TextBox
         HorizontalAlignment = HorizontalAlignment.Left;
         VerticalAlignment = VerticalAlignment.Center;
         Padding = new Thickness(8, 4, 8, 4);
+        _step = step;
         _value = value;
         Text = Format(value);
 
@@ -43,7 +45,16 @@ public sealed class NumBox : TextBox
 
     public double Maximum { get; set; } = 100000;
 
-    public double Step { get; set; } = 1;
+    public double Step
+    {
+        get => _step;
+        set
+        {
+            if (Math.Abs(_step - value) < 1e-9) return;
+            _step = value;
+            Text = Format(_value);
+        }
+    }
 
     public event EventHandler? ValueChanged;
 
@@ -70,7 +81,7 @@ public sealed class NumBox : TextBox
         for (int i = 0; i < text!.Length; i++)
         {
             var ch = text[i];
-            if (char.IsDigit(ch)) continue;
+            if (char.IsAsciiDigit(ch)) continue;
             if (ch == '-' && negatives && i == 0) continue;
             if ((ch == '.' || ch == ',') && decimals && !dotSeen)
             {

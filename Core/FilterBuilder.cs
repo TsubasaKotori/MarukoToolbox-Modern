@@ -75,10 +75,10 @@ public static class FilterBuilder
                 // Support AviSynth-style "left,top,-right,-bottom"
                 var parts = c.Split(',', StringSplitOptions.TrimEntries);
                 if (parts.Length == 4 &&
-                    int.TryParse(parts[0], out var l) &&
-                    int.TryParse(parts[1], out var t) &&
-                    int.TryParse(parts[2], out var r) &&
-                    int.TryParse(parts[3], out var b))
+                    int.TryParse(parts[0], NumberStyles.Integer, CultureInfo.InvariantCulture, out var l) &&
+                    int.TryParse(parts[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out var t) &&
+                    int.TryParse(parts[2], NumberStyles.Integer, CultureInfo.InvariantCulture, out var r) &&
+                    int.TryParse(parts[3], NumberStyles.Integer, CultureInfo.InvariantCulture, out var b))
                 {
                     int rw = Math.Abs(r), bh = Math.Abs(b);
                     chain.Add($"crop=iw-{l + rw}:ih-{t + bh}:{l}:{t}");
@@ -137,12 +137,24 @@ public static class FilterBuilder
         string? overrideFilter,
         string encoderKey = "x264",
         double crf = 22,
-        bool audioOnly = false)
+        bool audioOnly = false,
+        double sourceFps = 0)
     {
         var args = new List<string> { "-y", "-hide_banner", "-nostdin", "-i", f.VideoPath };
         bool isWebm = Cmd.IsWebmOutput(output);
+        bool hasTrim = f.EnableTrim && f.TrimEndFrame > f.TrimStartFrame;
+        string? audioTrimFilter = null;
+        if (hasTrim && sourceFps > 0.01)
+        {
+            var startSec = Math.Max(0, f.TrimStartFrame) / sourceFps;
+            var endSec = f.TrimEndFrame / sourceFps;
+            audioTrimFilter = $"atrim=start={startSec.ToString(Inv, CultureInfo.InvariantCulture)}:end={endSec.ToString(Inv, CultureInfo.InvariantCulture)},asetpts=PTS-STARTPTS";
+        }
+
         if (audioOnly)
         {
+            if (audioTrimFilter != null)
+                args.AddRange(new[] { "-af", audioTrimFilter });
             bool useOpus = isWebm ||
                            output.EndsWith(".opus", StringComparison.OrdinalIgnoreCase) ||
                            output.EndsWith(".ogg", StringComparison.OrdinalIgnoreCase);
@@ -175,6 +187,9 @@ public static class FilterBuilder
             args.AddRange(new[] { "-vf", vf });
         }
 
+        if (audioTrimFilter != null)
+            args.AddRange(new[] { "-af", audioTrimFilter });
+
         var enc = Encoders.Resolve(encoderKey);
         if (isWebm && !enc.IsVp9 && !enc.IsAv1)
             enc = Encoders.Resolve("vp9");
@@ -183,6 +198,8 @@ public static class FilterBuilder
         args.AddRange(isWebm
             ? new[] { "-c:a", "libopus", "-b:a", "160k" }
             : new[] { "-c:a", "aac", "-b:a", "160k" });
+        if (hasTrim)
+            args.Add("-shortest");
         if (Cmd.IsMp4FamilyOutput(output))
             args.AddRange(new[] { "-movflags", "+faststart" });
         args.Add(output);
@@ -200,7 +217,7 @@ public static class FilterBuilder
         sb.AppendLine($"clip = core.lsmas.LWLibavSource(r\"{src}\")");
 
         if (f.EnableDeinterlace)
-            sb.AppendLine("clip = core.std.SetFieldBased(clip, 2)  # TFF; adjust to 1 for BFF");
+            sb.AppendLine("clip = core.bwdif.Bwdif(clip, field=1)  # requires bwdif plugin; set field=0 for BFF");
         if (f.EnableCrop && !string.IsNullOrWhiteSpace(f.CropExpr))
             sb.AppendLine($"# Crop: {f.CropExpr}");
         if (f.EnableResize && f.Width > 0 && f.Height > 0)
@@ -221,7 +238,7 @@ public static class FilterBuilder
         return sb.ToString();
     }
 
-    /// <summary>Generates a modern AviSynth+ (.avs) script using LSMASHVideoSource instead of obsolete DirectShowSource.</summary>
+    /// <summary>Generates a modern AviSynth+ (.avs) script using LWLibavVideoSource (supports MKV/MP4/AVI/TS/WebM).</summary>
     public static string BuildAviSynthPlusScript(FilterSpec f)
     {
         var sb = new StringBuilder();
@@ -229,7 +246,10 @@ public static class FilterBuilder
         if (!string.IsNullOrWhiteSpace(f.VideoPath))
         {
             var src = f.VideoPath.Replace("\\", "/");
-            sb.AppendLine($"video = LSMASHVideoSource(\"{src}\")");
+            // LSMASHVideoSource handles MP4/MOV/M4V natively without index files; LWLibavVideoSource handles MKV/TS/AVI/WebM.
+            var ext = System.IO.Path.GetExtension(src).ToLowerInvariant();
+            var loader = ext is ".mp4" or ".mov" or ".m4v" or ".3gp" ? "LSMASHVideoSource" : "LWLibavVideoSource";
+            sb.AppendLine($"video = {loader}(\"{src}\")");
             sb.AppendLine("video = ConvertBits(video, 8)");
         }
         if (f.EnableDeinterlace)
@@ -246,7 +266,25 @@ public static class FilterBuilder
             sb.AppendLine(string.Format(CultureInfo.InvariantCulture,
                 "video = Sharpen(video, {0})", Math.Clamp(f.SharpenStrength, 0, 1).ToString(Inv, CultureInfo.InvariantCulture)));
         if (f.EnableCrop && !string.IsNullOrWhiteSpace(f.CropExpr))
-            sb.AppendLine($"video = Crop(video, {f.CropExpr})");
+        {
+            var c = f.CropExpr.Trim();
+            if (c.Contains(':'))
+            {
+                var p = c.Split(':', StringSplitOptions.TrimEntries);
+                if (p.Length == 4 &&
+                    int.TryParse(p[0], NumberStyles.Integer, CultureInfo.InvariantCulture, out var cw) &&
+                    int.TryParse(p[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out var ch) &&
+                    int.TryParse(p[2], NumberStyles.Integer, CultureInfo.InvariantCulture, out var cx) &&
+                    int.TryParse(p[3], NumberStyles.Integer, CultureInfo.InvariantCulture, out var cy))
+                    sb.AppendLine($"video = Crop(video, {cx}, {cy}, {cw}, {ch})");
+                else
+                    sb.AppendLine($"# Crop (FFmpeg syntax): {c}");
+            }
+            else
+            {
+                sb.AppendLine($"video = Crop(video, {c})");
+            }
+        }
         if (f.EnablePad && (f.PadLeft + f.PadTop + f.PadRight + f.PadBottom > 0))
             sb.AppendLine($"video = AddBorders(video, {f.PadLeft}, {f.PadTop}, {f.PadRight}, {f.PadBottom})");
         if (!string.IsNullOrWhiteSpace(f.SubtitlePath))
@@ -258,7 +296,11 @@ public static class FilterBuilder
                 sb.AppendLine($"video = TextSub(video, \"{sub}\")");
         }
         if (f.EnableTrim && f.TrimEndFrame > f.TrimStartFrame)
-            sb.AppendLine($"video = Trim(video, {Math.Max(0, f.TrimStartFrame)}, {f.TrimEndFrame})");
+        {
+            var startFrame = Math.Max(0, f.TrimStartFrame);
+            var endInclusive = Math.Max(startFrame, f.TrimEndFrame - 1);
+            sb.AppendLine($"video = Trim(video, {startFrame}, {endInclusive})");
+        }
         sb.AppendLine("return video");
         return sb.ToString();
     }
