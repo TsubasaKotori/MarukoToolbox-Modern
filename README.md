@@ -35,7 +35,7 @@ winget install 9NH9L9SBQFQG
 | **安装版** | `MarukoToolbox-Setup-<版本>-win-x64.exe` | Inno Setup 安装向导，按用户安装（无需管理员），带开始菜单 / 桌面快捷方式与卸载。 |
 | **开箱即用压缩包** | `MarukoToolbox-<版本>-win-x64-portable.zip` | 解压到任意目录后运行 `MarukoToolbox.exe`，不写注册表。 |
 
-以上两个文件的 SHA-256 校验值会附在对应版本的发行说明里。
+以上两个文件的 SHA-256 校验值随附在对应版本的 GitHub Release 发布页（更新日志的「SHA-256」小节）中，不单独上传校验文件。
 
 > **SmartScreen 提示**：GitHub 发布的安装版 exe 与开箱即用压缩包没有代码签名，首次运行时 Windows 可能弹出「Windows 已保护你的电脑」的 SmartScreen 提示。这不是程序出错，点击「更多信息 → 仍要运行」即可；不放心可先按对应版本发行说明中的 SHA-256 校验值核对文件。建议优先使用上面的 Microsoft Store 版本（官方签名、自动更新）。
 > 
