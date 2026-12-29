@@ -78,7 +78,15 @@ public sealed class VideoPage : UserControl
     private readonly NumBox _fpsNumA = Ui.Num(24000, 1, 100000, 1, 76);
     private readonly NumBox _fpsNumB = Ui.Num(1001, 1, 10001, 1, 68);
     private readonly CheckBox _keepFps = Ui.Chk("保持原帧率");
-    private StackPanel? _fracPanel;
+    private FrameworkElement? _fracPanel;
+    private readonly record struct VideoLayout(
+        double LabelW,
+        double PrimaryCtlW,
+        double SecondaryCtlW,
+        double RangeCtlW,
+        double FpsModeW,
+        double BatchColW);
+    private VideoLayout _layout;
 
     private readonly ComboBox _rateMode = Ui.Combo("CRF / 质量", "平均码率（kbps）", "2Pass 双遍", "目标大小");
     private readonly TextBlock _rateLabel = Ui.Label("CRF");
@@ -424,7 +432,7 @@ public sealed class VideoPage : UserControl
         _deinterlace.IsChecked = s.Deinterlace;
         _cropBox.Text = st.VideoCrop;
         _cropBox.PlaceholderText = "w:h:x:y";
-        _cropBox.Width = 160;
+        _cropBox.HorizontalAlignment = HorizontalAlignment.Stretch;
         _extraFilterBox.Text = st.VideoExtraFilter;
         _extraFilterBox.PlaceholderText = L.T("可选：附加 FFmpeg -vf 滤镜链");
 
@@ -473,7 +481,12 @@ public sealed class VideoPage : UserControl
             st.VideoAudioTrackIndex = _audioTrack.SelectedIndex == 0 ? -1 : _audioTrack.SelectedIndex - 1;
             UpdateSummary();
         };
-        _subMode.SelectionChanged += (_, _) => UpdateSummary();
+        _subMode.SelectionChanged += (_, _) =>
+        {
+            if (_suppressEvents) return;
+            UpdateSummary();
+            SchedulePersist();
+        };
         _rangeMode.SelectionChanged += (_, _) => ApplyRangeMode();
         _subTrack.SelectionChanged += (_, _) =>
         {
@@ -496,8 +509,19 @@ public sealed class VideoPage : UserControl
             if (_lockRatio.IsChecked != true) UpdateLockLabel();
             OnEncodingParamChanged();
         };
-        _lockRatio.Checked += (_, _) => { _lockedRatio = EffectiveRatio(); App.Settings.LockAspect = true; UpdateLockLabel(); };
-        _lockRatio.Unchecked += (_, _) => { App.Settings.LockAspect = false; UpdateLockLabel(); };
+        _lockRatio.Checked += (_, _) =>
+        {
+            _lockedRatio = EffectiveRatio();
+            App.Settings.LockAspect = true;
+            UpdateLockLabel();
+            if (!_suppressEvents) SchedulePersist();
+        };
+        _lockRatio.Unchecked += (_, _) =>
+        {
+            App.Settings.LockAspect = false;
+            UpdateLockLabel();
+            if (!_suppressEvents) SchedulePersist();
+        };
         _keep.Checked += (_, _) => { UpdateKeepResolution(); OnEncodingParamChanged(); };
         _keep.Unchecked += (_, _) => { UpdateKeepResolution(); OnEncodingParamChanged(); };
 
@@ -538,10 +562,15 @@ public sealed class VideoPage : UserControl
         _batchSub.Unchecked += (_, _) => { if (!_suppressEvents) { UpdateSummary(); SchedulePersist(); } };
 
         // ---- Preset Bar (clean single card, borderless tabular specs, categorized flyout) ----
-        double lbl = L.IsEnglish ? 104 : 78;
-        const double ctl = 264;
+        _layout = ComputeVideoLayout();
+        double lbl = _layout.LabelW;
+        double ctl = _layout.PrimaryCtlW;
+        double secCtl = _layout.SecondaryCtlW;
         const double colGap = 20;
         double subLbl = lbl; // same column as the main label so a wrapped unit's control lines up with the controls above
+        _quality.Width = secCtl;
+        _bitrate.Width = secCtl;
+        _targetMb.Width = secCtl;
 
         _presetGlyph.Opacity = 0.82;
         _presetBtn.Content = Ui.HStack(8, _presetGlyph, _presetTitleText);
@@ -711,13 +740,13 @@ public sealed class VideoPage : UserControl
         listWithGrip.Children.Add(listHost);
         listWithGrip.Children.Add(grip);
 
-        double batchColW = L.IsEnglish ? 156 : 136;
+        double batchColW = _layout.BatchColW;
         var addBatchBtn = Ui.Btn("添加", double.NaN);
         addBatchBtn.HorizontalAlignment = HorizontalAlignment.Stretch;
         addBatchBtn.Click += async (_, _) => AddBatchFiles(await Pick.FilesAsync(Pick.MediaFilters));
         _batchSub.Height = Ui.CtlH;
         _batchSub.VerticalAlignment = VerticalAlignment.Center;
-        Ui.SetTip(_batchSub, "批量压制时自动匹配与视频同名的 .ass / .srt / .ssa 字幕（嵌入方式跟随下方「范围与字幕 → 字幕」设置）。");
+        Ui.SetTip(_batchSub, "批量压制时自动匹配与视频同名的 .ass / .srt / .ssa 字幕；嵌入方式跟随下方「范围与字幕 → 字幕」设置（下方选「不内嵌」且找到同名字幕时默认烧录进画面）。");
 
         var batchCol = new StackPanel { Spacing = 6, Width = batchColW, VerticalAlignment = VerticalAlignment.Top };
         batchCol.Children.Add(addBatchBtn);
@@ -742,13 +771,7 @@ public sealed class VideoPage : UserControl
         Ui.HStack(8, _clearBtn, modeSwitch));
 
         // ---- Video encoding card ----
-        _fracPanel = Ui.HStack(4, _fpsNumA, Ui.Label("/"), _fpsNumB);
-        var fpsHost = new Grid { HorizontalAlignment = HorizontalAlignment.Left };
-        fpsHost.Children.Add(_fps);
-        fpsHost.Children.Add(_fpsNum);
-        fpsHost.Children.Add(_fracPanel);
-        _fpsMode.Width = L.IsEnglish ? 132 : 112;
-        _fps.Width = L.IsEnglish ? 120 : 140;
+        var fpsRowHost = MakeFpsHost(_layout.FpsModeW);
 
         _fpsMode.SelectionChanged += (_, _) => { UpdateFpsControls(); OnEncodingParamChanged(); };
         _fps.SelectionChanged += (_, _) => OnEncodingParamChanged();
@@ -762,13 +785,13 @@ public sealed class VideoPage : UserControl
         videoRows.Children.Add(Ui.Row(8,
             (Ui.Px(lbl), Ui.Label("压制引擎")), (Ui.Px(ctl), _engine),
             (Ui.Px(colGap), new Border()),
-            (Ui.Px(subLbl), Ui.Label("容器")), (Ui.Px(140), _container),
+            (Ui.Px(subLbl), Ui.Label("容器")), (Ui.Px(secCtl), _container),
             (Ui.Star(), new Border())));
 
         videoRows.Children.Add(Ui.Row(8,
             (Ui.Px(lbl), Ui.Label("编码器")), (Ui.Px(ctl), _encoder),
             (Ui.Px(colGap), new Border()),
-            (Ui.Px(subLbl), Ui.Label("速度")), (Ui.Px(140), _speed),
+            (Ui.Px(subLbl), Ui.Label("速度")), (Ui.Px(secCtl), _speed),
             (Ui.Star(), new Border())));
 
         videoRows.Children.Add(Ui.Row(8,
@@ -778,7 +801,7 @@ public sealed class VideoPage : UserControl
             (Ui.Star(), new Border())));
 
         videoRows.Children.Add(Ui.Row(8,
-            (Ui.Px(lbl), Ui.Label("帧率")), (Ui.Px(ctl), Ui.HStack(6, _fpsMode, fpsHost)),
+            (Ui.Px(lbl), Ui.Label("帧率")), (Ui.Px(ctl), fpsRowHost),
             (Ui.Px(colGap), new Border()),
             (Ui.Star(), _keepFps)));
 
@@ -920,12 +943,76 @@ public sealed class VideoPage : UserControl
         });
     }
 
+    private VideoLayout ComputeVideoLayout()
+    {
+        double lbl = Ui.UniformLabelWidth(78, 132, S.FontSize, false,
+            "压制方案", "视频", "输出", "字幕", "压制引擎", "容器", "编码器", "速度",
+            "码率控制", "CRF", "目标码率", "目标大小", "帧率", "分辨率",
+            "音频模式", "音频码率", "范围", "画质与滤镜", "裁剪", "-vf 滤镜");
+        double fpsModeW = Ui.UniformComboWidth(112, 180, _fpsMode);
+        double fpsValMinW = Math.Max(124, Ui.UniformComboWidth(104, 152, _fps));
+        double primaryComboW = Ui.UniformComboWidth(264, 320,
+            new[] { _engine, _encoder, _rateMode, _audioMode },
+            new[] { "x264 (H.264) 10bit (" + L.T("不推荐") + ")" });
+        double ctl = UiMetrics.SnapAndClamp(Math.Max(primaryComboW, fpsModeW + 6 + fpsValMinW), 264, 320);
+        double secCtl = Ui.UniformComboWidth(140, 184,
+            new[] { _container, _speed },
+            Cmd.Containers.Select(c => $"{c} ({L.T("不推荐")})"));
+        double rangeCtl = Ui.UniformComboWidth(180, 240, _rangeMode, _subMode);
+        double batchColW = Math.Max(
+            Ui.UniformCheckBoxWidth(136, 200, "内嵌字幕"),
+            Ui.UniformButtonWidth(136, 200, "添加", "输出目录"));
+        return new VideoLayout(lbl, ctl, secCtl, rangeCtl, fpsModeW, batchColW);
+    }
+
+    private FrameworkElement MakeFpsHost(double fpsModeW)
+    {
+        var fracGrid = new Grid { ColumnSpacing = 4 };
+        fracGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = Ui.Star() });
+        fracGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        fracGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = Ui.Star() });
+        _fpsNumA.Width = double.NaN;
+        _fpsNumB.Width = double.NaN;
+        _fpsNumA.HorizontalAlignment = HorizontalAlignment.Stretch;
+        _fpsNumB.HorizontalAlignment = HorizontalAlignment.Stretch;
+        var slash = Ui.Label("/");
+        Grid.SetColumn(_fpsNumA, 0);
+        Grid.SetColumn(slash, 1);
+        Grid.SetColumn(_fpsNumB, 2);
+        fracGrid.Children.Add(_fpsNumA);
+        fracGrid.Children.Add(slash);
+        fracGrid.Children.Add(_fpsNumB);
+        _fracPanel = fracGrid;
+
+        _fpsMode.Width = double.NaN;
+        _fpsMode.HorizontalAlignment = HorizontalAlignment.Stretch;
+        _fps.Width = double.NaN;
+        _fps.HorizontalAlignment = HorizontalAlignment.Stretch;
+        _fpsNum.Width = double.NaN;
+        _fpsNum.HorizontalAlignment = HorizontalAlignment.Stretch;
+
+        var valHost = new Grid { HorizontalAlignment = HorizontalAlignment.Stretch };
+        valHost.Children.Add(_fps);
+        valHost.Children.Add(_fpsNum);
+        valHost.Children.Add(_fracPanel);
+
+        var row = new Grid { ColumnSpacing = 6 };
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = Ui.Px(fpsModeW) });
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = Ui.Star() });
+        Grid.SetColumn(_fpsMode, 0);
+        Grid.SetColumn(valHost, 1);
+        row.Children.Add(_fpsMode);
+        row.Children.Add(valHost);
+        return row;
+    }
+
     private void BuildDeferredCards()
     {
         if (_deferredCardsBuilt || _deferredCardsHost == null) return;
         _deferredCardsBuilt = true;
-        double lbl = L.IsEnglish ? 104 : 78;
-        const double ctl = 264;
+        double lbl = _layout.LabelW;
+        double ctl = _layout.PrimaryCtlW;
+        double rangeCtl = _layout.RangeCtlW;
         const double colGap = 20;
         double subLbl = lbl; // same column as the main label so a wrapped unit's control lines up with the controls above
 
@@ -941,8 +1028,12 @@ public sealed class VideoPage : UserControl
         _deferredCardsHost.Children.Add(Ui.Group("音频处理", audioRows));
 
         // ---- Range, Subtitles & Enhancements card ----
-        var frameRangePanel = Ui.HStack(6, Ui.Label("起始帧"), _startFrame, Ui.Label("编码帧数"), _frameCount);
-        var timeRangePanel = Ui.HStack(6, Ui.Label("起始时刻"), _startTime, Ui.Label("结束时刻"), _endTime);
+        var frameCountLabel = Ui.Label("编码帧数");
+        frameCountLabel.Margin = new Thickness(8, 0, 0, 0);
+        var endTimeLabel = Ui.Label("结束时刻");
+        endTimeLabel.Margin = new Thickness(8, 0, 0, 0);
+        var frameRangePanel = Ui.HStack(6, Ui.Label("起始帧"), _startFrame, frameCountLabel, _frameCount);
+        var timeRangePanel = Ui.HStack(6, Ui.Label("起始时刻"), _startTime, endTimeLabel, _endTime);
         _frameRangePanel = frameRangePanel;
         _timeRangePanel = timeRangePanel;
         _rangeHost = Ui.EntranceChildren(new Grid(), 10);
@@ -953,9 +1044,9 @@ public sealed class VideoPage : UserControl
 
         var rangeRows = new StackPanel { Spacing = 8 };
         rangeRows.Children.Add(Ui.Row(8,
-            (Ui.Px(lbl), Ui.Label("范围与字幕")), (Ui.Px(120), _rangeMode), (Ui.Star(), rangeHost)));
+            (Ui.Px(lbl), Ui.Label("范围")), (Ui.Px(rangeCtl), _rangeMode), (Ui.Star(), rangeHost)));
         rangeRows.Children.Add(Ui.Row(8,
-            (Ui.Px(lbl), Ui.Label("字幕")), (Ui.Px(180), _subMode),
+            (Ui.Px(lbl), Ui.Label("字幕")), (Ui.Px(rangeCtl), _subMode),
             (Ui.Px(22), Ui.Info("单文件模式下外挂字幕在「文件 → 字幕」选择；批量模式下勾选「内嵌字幕」会自动使用同名外挂字幕；软字幕建议 mkv 容器。")),
             (Ui.Auto(), Ui.Label("字幕轨")), (Ui.Star(), _subTrack)));
         rangeRows.Children.Add(Ui.Row(8,
@@ -963,7 +1054,7 @@ public sealed class VideoPage : UserControl
             (Ui.Star(), Ui.HStack(14, _hdrToSdr, _deinterlace))));
         rangeRows.Children.Add(Ui.Row(8,
             (Ui.Px(lbl), Ui.Label("裁剪")),
-            (Ui.Px(180), _cropBox),
+            (Ui.Px(rangeCtl), _cropBox),
             (Ui.Auto(), detectCropBtn),
             (Ui.Star(), new Border())));
         rangeRows.Children.Add(Ui.Row(8,
@@ -1626,6 +1717,7 @@ public sealed class VideoPage : UserControl
         UpdateOutputExtension();
         UpdatePresetBarVisuals();
         UpdateSummary();
+        SchedulePersist();
     }
 
     private async void OnSavePreset(object sender, RoutedEventArgs e)
@@ -1702,6 +1794,7 @@ public sealed class VideoPage : UserControl
         _lastAppliedPreset = _activePreset;
         App.Settings.LastPresetName = _activePreset.Name;
         UpdatePresetBarVisuals();
+        SchedulePersist();
     }
 
     private async void OnDeletePreset(object sender, RoutedEventArgs e)
@@ -2219,6 +2312,20 @@ public sealed class VideoPage : UserControl
         }
     }
 
+    private static string ResolveBatchSubtitleMode(bool embedSub, int subModeSelectedIndex, string? sidecar)
+    {
+        if (!embedSub) return "none";
+        var mode = subModeSelectedIndex switch
+        {
+            1 => "soft",
+            2 => "burn",
+            _ => "none",
+        };
+        if (mode == "none" && !string.IsNullOrWhiteSpace(sidecar))
+            return "burn";
+        return mode;
+    }
+
     private Cmd.VideoJob BuildVideoJob(string input, string output, string? subtitle, MediaInfo? mi, bool? overrideBatchSub = null, bool isBatch = false)
     {
         var enc = Encoders.Resolve(SelectedEncoderLabel);
@@ -2239,9 +2346,9 @@ public sealed class VideoPage : UserControl
                 subMode = "none";
                 effectiveSubFile = null;
             }
-            else if (subMode == "none" && !string.IsNullOrWhiteSpace(effectiveSubFile))
+            else
             {
-                subMode = "burn";
+                subMode = ResolveBatchSubtitleMode(true, _subMode.SelectedIndex, effectiveSubFile);
             }
         }
 
@@ -2596,8 +2703,8 @@ public sealed class VideoPage : UserControl
 
         var enc = Encoders.Resolve(SelectedEncoderLabel);
         var format = SelectedContainer;
-        string subMode = !embedSub ? "none" : (_subMode.SelectedIndex switch { 1 => "soft", 2 => "burn", _ => "none" });
         var firstSidecar = scanned.Select(x => x.Sidecar).FirstOrDefault(s => !string.IsNullOrEmpty(s));
+        string subMode = ResolveBatchSubtitleMode(embedSub, _subMode.SelectedIndex, firstSidecar);
         var check = Cmd.ValidateCompatibility(enc.Id, format, _audioMode.SelectedItem as string ?? "", subMode, firstSidecar, engine: CurrentEngine);
         if (!check.Ok)
         {

@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     Generate all MarukoToolbox Modern icons (Assets\* and installer\msix\assets\*).
 
@@ -13,7 +13,9 @@
     powershell -NoProfile -STA -ExecutionPolicy Bypass -File scripts\generate-icons.ps1
 #>
 [CmdletBinding()]
-param()
+param(
+    [switch]$IncludeMsix
+)
 
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 2.0
@@ -22,7 +24,9 @@ Set-StrictMode -Version 2.0
 # Re-launch under powershell.exe -STA automatically if invoked from pwsh or MTA.
 if ($PSVersionTable.PSEdition -ne 'Desktop' -or [System.Threading.Thread]::CurrentThread.ApartmentState -ne [System.Threading.ApartmentState]::STA) {
     $winPs = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
-    & $winPs -NoProfile -STA -ExecutionPolicy Bypass -File $PSCommandPath
+    $relaunchArgs = @('-NoProfile', '-STA', '-ExecutionPolicy', 'Bypass', '-File', $PSCommandPath)
+    if ($IncludeMsix) { $relaunchArgs += '-IncludeMsix' }
+    & $winPs @relaunchArgs
     exit $LASTEXITCODE
 }
 
@@ -34,9 +38,6 @@ $msixAssetsDir = Join-Path $repoRoot 'installer\msix\assets'
 
 if (-not (Test-Path -LiteralPath $appAssetsDir -PathType Container)) {
     New-Item -ItemType Directory -Path $appAssetsDir -Force | Out-Null
-}
-if (-not (Test-Path -LiteralPath $msixAssetsDir -PathType Container)) {
-    New-Item -ItemType Directory -Path $msixAssetsDir -Force | Out-Null
 }
 
 function New-Color([string]$hex) {
@@ -245,6 +246,15 @@ foreach ($sz in @(16, 32, 44, 48, 64, 150, 256)) {
 }
 Save-MultiFrameIco -Path (Join-Path $appAssetsDir 'app.ico') -Sizes @(16, 24, 32, 48, 64, 128, 256)
 Write-Host '    Updated Assets\app-{16,32,44,48,64,150,256}.png and Assets\app.ico' -ForegroundColor DarkGray
+
+if (-not $IncludeMsix -and -not (Test-Path -LiteralPath $msixAssetsDir -PathType Container)) {
+    Write-Host '==> Skipping installer\msix\assets\ (directory does not exist; pass -IncludeMsix to generate)' -ForegroundColor DarkGray
+    exit 0
+}
+
+if (-not (Test-Path -LiteralPath $msixAssetsDir -PathType Container)) {
+    New-Item -ItemType Directory -Path $msixAssetsDir -Force | Out-Null
+}
 
 Write-Host '==> Generating installer\msix\assets\ transparent MSIX visual assets' -ForegroundColor Cyan
 Get-ChildItem -LiteralPath $msixAssetsDir -Filter '*.png' -File | Remove-Item -Force

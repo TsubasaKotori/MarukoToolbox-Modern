@@ -273,7 +273,9 @@ public sealed class MuxPage : UserControl
             foreach (var f in files) AddTrackByPath(f);
         }, "拖放轨道文件");
 
-        double lbl = L.IsEnglish ? 96 : 68;
+        double lbl = Ui.UniformLabelWidth(68, 124, "语言代码", "轨道标题", "延迟(秒)", "输出", "输出格式", "显示比例", "音频策略", "输出目录");
+        double muxComboW = Ui.UniformComboWidth(110, 160, _container, _fps, _dar);
+        double batchComboW = Ui.UniformComboWidth(148, 220, _audioPolicy, _batchFormat);
         _trackMetaHint = Ui.Hint("选中一条轨道后可编辑语言、标题、延迟与默认轨");
         var trackMetaPanel = Ui.VStack(6,
             _trackMetaHint,
@@ -339,7 +341,7 @@ public sealed class MuxPage : UserControl
         batchListHost.Children.Add(batchHint);
         var batchWithGrip = Ui.VStack(0, batchListHost, grip);
 
-        double batchColW = L.IsEnglish ? 140 : 120;
+        double batchColW = Ui.UniformButtonWidth(120, 160, "添加");
         var bAdd = Ui.Btn("添加", double.NaN);
         bAdd.HorizontalAlignment = HorizontalAlignment.Stretch;
         bAdd.Click += async (_, _) => AddBatchFiles(await Pick.FilesAsync(Pick.MediaFilters));
@@ -400,23 +402,24 @@ public sealed class MuxPage : UserControl
         };
         _fps.SelectionChanged += (_, _) => { st.MuxFps = _fps.SelectedItem as string ?? "原样"; _statusNote = ""; UpdateSummary(); };
         _dar.SelectionChanged += (_, _) => { st.MuxDar = _dar.SelectedItem as string ?? "原样"; _statusNote = ""; UpdateSummary(); };
-        _preferMkvMerge.Checked += (_, _) => { st.MuxPreferMkvMerge = true; _statusNote = ""; UpdateSummary(); };
+        _preferMkvMerge.Checked += (_, _) => { st.MuxPreferMkvMerge = true; _statusNote = ""; UpdateFpsState(); UpdateSummary(); };
         _preferMkvMerge.Unchecked += (_, _) =>
         {
             // UpdateMkvMergeState unchecks the box when mkvmerge is missing; keep the user's saved preference then.
             if (Tools.HasMkvMerge) st.MuxPreferMkvMerge = false;
             _statusNote = "";
+            UpdateFpsState();
             UpdateSummary();
         };
 
         var muxOptionsPanel = Ui.VStack(8,
             Ui.Row(8, (Ui.Px(lbl), Ui.Label("输出")), (Ui.Star(), _outRow)),
             Ui.Row(8,
-                (Ui.Px(lbl), Ui.Label("输出格式")), (Ui.Px(110), _container),
+                (Ui.Px(lbl), Ui.Label("输出格式")), (Ui.Px(muxComboW), _container),
                 (Ui.Px(16), new Border()),
-                (Ui.Px(36), Ui.Label("FPS")), (Ui.Px(104), _fps),
+                (Ui.Px(36), Ui.Label("FPS")), (Ui.Px(muxComboW), _fps),
                 (Ui.Px(16), new Border()),
-                (Ui.Px(lbl), Ui.Label("显示比例")), (Ui.Px(104), _dar),
+                (Ui.Px(lbl), Ui.Label("显示比例")), (Ui.Px(muxComboW), _dar),
                 (Ui.Star(), new Border())),
             Ui.Row(8, (Ui.Px(lbl), new Border()), (Ui.Star(), _preferMkvMerge)));
         _muxOptionsCard = Ui.Group("输出设置", muxOptionsPanel);
@@ -425,6 +428,7 @@ public sealed class MuxPage : UserControl
         _audioPolicy.SelectionChanged += (_, _) => { st.MuxBatchAudioPolicy = _audioPolicy.SelectedItem as string ?? "复制音频流"; _statusNote = ""; UpdateSummary(); };
         _batchFormat.SelectionChanged += (_, _) => { st.MuxBatchFormat = _batchFormat.SelectedItem as string ?? "mp4"; _statusNote = ""; UpdateSummary(); };
         _batchOut.Text = s.MuxOutputDir;
+        _batchOut.Button.Width = Ui.UniformButtonWidth(96, 148, "输出目录");
         _batchOut.Box.PlaceholderText = L.T("留空则输出到源文件同目录");
         _batchOut.Button.Click += async (_, _) =>
         {
@@ -450,9 +454,9 @@ public sealed class MuxPage : UserControl
         };
         var batchOptionsPanel = Ui.VStack(8,
             Ui.Row(8,
-                (Ui.Px(lbl), Ui.Label("音频策略")), (Ui.Px(148), _audioPolicy),
+                (Ui.Px(lbl), Ui.Label("音频策略")), (Ui.Px(batchComboW), _audioPolicy),
                 (Ui.Px(16), new Border()),
-                (Ui.Px(lbl), Ui.Label("输出格式")), (Ui.Px(110), _batchFormat),
+                (Ui.Px(lbl), Ui.Label("输出格式")), (Ui.Px(batchComboW), _batchFormat),
                 (Ui.Star(), new Border())),
             Ui.Row(8, (Ui.Px(lbl), Ui.Label("输出目录")), (Ui.Star(), _batchOut)));
         _batchOptionsCard = Ui.Group("批量封装转换", batchOptionsPanel, "批量无损转换容器格式（MP4/MKV/MOV/WebM/TS/FLV）；可选将不兼容音频转为 AAC。");
@@ -619,6 +623,20 @@ public sealed class MuxPage : UserControl
         _preferMkvMerge.IsEnabled = isMkv && Tools.HasMkvMerge;
         _preferMkvMerge.Opacity = _preferMkvMerge.IsEnabled ? 1 : 0.45;
         if (!Tools.HasMkvMerge) _preferMkvMerge.IsChecked = false;
+        UpdateFpsState();
+    }
+
+    private void UpdateFpsState()
+    {
+        var isMkv = (_container.SelectedItem as string) == "mkv";
+        bool useMkvMerge = isMkv && _preferMkvMerge.IsChecked == true && Tools.HasMkvMerge;
+        bool hasRawVideo = _tracks.Any(t => t.Kind.Equals("video", StringComparison.OrdinalIgnoreCase) && Cmd.IsRawVideoExtension(t.FilePath));
+        bool fpsEffective = useMkvMerge || hasRawVideo;
+        _fps.IsEnabled = fpsEffective;
+        _fps.Opacity = fpsEffective ? 1 : 0.45;
+        ToolTipService.SetToolTip(_fps, fpsEffective
+            ? L.T("设置输出视频帧率（MKVToolNix 写入默认帧时长；FFmpeg 仅对裸流视频生效）")
+            : L.T("FFmpeg 封装下 FPS 仅对裸流视频（.h264/.hevc/.ivf 等）生效；容器视频请切换为 MKV 并启用 MKVToolNix"));
     }
 
     private static void SelectIfPresent(ComboBox box, string? value)
@@ -685,6 +703,7 @@ public sealed class MuxPage : UserControl
             _trackList.Items.Add(CreateTrackItemText(t));
         if (sel >= 0 && sel < _trackList.Items.Count) _trackList.SelectedIndex = sel;
         if (_trackHint != null) _trackHint.Visibility = _tracks.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        UpdateFpsState();
         LoadSelectedTrackMeta();
     }
 
@@ -884,7 +903,8 @@ public sealed class MuxPage : UserControl
                 }
                 else
                 {
-                    var args = Cmd.MuxTracks(inputs, outp, fmt, _fps.SelectedItem as string, _dar.SelectedItem as string);
+                    bool hasRawVideo = inputs.Any(t => t.Kind.Equals("video", StringComparison.OrdinalIgnoreCase) && Cmd.IsRawVideoExtension(t.FilePath));
+                    var args = Cmd.MuxTracks(inputs, outp, fmt, hasRawVideo ? _fps.SelectedItem as string : null, _dar.SelectedItem as string);
                     _cmdPreviewBox.Text = Runner.FormatCommandLine(Tools.HasFfmpeg ? Tools.Ffmpeg : "ffmpeg", args);
                 }
             }
@@ -968,6 +988,43 @@ public sealed class MuxPage : UserControl
         if (!useMkvMerge && !Ui.CheckFfmpegAvailable()) return;
 
         var inputs = _tracks.Select(t => t.ToInput()).ToList();
+
+        // Check subtitle/container compatibility before enqueuing (mux-specific bitmap extensions + ASS style loss).
+        if (container is "mp4" or "mov" or "webm")
+        {
+            var bitmapSub = inputs.FirstOrDefault(t =>
+                t.Kind.Equals("subtitle", StringComparison.OrdinalIgnoreCase) &&
+                Path.GetExtension(t.FilePath).ToLowerInvariant() is ".sup" or ".idx" or ".sub");
+            if (bitmapSub != null)
+            {
+                Ui.ShowError(L.F(
+                    "位图字幕（{0}）无法直接混流到 {1} 容器，请将输出格式切换为 MKV。",
+                    "Bitmap subtitle ({0}) cannot be muxed into {1}; please switch the container to MKV.",
+                    Path.GetExtension(bitmapSub.FilePath),
+                    container.ToUpperInvariant()));
+                return;
+            }
+        }
+        if (container is "mp4" or "mov")
+        {
+            var assSub = inputs.FirstOrDefault(t =>
+                t.Kind.Equals("subtitle", StringComparison.OrdinalIgnoreCase) &&
+                Path.GetExtension(t.FilePath).ToLowerInvariant() is ".ass" or ".ssa");
+            if (assSub != null)
+            {
+                var compat = Cmd.ValidateCompatibility("x264", container, "copy", "soft", assSub.FilePath);
+                var warnMsg = !string.IsNullOrWhiteSpace(compat.Warning)
+                    ? compat.Warning
+                    : L.T("MOV 软字幕会转为 mov_text 并丢失 ASS 特效；如需保留 ASS 样式，请选用 MKV 容器。");
+                bool continueMux = await Ui.ShowConfirmAsync(
+                    L.T("字幕兼容性提示"),
+                    warnMsg + "\n\n" + L.T("是否仍继续封装？"),
+                    L.T("继续封装"),
+                    L.T("取消"));
+                if (!continueMux) return;
+            }
+        }
+
         var fps = _fps.SelectedItem as string;
         var dar = _dar.SelectedItem as string;
 
@@ -1035,7 +1092,8 @@ public sealed class MuxPage : UserControl
         }
         else
         {
-            var args = Cmd.MuxTracks(inputs, output, container, fps, dar);
+            bool hasRawVideo = inputs.Any(t => t.Kind.Equals("video", StringComparison.OrdinalIgnoreCase) && Cmd.IsRawVideoExtension(t.FilePath));
+            var args = Cmd.MuxTracks(inputs, output, container, hasRawVideo ? fps : null, dar);
             TaskQueue.Current.Enqueue(
                 L.T("封装") + " · " + Path.GetFileName(output),
                 async ctx =>

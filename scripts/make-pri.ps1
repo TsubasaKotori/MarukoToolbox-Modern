@@ -50,9 +50,19 @@ try {
 
     $out = Join-Path $app 'resources.pri'
     $dq = if ($ManifestPath) { 'zh-CN' } else { 'en-US' }
-    & $MakePri createconfig /cf $cfg /dq $dq /o *> $null
+    $prevEap = $ErrorActionPreference
+    try {
+        $ErrorActionPreference = 'Continue'
+        $priOut = & $MakePri createconfig /cf $cfg /dq $dq /o 2>&1
+    }
+    finally {
+        $ErrorActionPreference = $prevEap
+    }
     if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $cfg -PathType Leaf)) {
-        throw "makepri createconfig failed with exit code $LASTEXITCODE"
+        $detail = ($priOut | Out-String).Trim()
+        $msg = "makepri createconfig failed with exit code $LASTEXITCODE"
+        if ($detail) { $msg += "`n$detail" }
+        throw $msg
     }
 
     if ($SinglePackage) {
@@ -74,9 +84,19 @@ try {
         $newArgs += @('/in', 'Application')
     }
 
-    & $MakePri @newArgs *> $null
+    $prevEap = $ErrorActionPreference
+    try {
+        $ErrorActionPreference = 'Continue'
+        $priOut = & $MakePri @newArgs 2>&1
+    }
+    finally {
+        $ErrorActionPreference = $prevEap
+    }
     if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $out -PathType Leaf)) {
-        throw "makepri new failed with exit code $LASTEXITCODE"
+        $detail = ($priOut | Out-String).Trim()
+        $msg = "makepri new failed with exit code $LASTEXITCODE"
+        if ($detail) { $msg += "`n$detail" }
+        throw $msg
     }
     Write-Host ("resources.pri {0:N0} bytes" -f (Get-Item -LiteralPath $out).Length)
 }

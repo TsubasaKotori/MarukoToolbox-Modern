@@ -37,10 +37,10 @@ public static class Pick
 
     public static readonly string[] AudioFilters =
     {
-        ".aac", ".m4a", ".mp3", ".flac", ".wav", ".wma", ".ac3", ".dts", ".ogg", ".opus", ".ape", ".tak"
+        ".aac", ".m4a", ".mp3", ".flac", ".wav", ".wma", ".ac3", ".eac3", ".dts", ".thd", ".ogg", ".opus", ".ape", ".tak", ".mka"
     };
 
-    public static readonly string[] SubFilters = { ".ass", ".ssa", ".srt", ".idx", ".sub" };
+    public static readonly string[] SubFilters = { ".ass", ".ssa", ".srt", ".vtt", ".sup", ".idx", ".sub", ".mks" };
 
     public static readonly string[] ImageFilters =
     {
@@ -50,8 +50,9 @@ public static class Pick
     public static readonly string[] AllFilters =
     {
         ".mp4", ".mkv", ".flv", ".ts", ".mov", ".avi", ".wmv", ".rmvb", ".m4v", ".webm", ".m2ts", ".mpg", ".vob",
-        ".aac", ".m4a", ".mp3", ".flac", ".wav", ".wma", ".ac3", ".dts", ".ogg", ".opus", ".ass", ".ssa", ".srt",
-        ".idx", ".sub", ".jpg", ".png", ".bmp", ".gif"
+        ".aac", ".m4a", ".mp3", ".flac", ".wav", ".wma", ".ac3", ".eac3", ".dts", ".thd", ".ogg", ".opus", ".ape", ".tak", ".mka",
+        ".ass", ".ssa", ".srt", ".vtt", ".sup", ".idx", ".sub", ".mks",
+        ".jpg", ".jpeg", ".png", ".bmp", ".gif", ".webp"
     };
 
     public static bool MatchesExtension(string? path, IEnumerable<string> extensions)

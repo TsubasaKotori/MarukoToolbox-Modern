@@ -21,6 +21,9 @@ publish/
 *.orig
 *.rej
 
+# Local agent hook runtime
+.github/modernize/
+
 # OS metadata
 .DS_Store
 Thumbs.db

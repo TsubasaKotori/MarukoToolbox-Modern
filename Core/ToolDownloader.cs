@@ -7,6 +7,7 @@ using System.IO.Compression;
 using System.Linq;
 using System.Net.Http;
 using System.Security.Cryptography;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
@@ -59,6 +60,12 @@ public static class ToolDownloader
 
     /// <summary>Raised when the active download ends: (component, succeeded, cancelled, errorMessage).</summary>
     public static event Action<string, bool, bool, string?>? DownloadFinished;
+
+    /// <summary>
+    /// Optional app-layer commit hook invoked on a background thread after extraction/verification succeeds
+    /// and while the download slot is still held, before <see cref="DownloadFinished"/> is raised.
+    /// </summary>
+    public static Action<string, string>? ComponentInstalledCommit { get; set; }
 
     /// <summary>Cancels any in-flight component download (called during application shutdown or UI cancel).</summary>
     public static void CancelActiveDownload()
@@ -302,8 +309,6 @@ public static class ToolDownloader
         string? customUrl = null)
     {
         const string component = "ffmpeg";
-        var url = ResolveFfmpegUrl(source, customUrl);
-        var shaUrl = ResolveFfmpegSha256Url(source);
         CancellationTokenSource? linkedCts = null;
         string? tempZip = null;
         bool succeeded = false;
@@ -313,6 +318,8 @@ public static class ToolDownloader
         try
         {
             ct = AcquireDownloadSlot(component, ct, out linkedCts);
+            var url = ResolveFfmpegUrl(source, customUrl);
+            var shaUrl = ResolveFfmpegSha256Url(source);
             tempZip = AppPaths.NewTempFile("ffmpeg-dl", ".zip");
             var targetBin = FfmpegManagedBinDir;
             Directory.CreateDirectory(targetBin);
@@ -333,40 +340,47 @@ public static class ToolDownloader
 
             emit(new DownloadProgress(0.88, 0, null, L.T("正在解压 ffmpeg / ffprobe…")));
             bool extractedFfmpeg = false;
-            using (var zip = ZipFile.OpenRead(tempZip))
+            var staged = new List<(string StagedTempPath, string TargetPath)>();
+            try
             {
-                var wanted = new[] { "ffmpeg.exe", "ffprobe.exe", "ffplay.exe" };
-                long totalExtracted = 0;
-                foreach (var entry in zip.Entries)
+                using (var zip = ZipFile.OpenRead(tempZip))
                 {
-                    if (IsZipSymlink(entry))
-                        throw new InvalidOperationException(L.T("压缩包中包含符号链接，已停止解压：") + entry.FullName);
-                    var name = Path.GetFileName(entry.FullName);
-                    if (!wanted.Contains(name, StringComparer.OrdinalIgnoreCase)) continue;
-                    var outPath = Path.Combine(targetBin, name);
-                    if (!IsPathInside(targetBin, outPath))
-                        throw new InvalidOperationException(L.T("压缩包中包含不安全的路径，已停止解压：") + entry.FullName);
-                    var tmpOut = outPath + "." + Guid.NewGuid().ToString("N")[..8] + ".tmp";
-                    try
+                    var wanted = new[] { "ffmpeg.exe", "ffprobe.exe", "ffplay.exe" };
+                    long totalExtracted = 0;
+                    foreach (var entry in zip.Entries)
                     {
+                        if (IsZipSymlink(entry))
+                            throw new InvalidOperationException(L.T("压缩包中包含符号链接，已停止解压：") + entry.FullName);
+                        var name = Path.GetFileName(entry.FullName);
+                        if (!wanted.Contains(name, StringComparer.OrdinalIgnoreCase)) continue;
+                        var outPath = Path.Combine(targetBin, name);
+                        if (!IsPathInside(targetBin, outPath))
+                            throw new InvalidOperationException(L.T("压缩包中包含不安全的路径，已停止解压：") + entry.FullName);
+                        var tmpOut = outPath + "." + Guid.NewGuid().ToString("N")[..8] + ".tmp";
                         ExtractZipEntrySafely(entry, tmpOut, ref totalExtracted, ct);
-                        File.Move(tmpOut, outPath, overwrite: true);
+                        staged.Add((tmpOut, outPath));
                         if (string.Equals(name, "ffmpeg.exe", StringComparison.OrdinalIgnoreCase))
                             extractedFfmpeg = true;
                     }
-                    finally
-                    {
-                        try { if (File.Exists(tmpOut)) File.Delete(tmpOut); } catch { }
-                    }
+                    if (!extractedFfmpeg)
+                        throw new InvalidOperationException(L.T("下载包中未找到 ffmpeg.exe。"));
                 }
-                if (!extractedFfmpeg)
-                    throw new InvalidOperationException(L.T("下载包中未找到 ffmpeg.exe。"));
+
+                AtomicReplaceFiles(staged);
+            }
+            finally
+            {
+                foreach (var (tmpOut, _) in staged)
+                {
+                    try { if (File.Exists(tmpOut)) File.Delete(tmpOut); } catch { }
+                }
             }
 
             var ffmpegExe = Path.Combine(targetBin, "ffmpeg.exe");
             if (!File.Exists(ffmpegExe))
                 throw new InvalidOperationException(L.T("解压完成后未找到 ffmpeg.exe。"));
 
+            ComponentInstalledCommit?.Invoke(component, ffmpegExe);
             emit(new DownloadProgress(1, 0, null, L.T("FFmpeg 安装完成")));
             succeeded = true;
             return ffmpegExe;
@@ -392,6 +406,9 @@ public static class ToolDownloader
 
     public static string MkvToolNixUrl(string version) =>
         $"{MkvToolNixReleaseBase}{version}/mkvtoolnix-64-bit-{version}.7z";
+
+    public static string MkvToolNixSha256Url(string version) =>
+        $"{MkvToolNixReleaseBase}{version}/sha256sums.txt";
 
     /// <summary>Scrapes the official MKVToolNix downloads page for the latest 64-bit portable version, falling back to a pinned one.</summary>
     public static async Task<string> ResolveLatestMkvToolNixVersionAsync(CancellationToken ct)
@@ -434,7 +451,13 @@ public static class ToolDownloader
             emit(new DownloadProgress(0, 0, null, L.T("正在获取 MKVToolNix 最新版本…")));
             var version = await ResolveLatestMkvToolNixVersionAsync(ct).ConfigureAwait(false);
             var url = MkvToolNixUrl(version);
-            await DownloadToFileAsync(url, archive, L.T("正在下载 MKVToolNix…"), 0, 0.75, emit, ct).ConfigureAwait(false);
+            await DownloadToFileAsync(url, archive, L.T("正在下载 MKVToolNix…"), 0, 0.72, emit, ct).ConfigureAwait(false);
+            emit(new DownloadProgress(0.75, 0, null, L.T("正在校验 MKVToolNix SHA-256…")));
+            var checksumText = await GetStringAsync(MkvToolNixSha256Url(version), ct).ConfigureAwait(false);
+            var expectedName = $"mkvtoolnix-64-bit-{version}.7z";
+            var expectedHash = ParseSha256ForFile(checksumText, expectedName)
+                ?? throw new InvalidOperationException(L.T("无法从官方校验文件解析 SHA-256 摘要，已取消安装。"));
+            await VerifySha256Async(archive, expectedHash, ct).ConfigureAwait(false);
             emit(new DownloadProgress(0.8, 0, null, L.T("正在解压 MKVToolNix…")));
             Directory.CreateDirectory(extractDir);
             await Task.Run(() => Extract7z(archive, extractDir, ct), ct).ConfigureAwait(false);
@@ -443,22 +466,31 @@ public static class ToolDownloader
 
             var wanted = new[] { "mkvmerge.exe", "mkvextract.exe", "mkvinfo.exe", "mkvpropedit.exe" };
             bool copiedMkvMerge = false;
-            foreach (var exe in wanted)
+            var staged = new List<(string StagedTempPath, string TargetPath)>();
+            try
             {
-                var found = Directory.EnumerateFiles(extractDir, exe, SearchOption.AllDirectories).FirstOrDefault();
-                if (found == null) continue;
-                if (!IsPathInside(extractDir, found))
-                    throw new InvalidOperationException(L.T("压缩包中包含不安全的路径，已停止解压：") + exe);
-                var dst = Path.Combine(target, exe);
-                var tmpDst = dst + "." + Guid.NewGuid().ToString("N")[..8] + ".tmp";
-                try
+                foreach (var exe in wanted)
                 {
+                    var found = Directory.EnumerateFiles(extractDir, exe, SearchOption.AllDirectories).FirstOrDefault();
+                    if (found == null) continue;
+                    if (!IsPathInside(extractDir, found))
+                        throw new InvalidOperationException(L.T("压缩包中包含不安全的路径，已停止解压：") + exe);
+                    var dst = Path.Combine(target, exe);
+                    var tmpDst = dst + "." + Guid.NewGuid().ToString("N")[..8] + ".tmp";
                     File.Copy(found, tmpDst, overwrite: true);
-                    File.Move(tmpDst, dst, overwrite: true);
+                    staged.Add((tmpDst, dst));
                     if (string.Equals(exe, "mkvmerge.exe", StringComparison.OrdinalIgnoreCase))
                         copiedMkvMerge = true;
                 }
-                finally
+
+                if (!copiedMkvMerge)
+                    throw new InvalidOperationException(L.T("下载包中未找到 mkvmerge.exe。"));
+
+                AtomicReplaceFiles(staged);
+            }
+            finally
+            {
+                foreach (var (tmpDst, _) in staged)
                 {
                     try { if (File.Exists(tmpDst)) File.Delete(tmpDst); } catch { }
                 }
@@ -468,6 +500,7 @@ public static class ToolDownloader
             if (!copiedMkvMerge || !File.Exists(mkvmerge))
                 throw new InvalidOperationException(L.T("下载包中未找到 mkvmerge.exe。"));
 
+            ComponentInstalledCommit?.Invoke(component, mkvmerge);
             emit(new DownloadProgress(1, 0, null, L.T("MKVToolNix 安装完成")));
             succeeded = true;
             return mkvmerge;
@@ -567,6 +600,7 @@ public static class ToolDownloader
             if (!File.Exists(dllPath))
                 throw new InvalidOperationException(L.T("解压完成后未找到 MediaInfo.dll。"));
 
+            ComponentInstalledCommit?.Invoke(component, dllPath);
             emit(new DownloadProgress(1, 0, null, L.T("MediaInfo 安装完成")));
             succeeded = true;
             return dllPath;
@@ -590,23 +624,92 @@ public static class ToolDownloader
 
     // ---- HandBrake ----
 
+    public readonly record struct HandBrakeReleaseInfo(string Version, string? ExpectedSha256, bool IsPinnedFallback);
+
     /// <summary>Official GitHub release asset URL of the Windows x64 HandBrakeCLI zip for a given version.</summary>
     public static string HandBrakeZipUrl(string version) =>
         $"https://github.com/HandBrake/HandBrake/releases/download/{version}/HandBrakeCLI-{version}-win-x86_64.zip";
 
-    /// <summary>Reads the latest HandBrake release tag from the GitHub API; falls back to the pinned version offline.</summary>
-    public static async Task<string> ResolveLatestHandBrakeVersionAsync(CancellationToken ct)
+    /// <summary>Parses a GitHub release JSON payload for the HandBrakeCLI version and optional SHA-256 digest.</summary>
+    internal static HandBrakeReleaseInfo? ParseHandBrakeReleaseJson(string json)
+    {
+        if (string.IsNullOrWhiteSpace(json)) return null;
+        try
+        {
+            using var doc = JsonDocument.Parse(json);
+            var root = doc.RootElement;
+            if (!root.TryGetProperty("tag_name", out var tagEl) || tagEl.ValueKind != JsonValueKind.String)
+                return null;
+            var version = tagEl.GetString()?.Trim();
+            if (string.IsNullOrWhiteSpace(version) || !Regex.IsMatch(version, @"^[A-Za-z0-9._-]+$"))
+                return null;
+
+            var assetName = $"HandBrakeCLI-{version}-win-x86_64.zip";
+            string? sha256 = null;
+
+            if (root.TryGetProperty("assets", out var assetsEl) && assetsEl.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var asset in assetsEl.EnumerateArray())
+                {
+                    if (!asset.TryGetProperty("name", out var nameEl) || nameEl.ValueKind != JsonValueKind.String)
+                        continue;
+                    if (!string.Equals(nameEl.GetString(), assetName, StringComparison.OrdinalIgnoreCase))
+                        continue;
+                    if (asset.TryGetProperty("digest", out var digestEl) && digestEl.ValueKind == JsonValueKind.String)
+                    {
+                        var digest = digestEl.GetString()?.Trim() ?? "";
+                        if (digest.StartsWith("sha256:", StringComparison.OrdinalIgnoreCase))
+                        {
+                            var hex = digest[7..].Trim();
+                            if (hex.Length == 64 && hex.All(Uri.IsHexDigit))
+                                sha256 = hex.ToLowerInvariant();
+                        }
+                    }
+                    break;
+                }
+            }
+
+            if (sha256 == null && root.TryGetProperty("body", out var bodyEl) && bodyEl.ValueKind == JsonValueKind.String)
+            {
+                var body = bodyEl.GetString() ?? "";
+                foreach (var raw in body.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                {
+                    var m = Regex.Match(raw, @"^([0-9a-fA-F]{64})\s+\*?(.+)$");
+                    if (!m.Success) continue;
+                    var fileName = Path.GetFileName(m.Groups[2].Value.Trim().Replace('\\', '/'));
+                    if (string.Equals(fileName, assetName, StringComparison.OrdinalIgnoreCase))
+                    {
+                        sha256 = m.Groups[1].Value.ToLowerInvariant();
+                        break;
+                    }
+                }
+            }
+
+            return new HandBrakeReleaseInfo(version, sha256, IsPinnedFallback: false);
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>Reads the latest HandBrake release tag and optional asset SHA-256 from the GitHub API; falls back offline.</summary>
+    public static async Task<HandBrakeReleaseInfo> ResolveLatestHandBrakeReleaseAsync(CancellationToken ct)
     {
         try
         {
             var json = await GetStringAsync(HandBrakeLatestApi, ct).ConfigureAwait(false);
-            var m = Regex.Match(json, "\"tag_name\"\\s*:\\s*\"([^\"]+)\"");
-            if (m.Success) return m.Groups[1].Value;
+            if (ParseHandBrakeReleaseJson(json) is { } info)
+                return info;
         }
         catch (OperationCanceledException) { throw; }
         catch { /* offline or rate limited: fall back to the pinned version */ }
-        return HandBrakeFallbackVersion;
+        return new HandBrakeReleaseInfo(HandBrakeFallbackVersion, null, IsPinnedFallback: true);
     }
+
+    /// <summary>Reads the latest HandBrake release tag from the GitHub API; falls back to the pinned version offline.</summary>
+    public static async Task<string> ResolveLatestHandBrakeVersionAsync(CancellationToken ct) =>
+        (await ResolveLatestHandBrakeReleaseAsync(ct).ConfigureAwait(false)).Version;
 
     /// <summary>
     /// Downloads the official HandBrakeCLI Windows x64 zip and extracts HandBrakeCLI.exe into
@@ -631,9 +734,14 @@ public static class ToolDownloader
 
             Action<DownloadProgress> emit = p => PublishProgress(component, p, onProgress);
             emit(new DownloadProgress(0, 0, null, L.T("正在获取 HandBrake 最新版本…")));
-            var version = await ResolveLatestHandBrakeVersionAsync(ct).ConfigureAwait(false);
-            var url = HandBrakeZipUrl(version);
-            await DownloadToFileAsync(url, tempZip, L.T("正在下载 HandBrakeCLI…"), 0, 0.85, emit, ct).ConfigureAwait(false);
+            var release = await ResolveLatestHandBrakeReleaseAsync(ct).ConfigureAwait(false);
+            var url = HandBrakeZipUrl(release.Version);
+            await DownloadToFileAsync(url, tempZip, L.T("正在下载 HandBrakeCLI…"), 0, 0.80, emit, ct).ConfigureAwait(false);
+            if (!release.IsPinnedFallback && !string.IsNullOrEmpty(release.ExpectedSha256))
+            {
+                emit(new DownloadProgress(0.84, 0, null, L.T("正在校验 HandBrakeCLI SHA-256…")));
+                await VerifySha256Async(tempZip, release.ExpectedSha256, ct).ConfigureAwait(false);
+            }
             emit(new DownloadProgress(0.9, 0, null, L.T("正在解压 HandBrakeCLI…")));
             using (var zip = ZipFile.OpenRead(tempZip))
             {
@@ -667,6 +775,7 @@ public static class ToolDownloader
             if (!File.Exists(exePath))
                 throw new InvalidOperationException(L.T("解压完成后未找到 HandBrakeCLI.exe。"));
 
+            ComponentInstalledCommit?.Invoke(component, exePath);
             emit(new DownloadProgress(1, 0, null, L.T("HandBrake 安装完成")));
             succeeded = true;
             return exePath;
@@ -685,6 +794,76 @@ public static class ToolDownloader
         {
             ReleaseDownloadSlot(component, linkedCts, succeeded, cancelled, errorMsg);
             try { if (tempZip != null && File.Exists(tempZip)) File.Delete(tempZip); } catch { }
+        }
+    }
+
+    /// <summary>
+    /// Atomically replaces one or more target files from staged temp paths, backing up existing
+    /// targets first and rolling back every replaced file if any move fails.
+    /// </summary>
+    internal static void AtomicReplaceFiles(IReadOnlyList<(string StagedTempPath, string TargetPath)> files)
+    {
+        if (files.Count == 0) return;
+        foreach (var (staged, _) in files)
+        {
+            if (!File.Exists(staged))
+                throw new FileNotFoundException(L.T("临时安装文件缺失，已中止替换。"), staged);
+        }
+
+        var replaced = new List<(string TargetPath, string? BackupPath)>(files.Count);
+        try
+        {
+            foreach (var (staged, target) in files)
+            {
+                var dir = Path.GetDirectoryName(target);
+                if (!string.IsNullOrEmpty(dir))
+                    Directory.CreateDirectory(dir);
+
+                string? backupPath = null;
+                if (File.Exists(target))
+                {
+                    backupPath = target + "." + Guid.NewGuid().ToString("N")[..8] + ".bak";
+                    File.Move(target, backupPath, overwrite: true);
+                }
+
+                try
+                {
+                    File.Move(staged, target, overwrite: true);
+                    replaced.Add((target, backupPath));
+                }
+                catch
+                {
+                    if (backupPath != null && File.Exists(backupPath))
+                    {
+                        try { File.Move(backupPath, target, overwrite: true); } catch { }
+                    }
+                    throw;
+                }
+            }
+        }
+        catch
+        {
+            for (int i = replaced.Count - 1; i >= 0; i--)
+            {
+                var (target, backupPath) = replaced[i];
+                if (backupPath != null)
+                {
+                    try { if (File.Exists(backupPath)) File.Move(backupPath, target, overwrite: true); } catch { }
+                }
+                else
+                {
+                    try { if (File.Exists(target)) File.Delete(target); } catch { }
+                }
+            }
+            throw;
+        }
+
+        foreach (var (_, backupPath) in replaced)
+        {
+            if (backupPath != null)
+            {
+                try { if (File.Exists(backupPath)) File.Delete(backupPath); } catch { }
+            }
         }
     }
 
@@ -967,7 +1146,7 @@ public static class ToolDownloader
         return (p.ExitCode, outRes.Text, errRes.Text);
     }
 
-    private static async Task<(string Text, bool Truncated)> ReadBoundedAsync(StreamReader reader, int maxChars, Action? onOverflow = null)
+    internal static async Task<(string Text, bool Truncated)> ReadBoundedAsync(StreamReader reader, int maxChars, Action? onOverflow = null)
     {
         var sb = new System.Text.StringBuilder();
         var buf = new char[4096];
@@ -975,13 +1154,18 @@ public static class ToolDownloader
         int read;
         while ((read = await reader.ReadAsync(buf, 0, buf.Length).ConfigureAwait(false)) > 0)
         {
+            if (truncated) continue;
             int remain = maxChars - sb.Length;
             if (read > remain)
             {
                 if (remain > 0) sb.Append(buf, 0, remain);
                 truncated = true;
-                onOverflow?.Invoke();
-                break;
+                if (onOverflow != null)
+                {
+                    onOverflow.Invoke();
+                    break;
+                }
+                continue;
             }
             sb.Append(buf, 0, read);
         }

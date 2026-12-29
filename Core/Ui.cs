@@ -345,6 +345,101 @@ public static class Ui
     public static double Val(NumBox box) => double.IsNaN(box.Value) ? 0 : box.Value;
     public static int IVal(NumBox box) => (int)Math.Round(Val(box));
 
+    private static Func<string, double> CreateTextMeasurer(double fontSize, bool bold)
+    {
+        TextBlock? probe = null;
+        try
+        {
+            probe = new TextBlock
+            {
+                FontFamily = S.UiFont,
+                FontSize = fontSize,
+                FontWeight = bold ? FontWeights.SemiBold : FontWeights.Normal,
+                TextWrapping = TextWrapping.NoWrap,
+            };
+        }
+        catch { }
+
+        return s =>
+        {
+            if (probe == null || string.IsNullOrEmpty(s)) return 0;
+            try
+            {
+                probe.Text = s;
+                probe.InvalidateMeasure();
+                probe.Measure(new Windows.Foundation.Size(double.PositiveInfinity, double.PositiveInfinity));
+                var w = probe.DesiredSize.Width;
+                return double.IsNaN(w) || double.IsInfinity(w) || w < 0 ? 0 : w;
+            }
+            catch { return 0; }
+        };
+    }
+
+    private static List<string> CollectComboTexts(IEnumerable<ComboBox> combos, IEnumerable<string>? extraTexts)
+    {
+        var list = new List<string>();
+        foreach (var cb in combos)
+        {
+            foreach (var item in cb.Items)
+            {
+                switch (item)
+                {
+                    case string s:
+                        list.Add(L.T(s));
+                        break;
+                    case ComboBoxItem cbi when cbi.Content is string c:
+                        list.Add(c);
+                        break;
+                    case ComboBoxItem cbi when cbi.Tag is string tag:
+                        list.Add(L.T(tag));
+                        break;
+                }
+            }
+        }
+        if (extraTexts != null)
+        {
+            foreach (var t in extraTexts)
+                list.Add(L.T(t));
+        }
+        return list;
+    }
+
+    public static double UniformLabelWidth(double minWidth, double maxWidth, double fontSize, bool bold, params string[] labels) =>
+        UiMetrics.LabelColumnWidth(labels, minWidth, maxWidth, fontSize, bold, CreateTextMeasurer(fontSize, bold));
+
+    public static double UniformLabelWidth(double minWidth, double maxWidth, IEnumerable<string> labels, double fontSize = S.FontSize, bool bold = false) =>
+        UiMetrics.LabelColumnWidth(labels, minWidth, maxWidth, fontSize, bold, CreateTextMeasurer(fontSize, bold));
+
+    public static double UniformLabelWidth(double minWidth, double maxWidth, params string[] labels) =>
+        UniformLabelWidth(minWidth, maxWidth, S.FontSize, false, labels);
+
+    public static double UniformLabelWidth(double minWidth, params string[] labels) =>
+        UniformLabelWidth(minWidth, 160, S.FontSize, false, labels);
+
+    public static double UniformComboWidth(double minWidth, double maxWidth, IEnumerable<ComboBox> combos, IEnumerable<string>? extraTexts = null)
+    {
+        var texts = CollectComboTexts(combos, extraTexts);
+        return UiMetrics.UniformWidth(texts, UiMetrics.ComboChrome, minWidth, maxWidth, S.FontSize, false, CreateTextMeasurer(S.FontSize, false));
+    }
+
+    public static double UniformComboWidth(double minWidth, double maxWidth, params ComboBox[] combos) =>
+        UniformComboWidth(minWidth, maxWidth, (IEnumerable<ComboBox>)combos, null);
+
+    public static double UniformComboWidth(double minWidth, params ComboBox[] combos) =>
+        UniformComboWidth(minWidth, 340, (IEnumerable<ComboBox>)combos, null);
+
+    public static double UniformCheckBoxWidth(double minWidth, double maxWidth, params string[] labels) =>
+        UiMetrics.CheckBoxColumnWidth(labels, minWidth, maxWidth, S.FontSize, CreateTextMeasurer(S.FontSize, false));
+
+    public static double UniformCheckBoxWidth(double minWidth, params string[] labels) =>
+        UniformCheckBoxWidth(minWidth, 260, labels);
+
+    public static double UniformButtonWidth(double minWidth, double maxWidth, params string[] labels) =>
+        UiMetrics.ButtonColumnWidth(labels, minWidth, maxWidth, S.FontSize, CreateTextMeasurer(S.FontSize, false));
+
+    public static double UniformButtonWidth(double minWidth, params string[] labels) =>
+        UniformButtonWidth(minWidth, 220, labels);
+
     /// <summary>
     /// Creates a labelled-field row: a single line on wide windows, automatically reflowing its
     /// label/control groups onto additional lines when the available width gets small.

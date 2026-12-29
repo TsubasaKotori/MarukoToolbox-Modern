@@ -145,6 +145,8 @@ public sealed class TaskQueueWindow : Window
     private QueueRowFactory? _queueRowFactory;
     private readonly object _pendingLogGate = new();
     private readonly List<string> _pendingLogs = new();
+    private readonly Queue<int> _logBlockLineCounts = new();
+    private int _totalLogLines;
     private DispatcherQueueTimer? _logFlushTimer;
     private int _logTimerWake;
 
@@ -1153,6 +1155,8 @@ public sealed class TaskQueueWindow : Window
 
         lock (_pendingLogGate) _pendingLogs.Clear();
         _logListView.Items.Clear();
+        _logBlockLineCounts.Clear();
+        _totalLogLines = 0;
         _logFollowTail = true;
 
         _logSubscribedItem = item;
@@ -1237,6 +1241,9 @@ public sealed class TaskQueueWindow : Window
     {
         if (batch.Count == 0 || _closed) return;
 
+        if (batch.Count > MaxLogBlocks)
+            batch = batch.Skip(batch.Count - MaxLogBlocks).ToArray();
+
         // Keep following the tail until the user scrolls back up: a scroll request only reaches
         // the last block that exists at that moment, and blocks appended later would otherwise
         // leave the view stuck one batch behind.
@@ -1244,6 +1251,7 @@ public sealed class TaskQueueWindow : Window
         _logFollowTail = shouldAutoScroll;
 
         var grouped = new StringBuilder();
+        int groupLines = 0;
         int currentKind = -1; // 0=normal, 1=warn, 2=error
         TextBlock? lastAdded = null;
 
@@ -1251,8 +1259,10 @@ public sealed class TaskQueueWindow : Window
         {
             if (grouped.Length == 0) return;
             var text = grouped.ToString().TrimEnd('\r', '\n');
+            var count = groupLines;
             grouped.Clear();
-            if (text.Length == 0) return;
+            groupLines = 0;
+            if (text.Length == 0 || count <= 0) return;
             var styleKey = currentKind switch
             {
                 2 => "LogErrorTextStyle",
@@ -1267,6 +1277,8 @@ public sealed class TaskQueueWindow : Window
                 IsTextSelectionEnabled = true,
             };
             _logListView.Items.Add(tb);
+            _logBlockLineCounts.Enqueue(count);
+            _totalLogLines += count;
             lastAdded = tb;
         }
 
@@ -1277,16 +1289,18 @@ public sealed class TaskQueueWindow : Window
                 EmitGroup();
             currentKind = kind;
             grouped.AppendLine(line);
+            groupLines++;
         }
         EmitGroup();
 
-        // Trim only the oldest excess entries instead of clearing and re-adding the entire visual list,
-        // preserving text selection and tail scroll stability.
-        if (_logListView.Items.Count > MaxLogBlocks + 50)
+        // Trim oldest blocks by actual line count so the visual tree strictly honors the 300-line bound.
+        while (_totalLogLines > MaxLogBlocks && _logListView.Items.Count > 1)
         {
-            int excess = _logListView.Items.Count - MaxLogBlocks;
-            for (int i = 0; i < excess; i++)
-                _logListView.Items.RemoveAt(0);
+            _logListView.Items.RemoveAt(0);
+            if (_logBlockLineCounts.Count > 0)
+                _totalLogLines = Math.Max(0, _totalLogLines - _logBlockLineCounts.Dequeue());
+            else
+                break;
         }
 
         if (lastAdded != null && shouldAutoScroll)
@@ -1471,9 +1485,9 @@ public sealed class TaskQueueWindow : Window
                 _closeAfterStop = true;
                 UpdateHeaderAndTitle();
                 SyncSingleVisuals();
-                TaskQueue.Current.CancelAll();
+                await TaskQueue.Current.CancelAllAndWaitAsync(TimeSpan.FromSeconds(4));
 
-                if (TaskQueue.Current.ActiveCount == 0)
+                if (!_closed)
                 {
                     _forceClosing = true;
                     PrepareForCloseAndClearFinished();
@@ -1508,6 +1522,8 @@ public sealed class TaskQueueWindow : Window
         DetachQueueSource();
         _queueRowPool.Clear();
         _queueRowFactory = null;
+        _logBlockLineCounts.Clear();
+        _totalLogLines = 0;
 
         TaskQueue.Current.Items.CollectionChanged -= OnQueueItemsChanged;
         TaskQueue.Current.SummaryChanged -= OnQueueSummaryChanged;

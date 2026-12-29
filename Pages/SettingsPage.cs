@@ -33,12 +33,14 @@ public sealed class SettingsPage : UserControl
 
     public SettingsPage()
     {
-        _lang.Width = 168;
-        _theme.Width = 168;
-        _closeBehavior.Width = 168;
-        _hwdec.Width = 136;
-        _priority.Width = 136;
-        _postAction.Width = 220;
+        double appearanceComboW = Ui.UniformComboWidth(168, 232, _lang, _theme, _closeBehavior);
+        _lang.Width = appearanceComboW;
+        _theme.Width = appearanceComboW;
+        _closeBehavior.Width = appearanceComboW;
+        double perfComboW = Ui.UniformComboWidth(136, 200, _hwdec, _priority);
+        _hwdec.Width = perfComboW;
+        _priority.Width = perfComboW;
+        _postAction.Width = Ui.UniformComboWidth(220, 280, _postAction);
         _customArgs.PlaceholderText = "-movflags +faststart  ...";
 
         LoadFromSettings();

@@ -60,7 +60,7 @@ public sealed class JobContext
     public double StageScale { get; set; } = 1.0;
 
     private static readonly Regex HandBrakeProgressRx = new(
-        @"Encoding:\s+task\s+\d+\s+of\s+\d+,\s+(\d+(?:\.\d+)?)\s*%(?:.*?\((\d+(?:\.\d+)?)\s*fps)?(?:.*?ETA\s+(\d+)h(\d+)m(\d+)s)?",
+        @"Encoding:\s+task\s+(\d+)\s+of\s+(\d+),\s+(\d+(?:\.\d+)?)\s*%(?:.*?\((\d+(?:\.\d+)?)\s*fps)?(?:.*?ETA\s+(\d+)h(\d+)m(\d+)s)?",
         RegexOptions.Compiled | RegexOptions.IgnoreCase);
     private static readonly Regex MkvMergeProgressRx = new(
         @"^Progress:\s*(\d+)%",
@@ -190,20 +190,26 @@ public sealed class JobContext
         if (string.IsNullOrWhiteSpace(line)) return false;
 
         var hb = HandBrakeProgressRx.Match(line);
-        if (hb.Success && double.TryParse(hb.Groups[1].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out var pct))
+        if (hb.Success && double.TryParse(hb.Groups[3].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out var pct))
         {
+            int.TryParse(hb.Groups[1].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var taskIdx);
+            int.TryParse(hb.Groups[2].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var totalTasks);
+            double frac = totalTasks > 1
+                ? Math.Clamp(((Math.Clamp(taskIdx, 1, totalTasks) - 1) + Math.Clamp(pct / 100.0, 0, 1)) / totalTasks, 0, 1)
+                : Math.Clamp(pct / 100.0, 0, 1);
+
             double fps = 0;
-            if (hb.Groups[2].Success)
-                double.TryParse(hb.Groups[2].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out fps);
+            if (hb.Groups[4].Success)
+                double.TryParse(hb.Groups[4].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out fps);
             TimeSpan eta = default;
-            if (hb.Groups[3].Success &&
-                int.TryParse(hb.Groups[3].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var hh) &&
-                int.TryParse(hb.Groups[4].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var mm) &&
-                int.TryParse(hb.Groups[5].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var ss))
+            if (hb.Groups[5].Success &&
+                int.TryParse(hb.Groups[5].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var hh) &&
+                int.TryParse(hb.Groups[6].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var mm) &&
+                int.TryParse(hb.Groups[7].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var ss))
             {
                 eta = new TimeSpan(hh, mm, ss);
             }
-            progress = new JobProgress(Math.Clamp(pct / 100.0, 0, 1), Fps: fps, Eta: eta);
+            progress = new JobProgress(frac, Fps: fps, Eta: eta);
             return true;
         }
 
@@ -781,6 +787,17 @@ public sealed class TaskQueue : ObservableObject
                 lock (_gate) item.Finalizing = false;
                 completion.TrySetResult(new JobRunResult(JobStatus.Cancelled, null, item.LogPath));
             }
+            else if (UiDispatcher != null && Volatile.Read(ref uiRan) == 0)
+            {
+                _ = Task.Delay(500).ContinueWith(_ =>
+                {
+                    if (Volatile.Read(ref uiRan) == 0)
+                    {
+                        lock (_gate) item.Finalizing = false;
+                        completion.TrySetResult(new JobRunResult(JobStatus.Cancelled, null, item.LogPath));
+                    }
+                }, TaskScheduler.Default);
+            }
             return;
         }
         OnUi(() =>
@@ -1232,7 +1249,7 @@ public sealed class TaskQueue : ObservableObject
                 }
 
                 bool allDone;
-                lock (_gate) allDone = _running.Count == 0 && _allItems.All(i => !i.IsActive);
+                lock (_gate) allDone = _running.Count == 0 && _allItems.All(i => !i.IsActive && !i.RetryPending);
                 if (allDone && CompletedCount > 0 && finalStatus != JobStatus.Cancelled)
                 {
                     var action = SettingsProvider?.Invoke().PostJobAction ?? "none";

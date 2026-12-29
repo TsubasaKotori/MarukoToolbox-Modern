@@ -220,6 +220,7 @@ public sealed partial class MainWindow : Window
                     if (!alreadyOnTab)
                     {
                         App.Settings.VideoBatchMode = false;
+                        App.Settings.Save();
                         AppState.Current.SendToVideo(vList[0]);
                         SelectTab(tag);
                     }
@@ -253,6 +254,7 @@ public sealed partial class MainWindow : Window
                     if (!alreadyOnTab)
                     {
                         App.Settings.AudioBatchMode = false;
+                        App.Settings.Save();
                         AppState.Current.SendToAudio(aList[0]);
                         SelectTab(tag);
                     }
@@ -534,20 +536,23 @@ public sealed partial class MainWindow : Window
             if (_bannerDlStatus != null) _bannerDlStatus.Visibility = Visibility.Visible;
             try
             {
-                var exe = await ToolDownloader.DownloadFfmpegAsync(
+                await ToolDownloader.DownloadFfmpegAsync(
                     onProgress: null, ct, App.Settings.FfmpegDownloadSource, App.Settings.FfmpegMirrorUrl);
-
-                App.Settings.FfmpegPath = exe;
-                App.Settings.FfprobePath = null;
-                App.Settings.Save();
-                Tools.Refresh(App.Settings);
-                _ = Encoders.ScanAsync(force: true);
-                if (_pages.TryGetValue("settings", out var settingsHost) && settingsHost is Pages.SettingsPage settingsPage)
-                    settingsPage.ReloadComponents();
-                RefreshFfmpegBanner();
             }
             catch (OperationCanceledException) { }
-            catch { }
+            catch (Exception ex)
+            {
+                if (!_closed && ToolDownloader.ActiveComponent != "ffmpeg")
+                {
+                    if (_bannerDlBtn != null) _bannerDlBtn.Content = L.T("一键下载 FFmpeg");
+                    if (_bannerProg != null) _bannerProg.Visibility = Visibility.Collapsed;
+                    if (_bannerDlStatus != null)
+                    {
+                        _bannerDlStatus.Visibility = Visibility.Visible;
+                        _bannerDlStatus.Text = L.T("失败") + ": " + ex.Message;
+                    }
+                }
+            }
             finally
             {
                 _downloadingFfmpeg = false;
@@ -813,15 +818,19 @@ public sealed partial class MainWindow : Window
             {
                 // Cache only the current page: page state lives in AppState / App.Settings, so the
                 // previous page can be released to the GC (visiting all 9 pages used to keep ~30 MB
-                // of private memory alive). Host.Children.Clear() raises Unloaded on the old page,
-                // which unsubscribes its static events in pairs.
+                // of private memory alive). Clear Host before creating the next page so the old
+                // page's Unloaded unsubscribes static events and persists state first.
                 _pages.Clear();
+                Host.Children.Clear();
                 page = CreatePage(key);
                 _pages[key] = page;
             }
             var constructMs = switchSw.Elapsed.TotalMilliseconds;
-            Host.Children.Clear();
-            Host.Children.Add(page);
+            if (Host.Children.Count != 1 || !ReferenceEquals(Host.Children[0], page))
+            {
+                Host.Children.Clear();
+                Host.Children.Add(page);
+            }
             CollectReleasedPage();
             MeasureFirstFrame(key, created ? constructMs : 0, switchSw);
         }

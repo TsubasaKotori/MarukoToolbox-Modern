@@ -126,12 +126,15 @@ public sealed class AppSettings
     public bool ShutdownWhenDone { get; set; }
 
     public static string Dir => AppPaths.DataDir;
-    public static string FilePath => Path.Combine(Dir, "settings.json");
+    public static string? FilePathOverride { get; set; }
+    public static string FilePath =>
+        string.IsNullOrWhiteSpace(FilePathOverride) ? Path.Combine(Dir, "settings.json") : FilePathOverride;
     public static Action<string>? DiagnosticsLogger { get; set; }
 
-    private static readonly object SaveGate = new();
+    private static readonly object SerializeGate = new();
+    private static readonly object DiskWriteGate = new();
     private static readonly object PendingSaveGate = new();
-    private static string? _pendingPayload;
+    private static (string Payload, string TargetPath)? _pendingSave;
     private static Task _saveWorker = Task.CompletedTask;
     private static bool _saveWorkerRunning;
 
@@ -194,16 +197,18 @@ public sealed class AppSettings
     public void Save()
     {
         string payload;
-        lock (SaveGate)
+        string targetPath;
+        lock (SerializeGate)
         {
             ShutdownWhenDone = PostJobAction == "shutdown";
             Normalize(migrateLegacy: false);
             payload = JsonSerializer.Serialize(this, JsonOpts);
+            targetPath = FilePath;
         }
 
         lock (PendingSaveGate)
         {
-            _pendingPayload = payload;
+            _pendingSave = (payload, targetPath);
             if (!_saveWorkerRunning)
             {
                 _saveWorkerRunning = true;
@@ -220,9 +225,9 @@ public sealed class AppSettings
             Task worker;
             lock (PendingSaveGate)
             {
-                if (!_saveWorkerRunning && _pendingPayload == null)
+                if (!_saveWorkerRunning && _pendingSave == null)
                     return;
-                if (!_saveWorkerRunning && _pendingPayload != null)
+                if (!_saveWorkerRunning && _pendingSave != null)
                 {
                     _saveWorkerRunning = true;
                     _saveWorker = Task.Run(DrainPendingSaves);
@@ -239,18 +244,18 @@ public sealed class AppSettings
         {
             while (true)
             {
-                string? payload;
+                (string Payload, string TargetPath)? pending;
                 lock (PendingSaveGate)
                 {
-                    payload = _pendingPayload;
-                    _pendingPayload = null;
-                    if (payload == null)
+                    pending = _pendingSave;
+                    _pendingSave = null;
+                    if (pending == null)
                     {
                         _saveWorkerRunning = false;
                         return;
                     }
                 }
-                WritePayloadAtomically(payload);
+                WritePayloadAtomically(pending.Value.Payload, pending.Value.TargetPath);
             }
         }
         catch
@@ -260,22 +265,24 @@ public sealed class AppSettings
         }
     }
 
-    private static void WritePayloadAtomically(string payload)
+    private static void WritePayloadAtomically(string payload, string targetPath)
     {
         string? tmpPath = null;
         try
         {
-            lock (SaveGate)
+            lock (DiskWriteGate)
             {
-                Directory.CreateDirectory(Dir);
-                tmpPath = $"{FilePath}.{Environment.ProcessId}.{Guid.NewGuid().ToString("N")[..6]}.tmp";
+                var dir = Path.GetDirectoryName(targetPath);
+                if (!string.IsNullOrEmpty(dir))
+                    Directory.CreateDirectory(dir);
+                tmpPath = $"{targetPath}.{Environment.ProcessId}.{Guid.NewGuid().ToString("N")[..6]}.tmp";
                 var bytes = System.Text.Encoding.UTF8.GetBytes(payload);
                 using (var fs = new FileStream(tmpPath, FileMode.CreateNew, FileAccess.Write, FileShare.None, 4096, FileOptions.WriteThrough))
                 {
                     fs.Write(bytes, 0, bytes.Length);
                     fs.Flush(flushToDisk: true);
                 }
-                File.Move(tmpPath, FilePath, overwrite: true);
+                File.Move(tmpPath, targetPath, overwrite: true);
                 tmpPath = null;
             }
         }

@@ -101,6 +101,32 @@ public partial class App : Application
         Settings = AppSettings.Load();
         Tools.SettingsProvider = () => Settings;
         TaskQueue.SettingsProvider = () => Settings;
+        ToolDownloader.ComponentInstalledCommit = (component, installedPath) =>
+        {
+            switch (component)
+            {
+                case "ffmpeg":
+                    Settings.FfmpegPath = installedPath;
+                    Settings.FfprobePath = null;
+                    break;
+                case "mkvtoolnix":
+                    Settings.MkvMergePath = installedPath;
+                    Settings.MkvExtractPath = null;
+                    break;
+                case "mediainfo":
+                    Settings.MediaInfoPath = installedPath;
+                    break;
+                case "handbrake":
+                    Settings.HandBrakePath = installedPath;
+                    break;
+                default:
+                    return;
+            }
+            Settings.Save();
+            Tools.Refresh(Settings);
+            if (component == "ffmpeg")
+                _ = Encoders.ScanAsync(force: true);
+        };
 
         Core.L.SetLanguage(Settings.Language);
         // Fast filesystem-only tool lookup; ZERO child processes on startup!
@@ -129,8 +155,8 @@ public partial class App : Application
         IsMultiInstance = SingleInstance.HasMultiFlag(argv);
         if (!SingleInstance.ShouldBypassSingleInstance(argv))
         {
-            var guard = SingleInstance.TryAcquire();
-            if (guard is null)
+            var acquire = SingleInstance.TryAcquireDetailed();
+            if (acquire.Status == SingleInstanceAcquireStatus.AlreadyRunning)
             {
                 bool signaled = SingleInstance.SignalPrimaryInstance();
                 Trace($"OnLaunched: secondary instance blocked (signaled={signaled}); exiting");
@@ -138,7 +164,14 @@ public partial class App : Application
                 Environment.Exit(0);
                 return;
             }
-            _singleInstance = guard;
+            if (acquire.Status == SingleInstanceAcquireStatus.Failed)
+            {
+                Trace($"OnLaunched: single-instance guard failed ({acquire.ErrorMessage}); continuing degraded");
+            }
+            else
+            {
+                _singleInstance = acquire.Instance;
+            }
         }
         else if (IsMultiInstance)
         {

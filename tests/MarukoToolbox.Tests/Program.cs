@@ -1499,20 +1499,41 @@ internal static class Program
 
         Test("P1 audit fixes: Cmd, FilterBuilder, TaskQueue, ToolDownloader, AppSettings, and MediaInfo i18n", () =>
         {
-            // 1) AppSettings rapid concurrent Save() + FlushPendingSaves()
-            var lastSettings = new AppSettings { CloseBehavior = AppSettings.CloseBehaviorMinimizeToTray };
-            System.Threading.Tasks.Parallel.For(0, 8, i =>
+            // 1) AppSettings rapid concurrent Save() + FlushPendingSaves() (isolated temp path, never touches real user settings.json)
+            var settingsTempDir = Path.Combine(Path.GetTempPath(), "maruko-settings-test-" + Guid.NewGuid().ToString("N")[..8]);
+            var settingsTempFile = Path.Combine(settingsTempDir, "settings.json");
+            var prevOverride = AppSettings.FilePathOverride;
+            try
             {
-                var s = new AppSettings
+                AppSettings.FilePathOverride = settingsTempFile;
+                var lastSettings = new AppSettings
                 {
-                    CloseBehavior = i % 2 == 0 ? AppSettings.CloseBehaviorExit : AppSettings.CloseBehaviorMinimizeToTray,
-                    MaxConcurrentJobs = (i % 4) + 1,
+                    CloseBehavior = AppSettings.CloseBehaviorMinimizeToTray,
+                    MaxConcurrentJobs = 3,
                 };
-                s.Save();
-            });
-            lastSettings.Save();
-            AppSettings.FlushPendingSaves();
-            Assert(File.Exists(AppSettings.FilePath), "AppSettings file must exist after FlushPendingSaves");
+                System.Threading.Tasks.Parallel.For(0, 8, i =>
+                {
+                    var s = new AppSettings
+                    {
+                        CloseBehavior = i % 2 == 0 ? AppSettings.CloseBehaviorExit : AppSettings.CloseBehaviorMinimizeToTray,
+                        MaxConcurrentJobs = (i % 4) + 1,
+                    };
+                    s.Save();
+                });
+                lastSettings.Save();
+                AppSettings.FlushPendingSaves();
+                Assert(File.Exists(settingsTempFile), "Isolated AppSettings file must exist after FlushPendingSaves");
+                AssertEq(AppSettings.FilePath, settingsTempFile, "AppSettings.FilePath must honor FilePathOverride");
+                var loaded = AppSettings.Load();
+                AssertEq(loaded.CloseBehavior, AppSettings.CloseBehaviorMinimizeToTray, "Loaded CloseBehavior must match final save");
+                AssertEq(loaded.MaxConcurrentJobs, 3, "Loaded MaxConcurrentJobs must match final save");
+            }
+            finally
+            {
+                AppSettings.FlushPendingSaves();
+                AppSettings.FilePathOverride = prevOverride;
+                try { if (Directory.Exists(settingsTempDir)) Directory.Delete(settingsTempDir, true); } catch { }
+            }
 
             // 2) MkvMergeTracks explicit ContainerTrackId (including 0) vs default -1
             var mkvArgs = Cmd.MkvMergeTracks(new[]
@@ -1735,6 +1756,513 @@ internal static class Program
 
             using var reacquired = SingleInstance.TryAcquire(mutexName, eventName);
             Assert(reacquired != null, "Mutex must be re-acquirable after primary instance disposes");
+        });
+
+        Test("P1 audit phase 2: ReadBoundedAsync drain, DownloadFfmpegAsync invalid URL, TryAcquireDetailed, IsRawVideoExtension", () =>
+        {
+            // 1) ToolDownloader.ReadBoundedAsync drains reader to EOF when onOverflow == null
+            var payload = new string('x', 10000);
+            using (var ms = new MemoryStream(System.Text.Encoding.UTF8.GetBytes(payload)))
+            using (var reader = new StreamReader(ms, System.Text.Encoding.UTF8))
+            {
+                var res = ToolDownloader.ReadBoundedAsync(reader, maxChars: 128, onOverflow: null).GetAwaiter().GetResult();
+                Assert(res.Truncated, "ReadBoundedAsync must mark Truncated=true when output exceeds maxChars");
+                AssertEq(res.Text.Length, 128, "ReadBoundedAsync must cap retained Text length at maxChars");
+                AssertEq(res.Text, new string('x', 128), "ReadBoundedAsync retained prefix mismatch");
+                AssertEq(reader.ReadToEnd(), "", "ReadBoundedAsync with onOverflow=null must drain stream to EOF");
+            }
+
+            // onOverflow != null invokes callback and stops early
+            int overflowHits = 0;
+            using (var ms = new MemoryStream(System.Text.Encoding.UTF8.GetBytes(payload)))
+            using (var reader = new StreamReader(ms, System.Text.Encoding.UTF8))
+            {
+                var res = ToolDownloader.ReadBoundedAsync(reader, maxChars: 128, onOverflow: () => overflowHits++).GetAwaiter().GetResult();
+                Assert(res.Truncated, "onOverflow path must mark Truncated=true");
+                AssertEq(res.Text.Length, 128, "onOverflow path must cap retained Text length");
+                AssertEq(overflowHits, 1, "onOverflow callback must fire once");
+            }
+
+            // 2) ToolDownloader.DownloadFfmpegAsync rejects plain http:// custom mirror, clears busy slot, raises DownloadFinished
+            (string Component, bool Succeeded, bool Cancelled, string? Error)? finishedEvent = null;
+            void OnFinished(string comp, bool ok, bool cancelled, string? err) => finishedEvent = (comp, ok, cancelled, err);
+            ToolDownloader.DownloadFinished += OnFinished;
+            try
+            {
+                bool threw = false;
+                try
+                {
+                    ToolDownloader.DownloadFfmpegAsync(
+                        onProgress: null,
+                        ct: System.Threading.CancellationToken.None,
+                        source: ToolDownloader.FfmpegSourceCustom,
+                        customUrl: "http://mirror.example.com/ffmpeg.zip").GetAwaiter().GetResult();
+                }
+                catch (InvalidOperationException)
+                {
+                    threw = true;
+                }
+                Assert(threw, "DownloadFfmpegAsync must throw InvalidOperationException for http:// custom mirror");
+                Assert(!ToolDownloader.IsDownloading, "DownloadFfmpegAsync must release busy slot after URL validation failure");
+                Assert(finishedEvent.HasValue, "DownloadFfmpegAsync must raise DownloadFinished on URL validation failure");
+                AssertEq(finishedEvent!.Value.Component, "ffmpeg", "DownloadFinished component");
+                Assert(!finishedEvent.Value.Succeeded, "DownloadFinished succeeded must be false");
+                Assert(!finishedEvent.Value.Cancelled, "DownloadFinished cancelled must be false");
+                Assert(!string.IsNullOrWhiteSpace(finishedEvent.Value.Error), "DownloadFinished errorMessage must be non-empty");
+            }
+            finally
+            {
+                ToolDownloader.DownloadFinished -= OnFinished;
+            }
+
+            // 3) SingleInstance.TryAcquireDetailed distinguishes Acquired, AlreadyRunning, and Failed
+            var suffix = Guid.NewGuid().ToString("N");
+            var mutexName = $"Local\\MarukoToolboxTest_DetMutex_{suffix}";
+            var eventName = $"Local\\MarukoToolboxTest_DetEvt_{suffix}";
+            var firstRes = SingleInstance.TryAcquireDetailed(mutexName, eventName);
+            try
+            {
+                AssertEq(firstRes.Status, SingleInstanceAcquireStatus.Acquired, "First TryAcquireDetailed must return Acquired");
+                Assert(firstRes.Instance != null, "Acquired result must hold Instance");
+
+                var secondRes = System.Threading.Tasks.Task.Run(() => SingleInstance.TryAcquireDetailed(mutexName, eventName)).GetAwaiter().GetResult();
+                try
+                {
+                    AssertEq(secondRes.Status, SingleInstanceAcquireStatus.AlreadyRunning, "Second TryAcquireDetailed must return AlreadyRunning");
+                    Assert(secondRes.Instance == null, "AlreadyRunning result must not hold Instance");
+                }
+                finally
+                {
+                    secondRes.Instance?.Dispose();
+                }
+            }
+            finally
+            {
+                firstRes.Instance?.Dispose();
+            }
+
+            var badMutexName = $@"Local\maruko\invalid\mutex_{suffix}";
+            var failedRes = SingleInstance.TryAcquireDetailed(badMutexName, eventName);
+            try
+            {
+                AssertEq(failedRes.Status, SingleInstanceAcquireStatus.Failed, "Invalid mutex namespace path must return Failed");
+                Assert(failedRes.Instance == null, "Failed result must not hold Instance");
+                Assert(!string.IsNullOrWhiteSpace(failedRes.ErrorMessage), "Failed result must populate ErrorMessage");
+            }
+            finally
+            {
+                failedRes.Instance?.Dispose();
+            }
+
+            // EventWaitHandle failure after owning mutex must release mutex cleanly and return Failed
+            var rollbackMutex = $"Local\\MarukoToolboxTest_RollbackMutex_{suffix}";
+            var badEventName = $@"Local\maruko\invalid\event_{suffix}";
+            var rollbackRes = SingleInstance.TryAcquireDetailed(rollbackMutex, badEventName);
+            try
+            {
+                AssertEq(rollbackRes.Status, SingleInstanceAcquireStatus.Failed, "Invalid event namespace path after mutex acquire must return Failed");
+                Assert(rollbackRes.Instance == null, "Rollback Failed result must not hold Instance");
+                Assert(!string.IsNullOrWhiteSpace(rollbackRes.ErrorMessage), "Rollback Failed result must populate ErrorMessage");
+            }
+            finally
+            {
+                rollbackRes.Instance?.Dispose();
+            }
+            var afterRollback = System.Threading.Tasks.Task.Run(() => SingleInstance.TryAcquireDetailed(rollbackMutex, eventName)).GetAwaiter().GetResult();
+            try
+            {
+                AssertEq(afterRollback.Status, SingleInstanceAcquireStatus.Acquired, "Mutex must be released cleanly when EventWaitHandle creation fails");
+            }
+            finally
+            {
+                afterRollback.Instance?.Dispose();
+            }
+
+            // 4) Cmd.IsRawVideoExtension positive and negative cases
+            foreach (var raw in new[] { "a.h264", @"C:\v\track.264", "b.avc", "c.hevc", "d.265", "e.h265", "f.ivf", "g.av1", "h.vp9", "i.m2v", "j.m4v", "UPPER.H264" })
+                Assert(Cmd.IsRawVideoExtension(raw), $"Expected raw video extension: {raw}");
+            foreach (var nonRaw in new string?[] { "a.mp4", "b.mkv", "c.mov", "d.avi", "e.ts", "f.webm", "noext", "", "   ", null })
+                Assert(!Cmd.IsRawVideoExtension(nonRaw), $"Expected non-raw video extension: '{nonRaw}'");
+        });
+
+        Test("P2 audit fixes: Cmd, HbCore, Runner, Jobs, Ff, ToolDownloader, AdaptiveRowLayout, Pick", () =>
+        {
+            // 1) Cmd.MuxTracks MKV attachment MIME metadata (.ttf + unknown fallback)
+            var muxAtt = Cmd.MuxTracks(new[]
+            {
+                new MuxTrackInput("v.mkv", "video", 0),
+                new MuxTrackInput("font.ttf", "attachment", 0),
+                new MuxTrackInput("blob.xyz", "attachment", 0),
+            }, "out.mkv", "mkv");
+            int metaT0 = muxAtt.IndexOf("-metadata:s:t:0");
+            int metaT1 = muxAtt.IndexOf("-metadata:s:t:1");
+            Assert(metaT0 >= 0 && muxAtt[metaT0 + 1].StartsWith("mimetype=", StringComparison.Ordinal) && muxAtt[metaT0 + 1].Contains("font", StringComparison.OrdinalIgnoreCase),
+                $"Expected font MIME metadata for t:0: {string.Join(" ", muxAtt)}");
+            Assert(metaT1 >= 0 && muxAtt[metaT1 + 1] == "mimetype=application/octet-stream",
+                $"Expected fallback octet-stream MIME for t:1: {string.Join(" ", muxAtt)}");
+
+            // 2) Cmd.MkvMergeTracks adds --no-attachments on non-attachment tracks
+            var mkvNoAtt = Cmd.MkvMergeTracks(new[]
+            {
+                new MuxTrackInput("m.mkv", "video", 0),
+                new MuxTrackInput("m.mkv", "audio", 0),
+                new MuxTrackInput("m.mkv", "subtitle", 0),
+            }, "out.mkv");
+            AssertEq(mkvNoAtt.Count(x => x == "--no-attachments"), 3,
+                $"Expected --no-attachments on video/audio/subtitle inputs: {string.Join(" ", mkvNoAtt)}");
+
+            // 3) Cmd.VideoStages libx265 2-Pass escapes ' and = in stats path
+            var x265Esc = Cmd.VideoStages(new Cmd.VideoJob
+            {
+                Input = "in.mp4",
+                Output = "out.mp4",
+                Encoder = "x265",
+                RateMode = "twopass",
+                Bitrate = 2000,
+                PassLogFile = @"C:\temp\a'b=c.log",
+            })[0];
+            var x265Params = x265Esc[x265Esc.IndexOf("-x265-params") + 1];
+            Assert(x265Params.Contains(@"stats=C\:/temp/a\'b\=c.log"),
+                $"Expected escaped ' and = in libx265 stats path, got: {x265Params}");
+
+            // 4) Cmd.OnePic must not stream-copy incompatible audio into MP4/MOV
+            foreach (var (aud, vid) in new[] { ("a.opus", "out.mp4"), ("a.ogg", "out.mp4"), ("a.wav", "out.mov") })
+            {
+                var opArgs = Cmd.OnePic("img.png", aud, vid, 1, 23, 160, copyAudio: true);
+                int ca = opArgs.IndexOf("-c:a");
+                Assert(ca >= 0 && opArgs[ca + 1] != "copy",
+                    $"OnePic must not copy {aud} into {vid}: {string.Join(" ", opArgs)}");
+            }
+
+            // 5) HbCore: quality ignores stale Bitrate>0, twopass emits -b + --multi-pass, targetsize without bitrate falls back
+            var hbQuality = HbCore.BuildCliArgs(new HbSpec
+            {
+                Input = "in.mp4",
+                Output = "out.mp4",
+                Encoder = "x264",
+                RateMode = "quality",
+                Quality = 20,
+                Bitrate = 5000,
+            });
+            Assert(hbQuality.Contains("-q") && !hbQuality.Contains("-b"),
+                $"HbCore quality mode must emit -q and ignore stale Bitrate: {string.Join(" ", hbQuality)}");
+            var hbTwoPass = HbCore.BuildCliArgs(new HbSpec
+            {
+                Input = "in.mp4",
+                Output = "out.mp4",
+                Encoder = "x264",
+                RateMode = "twopass",
+                Bitrate = 3000,
+            });
+            Assert(hbTwoPass.Contains("-b") && hbTwoPass[hbTwoPass.IndexOf("-b") + 1] == "3000" && hbTwoPass.Contains("--multi-pass"),
+                $"HbCore twopass must emit -b 3000 and --multi-pass: {string.Join(" ", hbTwoPass)}");
+            Assert(HbCore.RequiresFfmpegFallback(new HbSpec { RateMode = "targetsize", Bitrate = 0 }),
+                "HbCore targetsize with Bitrate==0 must fall back to FFmpeg");
+
+            // 6) Runner.ProcessController keeps IsPaused==true across Detach()
+            var pc = new ProcessController();
+            Assert(pc.Pause(), "Pause without attached process should succeed");
+            pc.Detach();
+            Assert(pc.IsPaused, "ProcessController.Detach must preserve paused state for multi-stage handoff");
+            Assert(pc.Resume() && !pc.IsPaused, "Resume should clear paused state");
+
+            // 7) Runner.SplitArgs handles escaped quotes/backslashes, single quotes, and explicit empty tokens
+            var split = Runner.SplitArgs("-vf \"drawtext=text=\\\"a\\\\b\\\"\" 'hello world' \"\" '' tail");
+            AssertEq(split.Count, 6, $"Unexpected SplitArgs count: [{string.Join("|", split)}]");
+            AssertEq(split[0], "-vf");
+            AssertEq(split[1], "drawtext=text=\"a\\b\"");
+            AssertEq(split[2], "hello world");
+            AssertEq(split[3], "");
+            AssertEq(split[4], "");
+            AssertEq(split[5], "tail");
+
+            // 8) HandBrakeCLI multi-task progress synthesis (task 1 of 2 / task 2 of 2)
+            Assert(JobContext.TryParseExternalProgress("Encoding: task 1 of 2, 0.00 % (10.0 fps, avg 10.0 fps, ETA 00h01m00s)", out var hbT1Start));
+            Assert(Math.Abs(hbT1Start.Fraction - 0.0) < 1e-4, $"task 1 of 2 0% mismatch: {hbT1Start.Fraction}");
+            Assert(JobContext.TryParseExternalProgress("Encoding: task 1 of 2, 50.00 % (10.0 fps, avg 10.0 fps, ETA 00h00m30s)", out var hbT1Mid));
+            Assert(Math.Abs(hbT1Mid.Fraction - 0.25) < 1e-4, $"task 1 of 2 50% mismatch: {hbT1Mid.Fraction}");
+            Assert(JobContext.TryParseExternalProgress("Encoding: task 2 of 2, 50.00 % (20.0 fps, avg 15.0 fps, ETA 00h00m15s)", out var hbT2Mid));
+            Assert(Math.Abs(hbT2Mid.Fraction - 0.75) < 1e-4, $"task 2 of 2 50% mismatch: {hbT2Mid.Fraction}");
+            Assert(JobContext.TryParseExternalProgress("Encoding: task 2 of 2, 100.00 % (20.0 fps, avg 15.0 fps, ETA 00h00m00s)", out var hbT2End));
+            Assert(Math.Abs(hbT2End.Fraction - 1.0) < 1e-4, $"task 2 of 2 100% mismatch: {hbT2End.Fraction}");
+
+            // 9) Ff.BuildExtractFrameArgs with both trim= and subtitles= omits output -ss
+            var trimSubArgs = Ff.BuildExtractFrameArgs("movie.mkv", "frame.png", 5.0, 640, $"trim=start=1:end=10,setpts=PTS-STARTPTS,{Cmd.SubtitlesFilter(@"C:\subs\a.ass")}");
+            Assert(!trimSubArgs.Contains("-copyts") && trimSubArgs.IndexOf("-ss") == trimSubArgs.LastIndexOf("-ss"),
+                $"trim= + subtitles= must not append output -ss: {string.Join(" ", trimSubArgs)}");
+
+            // 10) ToolDownloader.AtomicReplaceFiles (success + rollback on failure), MkvToolNixSha256Url, ParseHandBrakeReleaseJson
+            var atomicDir = Path.Combine(Path.GetTempPath(), "maruko-atomic-test-" + Guid.NewGuid().ToString("N")[..8]);
+            Directory.CreateDirectory(atomicDir);
+            try
+            {
+                var t1 = Path.Combine(atomicDir, "a.exe");
+                var t2 = Path.Combine(atomicDir, "b.exe");
+                var s1 = Path.Combine(atomicDir, "a.tmp");
+                var s2 = Path.Combine(atomicDir, "b.tmp");
+                File.WriteAllText(t1, "old-a");
+                File.WriteAllText(t2, "old-b");
+                File.WriteAllText(s1, "new-a");
+                File.WriteAllText(s2, "new-b");
+
+                ToolDownloader.AtomicReplaceFiles(new[] { (s1, t1), (s2, t2) });
+                AssertEq(File.ReadAllText(t1), "new-a");
+                AssertEq(File.ReadAllText(t2), "new-b");
+                Assert(!File.Exists(s1) && !File.Exists(s2), "Staged temp files must be moved");
+                AssertEq(Directory.GetFiles(atomicDir, "*.bak").Length, 0, "Backup files must be cleaned after success");
+
+                // Missing second staged file must abort without replacing first target
+                var s1b = Path.Combine(atomicDir, "a2.tmp");
+                File.WriteAllText(s1b, "newer-a");
+                bool missingThrew = false;
+                try { ToolDownloader.AtomicReplaceFiles(new[] { (s1b, t1), (Path.Combine(atomicDir, "missing.tmp"), t2) }); }
+                catch (FileNotFoundException) { missingThrew = true; }
+                Assert(missingThrew, "Missing staged file must throw FileNotFoundException");
+                AssertEq(File.ReadAllText(t1), "new-a", "First target must remain unchanged when pre-check fails");
+
+                // Replace failure on second target (existing directory blocks File.Move) must roll back first target
+                var blockedTarget = Path.Combine(atomicDir, "blocked");
+                Directory.CreateDirectory(blockedTarget);
+                var s2b = Path.Combine(atomicDir, "b2.tmp");
+                File.WriteAllText(s2b, "newer-b");
+                bool moveThrew = false;
+                try { ToolDownloader.AtomicReplaceFiles(new[] { (s1b, t1), (s2b, blockedTarget) }); }
+                catch (Exception) { moveThrew = true; }
+                Assert(moveThrew, "Moving staged file onto directory must fail");
+                AssertEq(File.ReadAllText(t1), "new-a", "First target must be rolled back on second move failure");
+                AssertEq(Directory.GetFiles(atomicDir, "*.bak").Length, 0, "Rollback must restore/clean backup files");
+            }
+            finally
+            {
+                try { Directory.Delete(atomicDir, true); } catch { }
+            }
+
+            AssertEq(ToolDownloader.MkvToolNixSha256Url("104.0"), "https://mkvtoolnix.download/windows/releases/104.0/sha256sums.txt");
+            const string hbHash = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+            var hbJsonDigest = $$"""
+            {
+              "tag_name": "1.12.0",
+              "assets": [
+                { "name": "HandBrakeCLI-1.12.0-win-x86_64.zip", "digest": "sha256:{{hbHash}}" }
+              ]
+            }
+            """;
+            var hbParsed = ToolDownloader.ParseHandBrakeReleaseJson(hbJsonDigest);
+            Assert(hbParsed.HasValue && hbParsed.Value.Version == "1.12.0" && hbParsed.Value.ExpectedSha256 == hbHash && !hbParsed.Value.IsPinnedFallback,
+                "ParseHandBrakeReleaseJson must extract version and asset sha256 digest");
+
+            var hbJsonBody = $$"""
+            {
+              "tag_name": "1.12.1",
+              "assets": [],
+              "body": "{{hbHash.ToUpperInvariant()}} *HandBrakeCLI-1.12.1-win-x86_64.zip"
+            }
+            """;
+            var hbParsedBody = ToolDownloader.ParseHandBrakeReleaseJson(hbJsonBody);
+            Assert(hbParsedBody.HasValue && hbParsedBody.Value.Version == "1.12.1" && hbParsedBody.Value.ExpectedSha256 == hbHash,
+                "ParseHandBrakeReleaseJson must fall back to release body SHA-256");
+
+            // 11) AdaptiveRowLayout.Pack keeps Auto cell width > 0 on ultra-narrow rows
+            var ultraCells = new[]
+            {
+                new AdaptiveCellSpec(AdaptiveCellKind.Pixel, 120, 0, 120),
+                new AdaptiveCellSpec(AdaptiveCellKind.Auto, 0, 80, 80),
+            };
+            var ultraTokens = new[] { new AdaptiveToken { Cells = new[] { 0, 1 } } };
+            var ultraLines = AdaptiveRowLayout.Pack(ultraCells, ultraTokens, 8, 100);
+            AssertEq(ultraLines.Count, 1);
+            Assert(ultraLines[0].Widths[1] > 0, $"Auto cell must not collapse to 0 on ultra-narrow row, got {ultraLines[0].Widths[1]}");
+
+            // 12) Core/Pick.cs filter arrays include newly added media/audio/subtitle/image extensions
+            // (Pick.cs references WinUI App.Window so it is not compiled into this pure Core test project; inspect source directly.)
+            string? repoRoot = null;
+            var probeDir = AppContext.BaseDirectory;
+            for (int i = 0; i < 8 && !string.IsNullOrEmpty(probeDir); i++)
+            {
+                if (File.Exists(Path.Combine(probeDir, "Core", "Pick.cs")))
+                {
+                    repoRoot = probeDir;
+                    break;
+                }
+                probeDir = Path.GetDirectoryName(probeDir);
+            }
+            Assert(repoRoot != null, "Could not locate repository Core/Pick.cs from test output directory");
+            var pickSrc = File.ReadAllText(Path.Combine(repoRoot!, "Core", "Pick.cs"));
+            static string ExtractArray(string src, string name)
+            {
+                var m = System.Text.RegularExpressions.Regex.Match(src, $@"public static readonly string\[\] {name}\s*=\s*\{{([^}}]+)\}}", System.Text.RegularExpressions.RegexOptions.Singleline);
+                if (!m.Success) throw new Exception($"Could not find Pick.{name} in Core/Pick.cs");
+                return m.Groups[1].Value;
+            }
+            var subArr = ExtractArray(pickSrc, "SubFilters");
+            var audArr = ExtractArray(pickSrc, "AudioFilters");
+            var allArr = ExtractArray(pickSrc, "AllFilters");
+            foreach (var ext in new[] { ".vtt", ".sup", ".mks" })
+                Assert(subArr.Contains($"\"{ext}\""), $"Pick.SubFilters missing {ext}");
+            foreach (var ext in new[] { ".mka", ".eac3", ".thd" })
+                Assert(audArr.Contains($"\"{ext}\""), $"Pick.AudioFilters missing {ext}");
+            foreach (var ext in new[] { ".vtt", ".sup", ".mks", ".mka", ".eac3", ".thd", ".jpeg", ".webp", ".ape", ".tak" })
+                Assert(allArr.Contains($"\"{ext}\""), $"Pick.AllFilters missing {ext}");
+        });
+
+        Test("UiMetrics: bilingual adaptive uniform column widths prevent English clipping while keeping Chinese baselines", () =>
+        {
+            static void AssertFitsAll(double width, IEnumerable<string> keys, double chrome, string groupName, double fontSize = UiMetrics.DefaultFontSize)
+            {
+                foreach (var k in keys)
+                {
+                    var text = L.T(k);
+                    var need = UiMetrics.EstimateTextWidth(text, fontSize) + chrome;
+                    Assert(width + 0.01 >= need, $"{groupName}: '{text}' needs {need:0.0}px but got {width:0.0}px");
+                }
+            }
+
+            // SnapAndClamp preserves baseline when <= minWidth, snaps to 4px above minWidth, and caps at maxWidth.
+            AssertEq(UiMetrics.SnapAndClamp(60, 78, 132), 78.0, "Below minWidth must return minWidth");
+            AssertEq(UiMetrics.SnapAndClamp(78, 78, 132), 78.0, "Equal to minWidth must return minWidth");
+            AssertEq(UiMetrics.SnapAndClamp(78.1, 78, 132), 80.0, "Above minWidth must snap up to 4px grid");
+            AssertEq(UiMetrics.SnapAndClamp(95.0, 78, 132), 96.0, "Snap to next 4px multiple");
+            AssertEq(UiMetrics.SnapAndClamp(150.0, 78, 132), 132.0, "Clamp to maxWidth");
+
+            var videoLabels = new[]
+            {
+                "压制方案", "视频", "输出", "字幕", "压制引擎", "容器", "编码器", "速度",
+                "码率控制", "CRF", "目标码率", "目标大小", "帧率", "分辨率",
+                "音频模式", "音频码率", "范围", "画质与滤镜", "裁剪", "-vf 滤镜",
+            };
+            var fpsModes = new[] { "常用帧率", "整数帧率", "分数帧率" };
+            var engines = new[] { "FFmpeg（默认）", "HandBrake（可选）" };
+            var rateModes = new[] { "CRF / 质量", "平均码率（kbps）", "2Pass 双遍", "目标大小" };
+            var rangeModes = new[] { "帧号范围", "时间范围" };
+            var audioLabels = new[] { "输入", "输出", "输出目录", "输出文件名", "编码器", "采样率" };
+            var audioSubLabels = new[] { "码率", "声道" };
+            var audioChannels = new[] { "原样", "单声道 (1)", "立体声 (2)" };
+            var commonLabels = new[] { "音频码率", "时长限制", "起始时刻", "结束时刻", "旋转与翻转", "格式" };
+            var commonFit = new[] { "原图尺寸", "1920×1080 (黑边适配)", "1280×720 (黑边适配)" };
+            var commonClip = new[] { "无损快剪（按关键帧）", "帧精确重编码" };
+            var commonRot = new[] { "顺时针90度", "逆时针90度", "180度", "水平翻转", "垂直翻转" };
+            var muxLabels = new[] { "语言代码", "轨道标题", "延迟(秒)", "输出", "输出格式", "显示比例", "音频策略", "输出目录" };
+            var muxAudioPolicies = new[] { "复制音频流", "转为 AAC" };
+            var avsChks = new[] { "色彩调节 (eq)", "缩放 (Lanczos)", "裁剪 (Crop)", "黑边填充 (Pad)", "截取帧段 (Trim)" };
+            var avsWmPos = new[] { "右下", "右上", "左下", "左上" };
+            var avsModes = new[] { "FFmpeg 滤镜链", "VapourSynth (.vpy)", "AviSynth+ (.avs)" };
+            var settingsAppearance = new[] { L.Chinese, L.English, "跟随系统", "浅色", "深色", "每次询问", "最小化到托盘", "直接退出" };
+            var settingsPerf = new[] { "auto", "none", "d3d11va", "cuda", "qsv", "低", "普通", "较高" };
+            var settingsPost = new[] { "无动作", "打开输出目录", "播放提示音", "自动关机（30秒倒计时）", "系统休眠" };
+            var mediaInfoKeys = new[]
+            {
+                "完整名称", "容器", "文件大小", "时长", "总码率", "流数量",
+                "编解码", "Profile", "码率", "大小", "分辨率", "显示宽高比", "像素宽高比",
+                "帧率", "动态范围", "像素格式", "位深", "色彩空间", "总帧数",
+                "采样率", "声道数", "语言", "标题",
+            };
+
+            // 1) Verify Chinese mode preserves original baselines exactly.
+            L.SetLanguage(L.Chinese);
+            try
+            {
+                AssertEq(L.T("范围"), "范围");
+                AssertEq(L.T("范围与字幕"), "范围与字幕");
+
+                AssertEq(UiMetrics.LabelColumnWidth(videoLabels, 78, 132), 78.0, "ZH Video label baseline");
+                AssertEq(UiMetrics.ComboColumnWidth(fpsModes, 112, 180), 112.0, "ZH FPS mode baseline");
+                var zhPrimary = UiMetrics.ComboColumnWidth(engines.Concat(Encoders.Catalog.Select(e => e.Label)).Concat(rateModes).Concat(Cmd.VideoAudioModes), 264, 320);
+                AssertEq(zhPrimary, 264.0, "ZH Video primary combo baseline");
+                AssertEq(UiMetrics.ComboColumnWidth(rangeModes.Concat(Cmd.SubtitleModes), 180, 240), 180.0, "ZH Video range/sub baseline");
+
+                AssertEq(UiMetrics.LabelColumnWidth(audioLabels, 78, 128), 78.0, "ZH Audio label baseline");
+                AssertEq(UiMetrics.LabelColumnWidth(audioSubLabels, 56, 108), 56.0, "ZH Audio subLabel baseline");
+                AssertEq(UiMetrics.ComboColumnWidth(Cmd.AudioEncoders.Concat(new[] { "原样", "44100", "48000", "96000" }), 140, 200), 140.0, "ZH Audio col1 baseline");
+                AssertEq(UiMetrics.ComboColumnWidth(audioChannels, 120, 180), 120.0, "ZH Audio channels baseline");
+
+                AssertEq(UiMetrics.ComboColumnWidth(settingsAppearance, 168, 232), 168.0, "ZH Settings appearance baseline");
+                AssertEq(UiMetrics.ComboColumnWidth(settingsPerf, 136, 200), 136.0, "ZH Settings perf baseline");
+                AssertEq(UiMetrics.ComboColumnWidth(settingsPost, 220, 280), 220.0, "ZH Settings post-action baseline");
+            }
+            finally
+            {
+                L.SetLanguage(L.Chinese);
+            }
+
+            // 2) Verify English mode prevents clipping across every group AND fits default 1020px window inner card width (788px).
+            L.SetLanguage(L.English);
+            try
+            {
+                AssertEq(L.T("范围"), "Range");
+                AssertEq(L.T("范围与字幕"), "Range, subtitles & enhancements");
+
+                double vLbl = UiMetrics.LabelColumnWidth(videoLabels, 78, 132);
+                double vFpsMode = UiMetrics.ComboColumnWidth(fpsModes, 112, 180);
+                double vFpsValMin = Math.Max(124, UiMetrics.ComboColumnWidth(Cmd.CommonFps, 104, 152));
+                var vPrimaryItems = engines
+                    .Concat(Encoders.Catalog.Select(e => e.Label))
+                    .Concat(new[] { "x264 (H.264) 10bit (" + L.T("不推荐") + ")" })
+                    .Concat(rateModes)
+                    .Concat(Cmd.VideoAudioModes);
+                double vPrimary = UiMetrics.SnapAndClamp(Math.Max(UiMetrics.ComboColumnWidth(vPrimaryItems, 264, 320), vFpsMode + 6 + vFpsValMin), 264, 320);
+                double vSec = UiMetrics.ComboColumnWidth(Cmd.Containers.Concat(Cmd.Speeds).Concat(Cmd.Containers.Select(c => $"{c} ({L.T("不推荐")})")), 140, 184);
+                double vRange = UiMetrics.ComboColumnWidth(rangeModes.Concat(Cmd.SubtitleModes), 180, 240);
+
+                AssertFitsAll(vLbl, videoLabels, UiMetrics.LabelPadding, "EN Video labels");
+                AssertFitsAll(vFpsMode, fpsModes, UiMetrics.ComboChrome, "EN Video fpsMode");
+                AssertFitsAll(vPrimary, vPrimaryItems, UiMetrics.ComboChrome, "EN Video primary");
+                AssertFitsAll(vSec, Cmd.Containers.Concat(Cmd.Speeds), UiMetrics.ComboChrome, "EN Video secondary");
+                AssertFitsAll(vRange, rangeModes.Concat(Cmd.SubtitleModes), UiMetrics.ComboChrome, "EN Video range/sub");
+
+                double vEncRowWidth = vLbl + 8 + vPrimary + 8 + 20 + 8 + vLbl + 8 + vSec;
+                Assert(vEncRowWidth <= 788, $"EN Video encoding row ({vEncRowWidth}px) exceeds default 788px card width");
+                double vRangeRowWidth = vLbl + 8 + vRange + 8 + 60 + 6 + 106 + 8 + 80 + 6 + 106;
+                Assert(vRangeRowWidth <= 788, $"EN Video range row ({vRangeRowWidth}px) exceeds default 788px card width");
+
+                double aLbl = UiMetrics.LabelColumnWidth(audioLabels, 78, 128);
+                double aSubLbl = UiMetrics.LabelColumnWidth(audioSubLabels, 56, 108);
+                double aCol1 = UiMetrics.ComboColumnWidth(Cmd.AudioEncoders.Concat(new[] { "原样", "44100", "48000", "96000" }), 140, 200);
+                double aBr = UiMetrics.ComboColumnWidth(new[] { "64", "96", "128", "160", "192", "256", "320" }, 96, 136);
+                double aCh = UiMetrics.ComboColumnWidth(audioChannels, 120, 180);
+                AssertFitsAll(aLbl, audioLabels, UiMetrics.LabelPadding, "EN Audio labels");
+                AssertFitsAll(aSubLbl, audioSubLabels, UiMetrics.LabelPadding, "EN Audio subLabels");
+                AssertFitsAll(aCol1, Cmd.AudioEncoders.Concat(new[] { "原样", "44100", "48000", "96000" }), UiMetrics.ComboChrome, "EN Audio col1");
+                AssertFitsAll(aCh, audioChannels, UiMetrics.ComboChrome, "EN Audio channels");
+                double aParamsRow = aLbl + 8 + aCol1 + 8 + aSubLbl + 8 + aCh + 8 + 220;
+                Assert(aParamsRow <= 788, $"EN Audio params row ({aParamsRow}px) exceeds default 788px card width");
+
+                double cLbl = UiMetrics.LabelColumnWidth(commonLabels, 68, 124);
+                double cFit = UiMetrics.ComboColumnWidth(commonFit, 170, 240);
+                double cClip = UiMetrics.ComboColumnWidth(commonClip, 220, 280);
+                double cRot = UiMetrics.ComboColumnWidth(commonRot, 140, 200);
+                AssertFitsAll(cLbl, commonLabels, UiMetrics.LabelPadding, "EN Common labels");
+                AssertFitsAll(cFit, commonFit, UiMetrics.ComboChrome, "EN Common picFit");
+                AssertFitsAll(cClip, commonClip, UiMetrics.ComboChrome, "EN Common clipMode");
+                AssertFitsAll(cRot, commonRot, UiMetrics.ComboChrome, "EN Common rotMode");
+
+                double mLbl = UiMetrics.LabelColumnWidth(muxLabels, 68, 124);
+                double mBatch = UiMetrics.ComboColumnWidth(muxAudioPolicies.Concat(Cmd.RemuxContainers), 148, 220);
+                AssertFitsAll(mLbl, muxLabels, UiMetrics.LabelPadding, "EN Mux labels");
+                AssertFitsAll(mBatch, muxAudioPolicies.Concat(Cmd.RemuxContainers), UiMetrics.ComboChrome, "EN Mux batch combos");
+                double mBatchRow = mLbl + 8 + mBatch + 8 + 16 + 8 + mLbl + 8 + mBatch;
+                Assert(mBatchRow <= 788, $"EN Mux batch row ({mBatchRow}px) exceeds default 788px card width");
+
+                double avsChk = UiMetrics.CheckBoxColumnWidth(avsChks, 140, 220);
+                double avsWm = UiMetrics.ComboColumnWidth(avsWmPos, 90, 176);
+                double avsMode = UiMetrics.ComboColumnWidth(avsModes, 200, 260);
+                AssertFitsAll(avsChk, avsChks, UiMetrics.CheckBoxChrome, "EN Avs checkboxes");
+                AssertFitsAll(avsWm, avsWmPos, UiMetrics.ComboChrome, "EN Avs watermark position");
+                AssertFitsAll(avsMode, avsModes, UiMetrics.ComboChrome, "EN Avs script mode");
+
+                double sApp = UiMetrics.ComboColumnWidth(settingsAppearance, 168, 232);
+                double sPerf = UiMetrics.ComboColumnWidth(settingsPerf, 136, 200);
+                double sPost = UiMetrics.ComboColumnWidth(settingsPost, 220, 280);
+                AssertFitsAll(sApp, settingsAppearance, UiMetrics.ComboChrome, "EN Settings appearance");
+                AssertFitsAll(sPerf, settingsPerf, UiMetrics.ComboChrome, "EN Settings perf");
+                AssertFitsAll(sPost, settingsPost, UiMetrics.ComboChrome, "EN Settings post-action");
+
+                double miKey = UiMetrics.LabelColumnWidth(mediaInfoKeys, 98, 168, UiMetrics.HintFontSize);
+                AssertFitsAll(miKey, mediaInfoKeys, UiMetrics.LabelPadding, "EN MediaInfo keys", UiMetrics.HintFontSize);
+            }
+            finally
+            {
+                L.SetLanguage(L.Chinese);
+            }
         });
 
         Console.WriteLine($"-------------------------------");
