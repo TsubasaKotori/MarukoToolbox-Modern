@@ -12,10 +12,13 @@ namespace MarukoToolbox.Core;
 public sealed class TrayIcon : IDisposable
 {
     private const uint WM_NULL = 0x0000;
+    private const uint WM_CLOSE = 0x0010;
+    private const uint WM_CANCELMODE = 0x001F;
     private const uint WM_CONTEXTMENU = 0x007B;
     private const uint WM_LBUTTONUP = 0x0202;
     private const uint WM_LBUTTONDBLCLK = 0x0203;
     private const uint WM_RBUTTONUP = 0x0205;
+    private const uint WM_DPICHANGED = 0x02E0;
     private const uint WM_APP = 0x8000;
     private const uint WM_TRAYICON = WM_APP + 1;
 
@@ -44,6 +47,7 @@ public sealed class TrayIcon : IDisposable
     private const uint MenuCmdExit = 1003;
     private const int MaxTipChars = 127;
 
+    private readonly string? _iconPath;
     private readonly Action _onShowMain;
     private readonly Action _onShowQueue;
     private readonly Action _onExit;
@@ -59,6 +63,7 @@ public sealed class TrayIcon : IDisposable
     private bool _added;
     private bool _showRequested;
     private bool _menuOpen;
+    private bool _pendingDestroy;
     private bool _disposed;
     private string _tooltip;
 
@@ -66,6 +71,7 @@ public sealed class TrayIcon : IDisposable
 
     public TrayIcon(string? iconPath, string tooltip, Action onShowMain, Action onShowQueue, Action onExit)
     {
+        _iconPath = iconPath;
         _onShowMain = onShowMain;
         _onShowQueue = onShowQueue;
         _onExit = onExit;
@@ -124,6 +130,17 @@ public sealed class TrayIcon : IDisposable
 
     public void Dispose()
     {
+        Dispose(disposing: true);
+        GC.SuppressFinalize(this);
+    }
+
+    ~TrayIcon()
+    {
+        Dispose(disposing: false);
+    }
+
+    private void Dispose(bool disposing)
+    {
         if (_disposed) return;
         _disposed = true;
         _showRequested = false;
@@ -135,6 +152,34 @@ public sealed class TrayIcon : IDisposable
             _added = false;
         }
 
+        if (disposing)
+        {
+            if (_menuOpen && _hwnd != IntPtr.Zero)
+            {
+                _pendingDestroy = true;
+                PostMessageW(_hwnd, WM_CANCELMODE, IntPtr.Zero, IntPtr.Zero);
+                return;
+            }
+            DestroyNativeResources();
+        }
+        else
+        {
+            if (_hwnd != IntPtr.Zero)
+            {
+                PostMessageW(_hwnd, WM_CLOSE, IntPtr.Zero, IntPtr.Zero);
+                _hwnd = IntPtr.Zero;
+            }
+            if (_ownsIcon && _hIcon != IntPtr.Zero)
+            {
+                DestroyIcon(_hIcon);
+                _hIcon = IntPtr.Zero;
+                _ownsIcon = false;
+            }
+        }
+    }
+
+    private void DestroyNativeResources()
+    {
         if (_hwnd != IntPtr.Zero)
         {
             DestroyWindow(_hwnd);
@@ -184,6 +229,14 @@ public sealed class TrayIcon : IDisposable
                     return IntPtr.Zero;
                 }
             }
+            else if (msg == WM_DPICHANGED)
+            {
+                long wp = wParam.ToInt64();
+                int dpiX = (int)(wp & 0xFFFF);
+                int dpiY = (int)((wp >> 16) & 0xFFFF);
+                ReloadIconForDpi(dpiX, dpiY);
+                return IntPtr.Zero;
+            }
             else if (_taskbarCreatedMsg != 0 && msg == _taskbarCreatedMsg && _showRequested)
             {
                 var nid = CreateNotifyData(NIF_MESSAGE | NIF_ICON | NIF_TIP);
@@ -224,6 +277,11 @@ public sealed class TrayIcon : IDisposable
         finally
         {
             _menuOpen = false;
+            if (_pendingDestroy)
+            {
+                _pendingDestroy = false;
+                DestroyNativeResources();
+            }
         }
 
         if (_disposed) return;
@@ -239,6 +297,31 @@ public sealed class TrayIcon : IDisposable
                 _onExit();
                 break;
         }
+    }
+
+    private void ReloadIconForDpi(int dpiX, int dpiY)
+    {
+        if (_disposed || string.IsNullOrWhiteSpace(_iconPath) || !File.Exists(_iconPath)) return;
+        int cx = dpiX > 0 ? Math.Max(16, (int)Math.Round(16.0 * dpiX / 96.0)) : GetSystemMetrics(SM_CXSMICON);
+        int cy = dpiY > 0 ? Math.Max(16, (int)Math.Round(16.0 * dpiY / 96.0)) : GetSystemMetrics(SM_CYSMICON);
+        if (cx <= 0) cx = 16;
+        if (cy <= 0) cy = 16;
+        var newIcon = LoadImageW(IntPtr.Zero, _iconPath, IMAGE_ICON, cx, cy, LR_LOADFROMFILE);
+        if (newIcon == IntPtr.Zero) return;
+
+        var oldIcon = _hIcon;
+        var oldOwned = _ownsIcon;
+        _hIcon = newIcon;
+        _ownsIcon = true;
+
+        if (_added && _hwnd != IntPtr.Zero)
+        {
+            var nid = CreateNotifyData(NIF_ICON);
+            Shell_NotifyIconW(NIM_MODIFY, ref nid);
+        }
+
+        if (oldOwned && oldIcon != IntPtr.Zero)
+            DestroyIcon(oldIcon);
     }
 
     private static IntPtr LoadTrayIcon(string? iconPath, out bool ownsIcon)

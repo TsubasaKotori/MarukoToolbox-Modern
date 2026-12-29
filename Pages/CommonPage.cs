@@ -484,7 +484,7 @@ public sealed class CommonPage : UserControl
         }
         else if (!string.IsNullOrWhiteSpace(st.ClipInput) && File.Exists(st.ClipInput))
         {
-            _ = LoadClipInputAsync(st.ClipInput);
+            _ = LoadClipInputAsync(st.ClipInput, preserveExistingOutput: true);
         }
     }
 
@@ -508,7 +508,7 @@ public sealed class CommonPage : UserControl
             _clipProbeCts == null &&
             File.Exists(pending))
         {
-            _ = LoadClipInputAsync(pending);
+            _ = LoadClipInputAsync(pending, preserveExistingOutput: true);
         }
     }
 
@@ -589,7 +589,7 @@ public sealed class CommonPage : UserControl
         if (!_unloaded && _subscribed) _ = LoadClipInputAsync(path);
     });
 
-    private async Task LoadClipInputAsync(string path)
+    private async Task LoadClipInputAsync(string path, bool preserveExistingOutput = false)
     {
         CancelClipProbe();
         CancelPreview();
@@ -598,8 +598,11 @@ public sealed class CommonPage : UserControl
         var ct = _clipProbeCts.Token;
 
         _clipIn.Text = path;
-        var ext = Path.GetExtension(path);
-        _clipOut.Text = Cmd.OutputIn(path, "_clip", string.IsNullOrEmpty(ext) ? ".mp4" : ext, "", TaskQueue.Current.GetReservedOutputPaths());
+        if (!preserveExistingOutput || string.IsNullOrWhiteSpace(_clipOut.Text))
+        {
+            var ext = Path.GetExtension(path);
+            _clipOut.Text = Cmd.OutputIn(path, "_clip", string.IsNullOrEmpty(ext) ? ".mp4" : ext, "", TaskQueue.Current.GetReservedOutputPaths());
+        }
         _clipInfo.Text = L.T("正在读取媒体信息…");
         var mi = await Ff.ProbeAsync(path, ct);
         if (_unloaded || ct.IsCancellationRequested) return;

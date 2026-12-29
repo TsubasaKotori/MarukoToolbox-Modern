@@ -25,6 +25,9 @@ jobs:
         with:
           dotnet-version: 10.0.x
 
+      - name: Check whitespace
+        run: git diff --check
+
       - name: Restore
         run: dotnet restore .\MarukoToolbox.csproj -p:Platform=x64
 
@@ -43,20 +46,37 @@ jobs:
           $required = @(
             'dist\MarukoToolbox.exe',
             'dist\resources.pri',
+            'dist\README.md',
+            'dist\使用说明.md',
             'dist\LICENSE',
-            'dist\CREDITS.md'
+            'dist\CREDITS.md',
+            'dist\Assets\app.ico',
+            'dist\Assets\app-44.png'
           )
           foreach ($file in $required) {
             if (-not (Test-Path -LiteralPath $file -PathType Leaf)) {
               throw "Publish output is missing: $file"
             }
           }
-          # HandBrake is an optional runtime-downloaded CLI; make sure no bundled libhb artifacts slip into the release.
-          $forbidden = @('dist\hb.dll', 'dist\HandBrake.Interop.dll', 'dist\licenses\HandBrake')
+          # HandBrake and other external tools are optional runtime downloads; keep them out of the release.
+          $forbidden = @(
+            'dist\hb.dll',
+            'dist\HandBrake.Interop.dll',
+            'dist\licenses\HandBrake',
+            'dist\HandBrakeCLI.exe',
+            'dist\ffmpeg.exe',
+            'dist\ffprobe.exe',
+            'dist\mkvmerge.exe',
+            'dist\MediaInfo.dll'
+          )
           foreach ($path in $forbidden) {
             if (Test-Path -LiteralPath $path) {
-              throw "HandBrake artifacts must not be published: $path"
+              throw "External component artifacts must not be published: $path"
             }
+          }
+          $pdbs = @(Get-ChildItem -Path dist -Recurse -File -Filter *.pdb)
+          if ($pdbs.Count -gt 0) {
+            throw "Debug symbols (*.pdb) must not be published: $(($pdbs.FullName) -join ', ')"
           }
           Get-ChildItem -Path dist -Recurse -File |
             Where-Object { $_.Length -ge 1MB } |

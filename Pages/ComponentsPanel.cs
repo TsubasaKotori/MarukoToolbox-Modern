@@ -50,6 +50,7 @@ public sealed class ComponentsPanel : UserControl
     private readonly TextBlock _info = Ui.Hint("");
 
     private bool _downloading;
+    private bool _deleting;
     private ComponentRow? _activeRow;
     private bool _subscribed;
     private bool _unloaded;
@@ -603,20 +604,22 @@ public sealed class ComponentsPanel : UserControl
     /// <summary>Deletes the copy installed by the integrated downloader (after confirmation) and refreshes every dependent state.</summary>
     private async Task DeleteManagedAsync(ComponentRow row)
     {
-        if (_downloading) return;
+        if (_downloading || _deleting || ToolDownloader.IsDownloading) return;
         var dir = ManagedDirOf(row.Kind);
         if (dir == null || !Directory.Exists(dir)) return;
 
-        var name = DisplayName(row.Kind);
-        bool ok = await Ui.ShowConfirmAsync(
-            L.F("删除 {0}？", "Delete {0}?", name),
-            L.F("将删除集成下载的组件文件及其所在目录：\n{0}\n\n你自己安装或指定的文件不受影响。",
-                "This deletes the component files downloaded by the app and their folder:\n{0}\n\nFiles you installed or picked yourself are not touched.", dir),
-            L.T("确认删除"), L.T("取消"));
-        if (!ok) return;
-
+        _deleting = true;
+        SetBusyState(null, allDisabled: true);
         try
         {
+            var name = DisplayName(row.Kind);
+            bool ok = await Ui.ShowConfirmAsync(
+                L.F("删除 {0}？", "Delete {0}?", name),
+                L.F("将删除集成下载的组件文件及其所在目录：\n{0}\n\n你自己安装或指定的文件不受影响。",
+                    "This deletes the component files downloaded by the app and their folder:\n{0}\n\nFiles you installed or picked yourself are not touched.", dir),
+                L.T("确认删除"), L.T("取消"));
+            if (!ok) return;
+
             await Task.Run(() =>
             {
                 // Hold LoadGate across unload + delete so a concurrent MediaInfo probe cannot re-lock the DLL.
@@ -658,19 +661,31 @@ public sealed class ComponentsPanel : UserControl
                 "Delete failed: {0}\n\nStop any task that is using this component (encode, preview, …) or close the program holding the file, then try again.", ex.Message));
             _ = RefreshStatusAsync(rescanTools: true);
         }
+        finally
+        {
+            _deleting = false;
+            if (!_unloaded)
+            {
+                if (_downloading || ToolDownloader.IsDownloading)
+                    SyncActiveDownloadFromGlobal();
+                else
+                    SetBusyState(null);
+            }
+        }
     }
 
-    private void SetBusyState(ComponentRow? active)
+    private void SetBusyState(ComponentRow? active, bool allDisabled = false)
     {
         foreach (var r in _allRows)
         {
-            if (r.Download != null) r.Download.IsEnabled = active == null || ReferenceEquals(r, active);
-            r.More.IsEnabled = active == null;
+            if (r.Download != null) r.Download.IsEnabled = !allDisabled && (active == null || ReferenceEquals(r, active));
+            r.More.IsEnabled = !allDisabled && active == null;
         }
     }
 
     private void OnDownloadClick(ComponentRow row)
     {
+        if (_deleting) return;
         if (_downloading || ToolDownloader.IsDownloading)
         {
             if (ReferenceEquals(row, _activeRow) || ReferenceEquals(row, RowForKey(ToolDownloader.ActiveComponent)))
@@ -686,7 +701,7 @@ public sealed class ComponentsPanel : UserControl
 
     private void DownloadFfmpegFromAsync(string source, string? customUrl)
     {
-        if (_downloading) return;
+        if (_downloading || _deleting) return;
 
         var s = App.Settings;
         bool changed = s.FfmpegDownloadSource != source || (customUrl != null && s.FfmpegMirrorUrl != customUrl);
@@ -699,7 +714,7 @@ public sealed class ComponentsPanel : UserControl
 
     private async Task CustomMirrorAsync()
     {
-        if (_downloading) return;
+        if (_downloading || _deleting) return;
         var url = await Ui.ShowPromptAsync(L.T("自定义镜像地址"), "https://example.com/ffmpeg-release-essentials.zip",
             App.Settings.FfmpegMirrorUrl ?? "");
         if (url == null) return;
@@ -713,7 +728,7 @@ public sealed class ComponentsPanel : UserControl
 
     private void StartDownload(ComponentRow row, string? source = null, string? customUrl = null)
     {
-        if (_downloading) return;
+        if (_downloading || _deleting) return;
         if (ToolDownloader.IsDownloading)
         {
             SetInfo(L.T("已有组件正在下载，请等待当前下载完成后再试。"));

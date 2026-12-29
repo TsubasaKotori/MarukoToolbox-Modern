@@ -220,6 +220,7 @@ public sealed partial class MainWindow : Window
                     if (!alreadyOnTab)
                     {
                         App.Settings.VideoBatchMode = false;
+                        App.Settings.Save();
                         AppState.Current.SendToVideo(vList[0]);
                         SelectTab(tag);
                     }
@@ -253,6 +254,7 @@ public sealed partial class MainWindow : Window
                     if (!alreadyOnTab)
                     {
                         App.Settings.AudioBatchMode = false;
+                        App.Settings.Save();
                         AppState.Current.SendToAudio(aList[0]);
                         SelectTab(tag);
                     }

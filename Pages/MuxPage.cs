@@ -988,6 +988,43 @@ public sealed class MuxPage : UserControl
         if (!useMkvMerge && !Ui.CheckFfmpegAvailable()) return;
 
         var inputs = _tracks.Select(t => t.ToInput()).ToList();
+
+        // Check subtitle/container compatibility before enqueuing (mux-specific bitmap extensions + ASS style loss).
+        if (container is "mp4" or "mov" or "webm")
+        {
+            var bitmapSub = inputs.FirstOrDefault(t =>
+                t.Kind.Equals("subtitle", StringComparison.OrdinalIgnoreCase) &&
+                Path.GetExtension(t.FilePath).ToLowerInvariant() is ".sup" or ".idx" or ".sub");
+            if (bitmapSub != null)
+            {
+                Ui.ShowError(L.F(
+                    "位图字幕（{0}）无法直接混流到 {1} 容器，请将输出格式切换为 MKV。",
+                    "Bitmap subtitle ({0}) cannot be muxed into {1}; please switch the container to MKV.",
+                    Path.GetExtension(bitmapSub.FilePath),
+                    container.ToUpperInvariant()));
+                return;
+            }
+        }
+        if (container is "mp4" or "mov")
+        {
+            var assSub = inputs.FirstOrDefault(t =>
+                t.Kind.Equals("subtitle", StringComparison.OrdinalIgnoreCase) &&
+                Path.GetExtension(t.FilePath).ToLowerInvariant() is ".ass" or ".ssa");
+            if (assSub != null)
+            {
+                var compat = Cmd.ValidateCompatibility("x264", container, "copy", "soft", assSub.FilePath);
+                var warnMsg = !string.IsNullOrWhiteSpace(compat.Warning)
+                    ? compat.Warning
+                    : L.T("MOV 软字幕会转为 mov_text 并丢失 ASS 特效；如需保留 ASS 样式，请选用 MKV 容器。");
+                bool continueMux = await Ui.ShowConfirmAsync(
+                    L.T("字幕兼容性提示"),
+                    warnMsg + "\n\n" + L.T("是否仍继续封装？"),
+                    L.T("继续封装"),
+                    L.T("取消"));
+                if (!continueMux) return;
+            }
+        }
+
         var fps = _fps.SelectedItem as string;
         var dar = _dar.SelectedItem as string;
 

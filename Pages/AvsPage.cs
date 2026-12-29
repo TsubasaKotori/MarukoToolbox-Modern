@@ -724,12 +724,19 @@ public sealed class AvsPage : UserControl
                 var a = new System.Collections.Generic.List<string> { "-y", "-hide_banner", "-nostdin", "-i", avsPath };
                 if (audOnly)
                 {
-                    bool useOpus = webm ||
-                                   outPath.EndsWith(".opus", StringComparison.OrdinalIgnoreCase) ||
-                                   outPath.EndsWith(".ogg", StringComparison.OrdinalIgnoreCase);
-                    a.AddRange(useOpus
-                        ? new[] { "-vn", "-c:a", "libopus", "-b:a", "160k", outPath }
-                        : new[] { "-vn", "-c:a", "aac", "-b:a", "160k", outPath });
+                    var ext = Path.GetExtension(outPath).ToLowerInvariant();
+                    string[] audioCodecArgs = ext switch
+                    {
+                        ".opus" or ".ogg" or ".webm" => new[] { "-c:a", "libopus", "-b:a", "160k" },
+                        ".mp3" => new[] { "-c:a", "libmp3lame", "-b:a", "192k" },
+                        ".flac" => new[] { "-c:a", "flac" },
+                        ".wav" => new[] { "-c:a", "pcm_s16le" },
+                        ".alac" => new[] { "-c:a", "alac" },
+                        _ => new[] { "-c:a", "aac", "-b:a", "160k" },
+                    };
+                    a.Add("-vn");
+                    a.AddRange(audioCodecArgs);
+                    a.Add(outPath);
                 }
                 else if (webm)
                 {

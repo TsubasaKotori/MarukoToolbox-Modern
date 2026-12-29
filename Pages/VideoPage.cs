@@ -481,7 +481,12 @@ public sealed class VideoPage : UserControl
             st.VideoAudioTrackIndex = _audioTrack.SelectedIndex == 0 ? -1 : _audioTrack.SelectedIndex - 1;
             UpdateSummary();
         };
-        _subMode.SelectionChanged += (_, _) => UpdateSummary();
+        _subMode.SelectionChanged += (_, _) =>
+        {
+            if (_suppressEvents) return;
+            UpdateSummary();
+            SchedulePersist();
+        };
         _rangeMode.SelectionChanged += (_, _) => ApplyRangeMode();
         _subTrack.SelectionChanged += (_, _) =>
         {
@@ -504,8 +509,19 @@ public sealed class VideoPage : UserControl
             if (_lockRatio.IsChecked != true) UpdateLockLabel();
             OnEncodingParamChanged();
         };
-        _lockRatio.Checked += (_, _) => { _lockedRatio = EffectiveRatio(); App.Settings.LockAspect = true; UpdateLockLabel(); };
-        _lockRatio.Unchecked += (_, _) => { App.Settings.LockAspect = false; UpdateLockLabel(); };
+        _lockRatio.Checked += (_, _) =>
+        {
+            _lockedRatio = EffectiveRatio();
+            App.Settings.LockAspect = true;
+            UpdateLockLabel();
+            if (!_suppressEvents) SchedulePersist();
+        };
+        _lockRatio.Unchecked += (_, _) =>
+        {
+            App.Settings.LockAspect = false;
+            UpdateLockLabel();
+            if (!_suppressEvents) SchedulePersist();
+        };
         _keep.Checked += (_, _) => { UpdateKeepResolution(); OnEncodingParamChanged(); };
         _keep.Unchecked += (_, _) => { UpdateKeepResolution(); OnEncodingParamChanged(); };
 
@@ -730,7 +746,7 @@ public sealed class VideoPage : UserControl
         addBatchBtn.Click += async (_, _) => AddBatchFiles(await Pick.FilesAsync(Pick.MediaFilters));
         _batchSub.Height = Ui.CtlH;
         _batchSub.VerticalAlignment = VerticalAlignment.Center;
-        Ui.SetTip(_batchSub, "批量压制时自动匹配与视频同名的 .ass / .srt / .ssa 字幕（嵌入方式跟随下方「范围与字幕 → 字幕」设置）。");
+        Ui.SetTip(_batchSub, "批量压制时自动匹配与视频同名的 .ass / .srt / .ssa 字幕；嵌入方式跟随下方「范围与字幕 → 字幕」设置（下方选「不内嵌」且找到同名字幕时默认烧录进画面）。");
 
         var batchCol = new StackPanel { Spacing = 6, Width = batchColW, VerticalAlignment = VerticalAlignment.Top };
         batchCol.Children.Add(addBatchBtn);
@@ -2296,6 +2312,20 @@ public sealed class VideoPage : UserControl
         }
     }
 
+    private static string ResolveBatchSubtitleMode(bool embedSub, int subModeSelectedIndex, string? sidecar)
+    {
+        if (!embedSub) return "none";
+        var mode = subModeSelectedIndex switch
+        {
+            1 => "soft",
+            2 => "burn",
+            _ => "none",
+        };
+        if (mode == "none" && !string.IsNullOrWhiteSpace(sidecar))
+            return "burn";
+        return mode;
+    }
+
     private Cmd.VideoJob BuildVideoJob(string input, string output, string? subtitle, MediaInfo? mi, bool? overrideBatchSub = null, bool isBatch = false)
     {
         var enc = Encoders.Resolve(SelectedEncoderLabel);
@@ -2316,9 +2346,9 @@ public sealed class VideoPage : UserControl
                 subMode = "none";
                 effectiveSubFile = null;
             }
-            else if (subMode == "none" && !string.IsNullOrWhiteSpace(effectiveSubFile))
+            else
             {
-                subMode = "burn";
+                subMode = ResolveBatchSubtitleMode(true, _subMode.SelectedIndex, effectiveSubFile);
             }
         }
 
@@ -2673,8 +2703,8 @@ public sealed class VideoPage : UserControl
 
         var enc = Encoders.Resolve(SelectedEncoderLabel);
         var format = SelectedContainer;
-        string subMode = !embedSub ? "none" : (_subMode.SelectedIndex switch { 1 => "soft", 2 => "burn", _ => "none" });
         var firstSidecar = scanned.Select(x => x.Sidecar).FirstOrDefault(s => !string.IsNullOrEmpty(s));
+        string subMode = ResolveBatchSubtitleMode(embedSub, _subMode.SelectedIndex, firstSidecar);
         var check = Cmd.ValidateCompatibility(enc.Id, format, _audioMode.SelectedItem as string ?? "", subMode, firstSidecar, engine: CurrentEngine);
         if (!check.Ok)
         {

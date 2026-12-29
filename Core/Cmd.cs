@@ -568,7 +568,7 @@ public static class Cmd
             string BuildX265TwoPassParams(int pass)
             {
                 // libx265 ignores FFmpeg's -passlogfile and reads pass/stats strictly via -x265-params.
-                var escapedStats = log.Replace("\\", "/").Replace(":", "\\:");
+                var escapedStats = log.Replace("\\", "/").Replace(":", "\\:").Replace("'", "\\'").Replace("=", "\\=");
                 var passPart = $"pass={pass}:stats={escapedStats}";
                 return string.IsNullOrWhiteSpace(j.ExtraVideoParams)
                     ? passPart
@@ -1074,11 +1074,12 @@ public static class Cmd
         var a = new List<string> { "-y", "-hide_banner", "-nostdin" };
 
         var attachArgs = new List<string>();
+        int tOut = 0;
         var mediaTracks = new List<MuxTrackInput>(tracks.Count);
         foreach (var t in tracks)
         {
             if (t.Kind.Equals("attachment", StringComparison.OrdinalIgnoreCase))
-                attachArgs.AddRange(new[] { "-attach", t.FilePath });
+                attachArgs.AddRange(new[] { "-attach", t.FilePath, $"-metadata:s:t:{tOut++}", "mimetype=" + GuessAttachmentMimeType(t.FilePath) });
             else
                 mediaTracks.Add(t);
         }
@@ -1167,6 +1168,23 @@ public static class Cmd
         return a;
     }
 
+    private static string GuessAttachmentMimeType(string? filePath) =>
+        Path.GetExtension(filePath ?? "").ToLowerInvariant() switch
+        {
+            ".ttf" => "font/ttf",
+            ".otf" => "font/otf",
+            ".ttc" => "font/collection",
+            ".woff" => "font/woff",
+            ".woff2" => "font/woff2",
+            ".png" => "image/png",
+            ".jpg" or ".jpeg" => "image/jpeg",
+            ".webp" => "image/webp",
+            ".txt" => "text/plain",
+            ".xml" => "application/xml",
+            ".json" => "application/json",
+            _ => "application/octet-stream",
+        };
+
     /// <summary>Builds a mkvmerge command when MKVToolNix is installed and target is MKV.</summary>
     public static List<string> MkvMergeTracks(
         IReadOnlyList<MuxTrackInput> tracks,
@@ -1195,7 +1213,7 @@ public static class Cmd
             switch (kind)
             {
                 case "video":
-                    a.AddRange(new[] { "--no-audio", "--no-subtitles" });
+                    a.AddRange(new[] { "--no-audio", "--no-subtitles", "--no-attachments" });
                     if (hasExplicitTrack) a.AddRange(new[] { "--video-tracks", selector });
                     if (!string.IsNullOrEmpty(fpsExpr))
                         a.AddRange(new[] { "--default-duration", $"{selector}:{fpsExpr}p" });
@@ -1204,12 +1222,12 @@ public static class Cmd
                     kindHasDefault = hasDefaultVideo;
                     break;
                 case "audio":
-                    a.AddRange(new[] { "--no-video", "--no-subtitles" });
+                    a.AddRange(new[] { "--no-video", "--no-subtitles", "--no-attachments" });
                     if (hasExplicitTrack) a.AddRange(new[] { "--audio-tracks", selector });
                     kindHasDefault = hasDefaultAudio;
                     break;
                 case "subtitle":
-                    a.AddRange(new[] { "--no-video", "--no-audio" });
+                    a.AddRange(new[] { "--no-video", "--no-audio", "--no-attachments" });
                     if (hasExplicitTrack) a.AddRange(new[] { "--subtitle-tracks", selector });
                     kindHasDefault = hasDefaultSub;
                     break;
@@ -1414,14 +1432,15 @@ public static class Cmd
         else
             a.Add("-shortest");
 
-        if (copyAudio && (!isWebm || CanCopyAudioIntoWebm(audio)))
+        bool isMp4Family = IsMp4FamilyOutput(output);
+        if (copyAudio && (!isWebm || CanCopyAudioIntoWebm(audio)) && (!isMp4Family || CanCopyAudioIntoMp4(audio)))
             a.AddRange(new[] { "-c:a", "copy" });
         else if (isWebm)
             a.AddRange(new[] { "-c:a", "libopus", "-b:a", Math.Max(32, kbps) + "k" });
         else
             a.AddRange(new[] { "-c:a", "aac", "-b:a", Math.Max(32, kbps) + "k" });
 
-        if (IsMp4FamilyOutput(output))
+        if (isMp4Family)
             a.AddRange(new[] { "-movflags", "+faststart" });
         a.Add(output);
         return a;

@@ -99,7 +99,6 @@ public sealed class ProcessController
         {
             if (_paused && _process != null) TryResumeNoThrow(_process);
             _process = null;
-            _paused = false;
         }
     }
 
@@ -373,24 +372,47 @@ public static class Runner
         return (fps, speed);
     }
 
-    /// <summary>Splits a user supplied parameter string respecting double quotes.</summary>
+    /// <summary>Splits a user supplied parameter string respecting double/single quotes, \" escapes, and explicit empty quoted args.</summary>
     public static List<string> SplitArgs(string text)
     {
         var result = new List<string>();
         if (string.IsNullOrWhiteSpace(text)) return result;
         var sb = new StringBuilder();
-        bool inQuotes = false;
-        foreach (var ch in text)
+        bool inDouble = false;
+        bool inSingle = false;
+        bool hasToken = false;
+
+        for (int i = 0; i < text.Length; i++)
         {
-            if (ch == '"') { inQuotes = !inQuotes; continue; }
-            if (char.IsWhiteSpace(ch) && !inQuotes)
+            var ch = text[i];
+            if (inDouble)
             {
-                if (sb.Length > 0) { result.Add(sb.ToString()); sb.Clear(); }
+                if (ch == '\\' && i + 1 < text.Length && (text[i + 1] == '"' || text[i + 1] == '\\'))
+                {
+                    sb.Append(text[++i]);
+                    continue;
+                }
+                if (ch == '"') { inDouble = false; continue; }
+                sb.Append(ch);
+                continue;
+            }
+            if (inSingle)
+            {
+                if (ch == '\'') { inSingle = false; continue; }
+                sb.Append(ch);
+                continue;
+            }
+            if (ch == '"') { inDouble = true; hasToken = true; continue; }
+            if (ch == '\'') { inSingle = true; hasToken = true; continue; }
+            if (char.IsWhiteSpace(ch))
+            {
+                if (hasToken) { result.Add(sb.ToString()); sb.Clear(); hasToken = false; }
                 continue;
             }
             sb.Append(ch);
+            hasToken = true;
         }
-        if (sb.Length > 0) result.Add(sb.ToString());
+        if (hasToken) result.Add(sb.ToString());
         return result;
     }
 

@@ -395,8 +395,16 @@ public static class Encoders
         {
             _verifiedHwIds = verified;
             _hwProbed = true;
-            _probeCacheKey = probeKey;
-            _probeCacheValid = true;
+            if (codecs.Count > 0)
+            {
+                _probeCacheKey = probeKey;
+                _probeCacheValid = true;
+            }
+            else
+            {
+                _probeCacheKey = "";
+                _probeCacheValid = false;
+            }
             InvalidateDerivedLocked();
         }
 

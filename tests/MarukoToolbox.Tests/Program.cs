@@ -1885,6 +1885,226 @@ internal static class Program
                 Assert(!Cmd.IsRawVideoExtension(nonRaw), $"Expected non-raw video extension: '{nonRaw}'");
         });
 
+        Test("P2 audit fixes: Cmd, HbCore, Runner, Jobs, Ff, ToolDownloader, AdaptiveRowLayout, Pick", () =>
+        {
+            // 1) Cmd.MuxTracks MKV attachment MIME metadata (.ttf + unknown fallback)
+            var muxAtt = Cmd.MuxTracks(new[]
+            {
+                new MuxTrackInput("v.mkv", "video", 0),
+                new MuxTrackInput("font.ttf", "attachment", 0),
+                new MuxTrackInput("blob.xyz", "attachment", 0),
+            }, "out.mkv", "mkv");
+            int metaT0 = muxAtt.IndexOf("-metadata:s:t:0");
+            int metaT1 = muxAtt.IndexOf("-metadata:s:t:1");
+            Assert(metaT0 >= 0 && muxAtt[metaT0 + 1].StartsWith("mimetype=", StringComparison.Ordinal) && muxAtt[metaT0 + 1].Contains("font", StringComparison.OrdinalIgnoreCase),
+                $"Expected font MIME metadata for t:0: {string.Join(" ", muxAtt)}");
+            Assert(metaT1 >= 0 && muxAtt[metaT1 + 1] == "mimetype=application/octet-stream",
+                $"Expected fallback octet-stream MIME for t:1: {string.Join(" ", muxAtt)}");
+
+            // 2) Cmd.MkvMergeTracks adds --no-attachments on non-attachment tracks
+            var mkvNoAtt = Cmd.MkvMergeTracks(new[]
+            {
+                new MuxTrackInput("m.mkv", "video", 0),
+                new MuxTrackInput("m.mkv", "audio", 0),
+                new MuxTrackInput("m.mkv", "subtitle", 0),
+            }, "out.mkv");
+            AssertEq(mkvNoAtt.Count(x => x == "--no-attachments"), 3,
+                $"Expected --no-attachments on video/audio/subtitle inputs: {string.Join(" ", mkvNoAtt)}");
+
+            // 3) Cmd.VideoStages libx265 2-Pass escapes ' and = in stats path
+            var x265Esc = Cmd.VideoStages(new Cmd.VideoJob
+            {
+                Input = "in.mp4",
+                Output = "out.mp4",
+                Encoder = "x265",
+                RateMode = "twopass",
+                Bitrate = 2000,
+                PassLogFile = @"C:\temp\a'b=c.log",
+            })[0];
+            var x265Params = x265Esc[x265Esc.IndexOf("-x265-params") + 1];
+            Assert(x265Params.Contains(@"stats=C\:/temp/a\'b\=c.log"),
+                $"Expected escaped ' and = in libx265 stats path, got: {x265Params}");
+
+            // 4) Cmd.OnePic must not stream-copy incompatible audio into MP4/MOV
+            foreach (var (aud, vid) in new[] { ("a.opus", "out.mp4"), ("a.ogg", "out.mp4"), ("a.wav", "out.mov") })
+            {
+                var opArgs = Cmd.OnePic("img.png", aud, vid, 1, 23, 160, copyAudio: true);
+                int ca = opArgs.IndexOf("-c:a");
+                Assert(ca >= 0 && opArgs[ca + 1] != "copy",
+                    $"OnePic must not copy {aud} into {vid}: {string.Join(" ", opArgs)}");
+            }
+
+            // 5) HbCore: quality ignores stale Bitrate>0, twopass emits -b + --multi-pass, targetsize without bitrate falls back
+            var hbQuality = HbCore.BuildCliArgs(new HbSpec
+            {
+                Input = "in.mp4",
+                Output = "out.mp4",
+                Encoder = "x264",
+                RateMode = "quality",
+                Quality = 20,
+                Bitrate = 5000,
+            });
+            Assert(hbQuality.Contains("-q") && !hbQuality.Contains("-b"),
+                $"HbCore quality mode must emit -q and ignore stale Bitrate: {string.Join(" ", hbQuality)}");
+            var hbTwoPass = HbCore.BuildCliArgs(new HbSpec
+            {
+                Input = "in.mp4",
+                Output = "out.mp4",
+                Encoder = "x264",
+                RateMode = "twopass",
+                Bitrate = 3000,
+            });
+            Assert(hbTwoPass.Contains("-b") && hbTwoPass[hbTwoPass.IndexOf("-b") + 1] == "3000" && hbTwoPass.Contains("--multi-pass"),
+                $"HbCore twopass must emit -b 3000 and --multi-pass: {string.Join(" ", hbTwoPass)}");
+            Assert(HbCore.RequiresFfmpegFallback(new HbSpec { RateMode = "targetsize", Bitrate = 0 }),
+                "HbCore targetsize with Bitrate==0 must fall back to FFmpeg");
+
+            // 6) Runner.ProcessController keeps IsPaused==true across Detach()
+            var pc = new ProcessController();
+            Assert(pc.Pause(), "Pause without attached process should succeed");
+            pc.Detach();
+            Assert(pc.IsPaused, "ProcessController.Detach must preserve paused state for multi-stage handoff");
+            Assert(pc.Resume() && !pc.IsPaused, "Resume should clear paused state");
+
+            // 7) Runner.SplitArgs handles escaped quotes/backslashes, single quotes, and explicit empty tokens
+            var split = Runner.SplitArgs("-vf \"drawtext=text=\\\"a\\\\b\\\"\" 'hello world' \"\" '' tail");
+            AssertEq(split.Count, 6, $"Unexpected SplitArgs count: [{string.Join("|", split)}]");
+            AssertEq(split[0], "-vf");
+            AssertEq(split[1], "drawtext=text=\"a\\b\"");
+            AssertEq(split[2], "hello world");
+            AssertEq(split[3], "");
+            AssertEq(split[4], "");
+            AssertEq(split[5], "tail");
+
+            // 8) HandBrakeCLI multi-task progress synthesis (task 1 of 2 / task 2 of 2)
+            Assert(JobContext.TryParseExternalProgress("Encoding: task 1 of 2, 0.00 % (10.0 fps, avg 10.0 fps, ETA 00h01m00s)", out var hbT1Start));
+            Assert(Math.Abs(hbT1Start.Fraction - 0.0) < 1e-4, $"task 1 of 2 0% mismatch: {hbT1Start.Fraction}");
+            Assert(JobContext.TryParseExternalProgress("Encoding: task 1 of 2, 50.00 % (10.0 fps, avg 10.0 fps, ETA 00h00m30s)", out var hbT1Mid));
+            Assert(Math.Abs(hbT1Mid.Fraction - 0.25) < 1e-4, $"task 1 of 2 50% mismatch: {hbT1Mid.Fraction}");
+            Assert(JobContext.TryParseExternalProgress("Encoding: task 2 of 2, 50.00 % (20.0 fps, avg 15.0 fps, ETA 00h00m15s)", out var hbT2Mid));
+            Assert(Math.Abs(hbT2Mid.Fraction - 0.75) < 1e-4, $"task 2 of 2 50% mismatch: {hbT2Mid.Fraction}");
+            Assert(JobContext.TryParseExternalProgress("Encoding: task 2 of 2, 100.00 % (20.0 fps, avg 15.0 fps, ETA 00h00m00s)", out var hbT2End));
+            Assert(Math.Abs(hbT2End.Fraction - 1.0) < 1e-4, $"task 2 of 2 100% mismatch: {hbT2End.Fraction}");
+
+            // 9) Ff.BuildExtractFrameArgs with both trim= and subtitles= omits output -ss
+            var trimSubArgs = Ff.BuildExtractFrameArgs("movie.mkv", "frame.png", 5.0, 640, $"trim=start=1:end=10,setpts=PTS-STARTPTS,{Cmd.SubtitlesFilter(@"C:\subs\a.ass")}");
+            Assert(!trimSubArgs.Contains("-copyts") && trimSubArgs.IndexOf("-ss") == trimSubArgs.LastIndexOf("-ss"),
+                $"trim= + subtitles= must not append output -ss: {string.Join(" ", trimSubArgs)}");
+
+            // 10) ToolDownloader.AtomicReplaceFiles (success + rollback on failure), MkvToolNixSha256Url, ParseHandBrakeReleaseJson
+            var atomicDir = Path.Combine(Path.GetTempPath(), "maruko-atomic-test-" + Guid.NewGuid().ToString("N")[..8]);
+            Directory.CreateDirectory(atomicDir);
+            try
+            {
+                var t1 = Path.Combine(atomicDir, "a.exe");
+                var t2 = Path.Combine(atomicDir, "b.exe");
+                var s1 = Path.Combine(atomicDir, "a.tmp");
+                var s2 = Path.Combine(atomicDir, "b.tmp");
+                File.WriteAllText(t1, "old-a");
+                File.WriteAllText(t2, "old-b");
+                File.WriteAllText(s1, "new-a");
+                File.WriteAllText(s2, "new-b");
+
+                ToolDownloader.AtomicReplaceFiles(new[] { (s1, t1), (s2, t2) });
+                AssertEq(File.ReadAllText(t1), "new-a");
+                AssertEq(File.ReadAllText(t2), "new-b");
+                Assert(!File.Exists(s1) && !File.Exists(s2), "Staged temp files must be moved");
+                AssertEq(Directory.GetFiles(atomicDir, "*.bak").Length, 0, "Backup files must be cleaned after success");
+
+                // Missing second staged file must abort without replacing first target
+                var s1b = Path.Combine(atomicDir, "a2.tmp");
+                File.WriteAllText(s1b, "newer-a");
+                bool missingThrew = false;
+                try { ToolDownloader.AtomicReplaceFiles(new[] { (s1b, t1), (Path.Combine(atomicDir, "missing.tmp"), t2) }); }
+                catch (FileNotFoundException) { missingThrew = true; }
+                Assert(missingThrew, "Missing staged file must throw FileNotFoundException");
+                AssertEq(File.ReadAllText(t1), "new-a", "First target must remain unchanged when pre-check fails");
+
+                // Replace failure on second target (existing directory blocks File.Move) must roll back first target
+                var blockedTarget = Path.Combine(atomicDir, "blocked");
+                Directory.CreateDirectory(blockedTarget);
+                var s2b = Path.Combine(atomicDir, "b2.tmp");
+                File.WriteAllText(s2b, "newer-b");
+                bool moveThrew = false;
+                try { ToolDownloader.AtomicReplaceFiles(new[] { (s1b, t1), (s2b, blockedTarget) }); }
+                catch (Exception) { moveThrew = true; }
+                Assert(moveThrew, "Moving staged file onto directory must fail");
+                AssertEq(File.ReadAllText(t1), "new-a", "First target must be rolled back on second move failure");
+                AssertEq(Directory.GetFiles(atomicDir, "*.bak").Length, 0, "Rollback must restore/clean backup files");
+            }
+            finally
+            {
+                try { Directory.Delete(atomicDir, true); } catch { }
+            }
+
+            AssertEq(ToolDownloader.MkvToolNixSha256Url("104.0"), "https://mkvtoolnix.download/windows/releases/104.0/sha256sums.txt");
+            const string hbHash = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+            var hbJsonDigest = $$"""
+            {
+              "tag_name": "1.12.0",
+              "assets": [
+                { "name": "HandBrakeCLI-1.12.0-win-x86_64.zip", "digest": "sha256:{{hbHash}}" }
+              ]
+            }
+            """;
+            var hbParsed = ToolDownloader.ParseHandBrakeReleaseJson(hbJsonDigest);
+            Assert(hbParsed.HasValue && hbParsed.Value.Version == "1.12.0" && hbParsed.Value.ExpectedSha256 == hbHash && !hbParsed.Value.IsPinnedFallback,
+                "ParseHandBrakeReleaseJson must extract version and asset sha256 digest");
+
+            var hbJsonBody = $$"""
+            {
+              "tag_name": "1.12.1",
+              "assets": [],
+              "body": "{{hbHash.ToUpperInvariant()}} *HandBrakeCLI-1.12.1-win-x86_64.zip"
+            }
+            """;
+            var hbParsedBody = ToolDownloader.ParseHandBrakeReleaseJson(hbJsonBody);
+            Assert(hbParsedBody.HasValue && hbParsedBody.Value.Version == "1.12.1" && hbParsedBody.Value.ExpectedSha256 == hbHash,
+                "ParseHandBrakeReleaseJson must fall back to release body SHA-256");
+
+            // 11) AdaptiveRowLayout.Pack keeps Auto cell width > 0 on ultra-narrow rows
+            var ultraCells = new[]
+            {
+                new AdaptiveCellSpec(AdaptiveCellKind.Pixel, 120, 0, 120),
+                new AdaptiveCellSpec(AdaptiveCellKind.Auto, 0, 80, 80),
+            };
+            var ultraTokens = new[] { new AdaptiveToken { Cells = new[] { 0, 1 } } };
+            var ultraLines = AdaptiveRowLayout.Pack(ultraCells, ultraTokens, 8, 100);
+            AssertEq(ultraLines.Count, 1);
+            Assert(ultraLines[0].Widths[1] > 0, $"Auto cell must not collapse to 0 on ultra-narrow row, got {ultraLines[0].Widths[1]}");
+
+            // 12) Core/Pick.cs filter arrays include newly added media/audio/subtitle/image extensions
+            // (Pick.cs references WinUI App.Window so it is not compiled into this pure Core test project; inspect source directly.)
+            string? repoRoot = null;
+            var probeDir = AppContext.BaseDirectory;
+            for (int i = 0; i < 8 && !string.IsNullOrEmpty(probeDir); i++)
+            {
+                if (File.Exists(Path.Combine(probeDir, "Core", "Pick.cs")))
+                {
+                    repoRoot = probeDir;
+                    break;
+                }
+                probeDir = Path.GetDirectoryName(probeDir);
+            }
+            Assert(repoRoot != null, "Could not locate repository Core/Pick.cs from test output directory");
+            var pickSrc = File.ReadAllText(Path.Combine(repoRoot!, "Core", "Pick.cs"));
+            static string ExtractArray(string src, string name)
+            {
+                var m = System.Text.RegularExpressions.Regex.Match(src, $@"public static readonly string\[\] {name}\s*=\s*\{{([^}}]+)\}}", System.Text.RegularExpressions.RegexOptions.Singleline);
+                if (!m.Success) throw new Exception($"Could not find Pick.{name} in Core/Pick.cs");
+                return m.Groups[1].Value;
+            }
+            var subArr = ExtractArray(pickSrc, "SubFilters");
+            var audArr = ExtractArray(pickSrc, "AudioFilters");
+            var allArr = ExtractArray(pickSrc, "AllFilters");
+            foreach (var ext in new[] { ".vtt", ".sup", ".mks" })
+                Assert(subArr.Contains($"\"{ext}\""), $"Pick.SubFilters missing {ext}");
+            foreach (var ext in new[] { ".mka", ".eac3", ".thd" })
+                Assert(audArr.Contains($"\"{ext}\""), $"Pick.AudioFilters missing {ext}");
+            foreach (var ext in new[] { ".vtt", ".sup", ".mks", ".mka", ".eac3", ".thd", ".jpeg", ".webp", ".ape", ".tak" })
+                Assert(allArr.Contains($"\"{ext}\""), $"Pick.AllFilters missing {ext}");
+        });
+
         Test("UiMetrics: bilingual adaptive uniform column widths prevent English clipping while keeping Chinese baselines", () =>
         {
             static void AssertFitsAll(double width, IEnumerable<string> keys, double chrome, string groupName, double fontSize = UiMetrics.DefaultFontSize)

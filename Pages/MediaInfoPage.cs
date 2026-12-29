@@ -86,7 +86,7 @@ public sealed class MediaInfoPage : UserControl
                 await ShowAsync(t);
         };
 
-        _sendVideoBtn.Click += (_, _) => { if (!string.IsNullOrEmpty(_current)) { App.Settings.VideoBatchMode = false; AppState.Current.SendToVideo(_current); App.Window?.SelectTab("video"); } };
+        _sendVideoBtn.Click += (_, _) => { if (!string.IsNullOrEmpty(_current)) { App.Settings.VideoBatchMode = false; App.Settings.Save(); AppState.Current.SendToVideo(_current); App.Window?.SelectTab("video"); } };
         _sendExtractBtn.Click += (_, _) => { if (!string.IsNullOrEmpty(_current)) { AppState.Current.SendToExtract(_current); App.Window?.SelectTab("extract"); } };
         _sendClipBtn.Click += (_, _) => { if (!string.IsNullOrEmpty(_current)) { AppState.Current.SendToClip(_current); App.Window?.SelectTab("common"); } };
         _copyBtn.Click += (_, _) => { Ui.CopyToClipboard(_plain); Ui.FlashButtonText(_copyBtn, "已复制"); };

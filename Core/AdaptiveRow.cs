@@ -31,6 +31,7 @@ public sealed class AdaptiveRow : Panel
     private List<AdaptiveLine> _lines = new();
     private AdaptiveCellSpec[] _specs = Array.Empty<AdaptiveCellSpec>();
     private double _lastPackWidth = -1;
+    private double _lastInvalidatedWidth = -1;
 
     public AdaptiveRow(double spacing, params (GridLength w, FrameworkElement c)[] cells)
     {
@@ -147,8 +148,12 @@ public sealed class AdaptiveRow : Panel
         if (cell.Element is TextBlock)
         {
             if (cell.Width.IsAbsolute) return true;
-            // Auto-width text is either the label of the control that follows it, or a suffix.
-            return i + 1 < _cells.Count && !_cells[i + 1].IsGap;
+            if (i + 1 >= _cells.Count || _cells[i + 1].IsGap) return false;
+            // Unit suffixes such as "px" or "kbps" immediately after an input control belong to that
+            // control rather than opening the next field group.
+            bool afterInput = i > 0 && !_cells[i - 1].IsGap &&
+                _cells[i - 1].Element is (NumBox or TextBox or ComboBox or Slider or PathRow);
+            return !afterInput;
         }
         return false;
     }
@@ -260,6 +265,7 @@ public sealed class AdaptiveRow : Panel
         {
             _lastPackWidth = finalSize.Width;
             _lines = AdaptiveRowLayout.Pack(_specs, _tokens, _spacing, finalSize.Width);
+            double totalHeight = 0;
             foreach (var line in _lines)
             {
                 double lineHeight = 0;
@@ -267,9 +273,26 @@ public sealed class AdaptiveRow : Panel
                 {
                     var cell = _cells[line.Cells[k]];
                     if (cell.IsGap) continue;
-                    lineHeight = Math.Max(lineHeight, cell.Element.DesiredSize.Height);
+                    var el = cell.Element;
+                    double targetW = Math.Max(0, line.Widths[k]);
+                    bool canReuse = Math.Abs(targetW - cell.MeasuredWidth) < 0.5 &&
+                                    (cell.Width.IsAbsolute || el is not TextBlock tb || tb.TextWrapping == TextWrapping.NoWrap);
+                    if (!canReuse)
+                    {
+                        el.Measure(new Size(targetW, double.PositiveInfinity));
+                        cell.MeasuredWidth = targetW;
+                    }
+                    lineHeight = Math.Max(lineHeight, el.DesiredSize.Height);
                 }
                 line.Height = lineHeight;
+                totalHeight += lineHeight;
+            }
+            if (_lines.Count > 1) totalHeight += _spacing * (_lines.Count - 1);
+
+            if (totalHeight > finalSize.Height + 0.5 && Math.Abs(finalSize.Width - _lastInvalidatedWidth) > 0.5)
+            {
+                _lastInvalidatedWidth = finalSize.Width;
+                InvalidateMeasure();
             }
         }
 

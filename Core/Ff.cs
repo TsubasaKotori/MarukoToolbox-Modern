@@ -437,7 +437,8 @@ public static class Ff
 
         bool hasFrameTrim = !string.IsNullOrWhiteSpace(extraFilter) &&
             extraFilter.Contains("trim=", StringComparison.OrdinalIgnoreCase);
-        bool preserveTimestampsForSubs = seconds > 0 &&
+        bool preserveTimestampsForSubs = !hasFrameTrim &&
+            seconds > 0 &&
             !string.IsNullOrWhiteSpace(extraFilter) &&
             (extraFilter.Contains("subtitles=", StringComparison.OrdinalIgnoreCase) ||
              extraFilter.Contains("ass=", StringComparison.OrdinalIgnoreCase));

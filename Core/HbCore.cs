@@ -74,7 +74,8 @@ public static class HbCore
     public static bool RequiresFfmpegFallback(HbSpec spec) =>
         spec.HdrToSdr ||
         !string.IsNullOrWhiteSpace(spec.ExtraFilter) ||
-        !string.IsNullOrWhiteSpace(spec.Crop);
+        !string.IsNullOrWhiteSpace(spec.Crop) ||
+        (string.Equals(spec.RateMode, "targetsize", StringComparison.OrdinalIgnoreCase) && spec.Bitrate <= 0);
 
     /// <summary>Converts an FPS expression (including FFmpeg rationals like "24000/1001") into HandBrakeCLI's decimal rate format.</summary>
     public static string? FormatCliFps(string? fpsText)
@@ -121,10 +122,11 @@ public static class HbCore
             a.AddRange(new[] { "--encoder-preset", spec.Speed });
         }
 
-        if (spec.Bitrate > 0)
+        var mode = (spec.RateMode ?? "quality").Trim().ToLowerInvariant();
+        if (mode is "bitrate" or "twopass" or "targetsize" && spec.Bitrate > 0)
         {
             a.AddRange(new[] { "-b", spec.Bitrate.ToString(CultureInfo.InvariantCulture) });
-            if (spec.MultiPass) a.Add("--multi-pass");
+            if (spec.MultiPass || mode == "twopass") a.Add("--multi-pass");
         }
         else
         {

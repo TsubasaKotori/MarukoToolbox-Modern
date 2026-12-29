@@ -133,20 +133,36 @@ public static class AdaptiveRowLayout
         }
 
         double totalSpacing = spacing * Math.Max(0, line.Count - 1);
-        double maxAutoSpace = Math.Max(0, width - pixelWidth - totalSpacing);
-        double autoScale = (autoWidth > 0 && autoWidth > maxAutoSpace && width > 0)
-            ? maxAutoSpace / autoWidth
-            : 1.0;
+        double availableForContent = Math.Max(0, width - totalSpacing);
+        double pixelScale = 1.0;
+        double autoScale = 1.0;
+        if (width > 0 && pixelWidth + autoWidth > availableForContent)
+        {
+            if (pixelWidth >= availableForContent)
+            {
+                // Ultra-narrow line: scale Pixel and Auto cells proportionally together so Auto
+                // labels/buttons are never collapsed to 0 width while Pixel columns stay bounded.
+                double totalFixed = pixelWidth + autoWidth;
+                double sharedScale = totalFixed > 0 ? availableForContent / totalFixed : 0;
+                pixelScale = sharedScale;
+                autoScale = sharedScale;
+            }
+            else if (autoWidth > 0)
+            {
+                autoScale = (availableForContent - pixelWidth) / autoWidth;
+            }
+        }
 
+        double usedPixel = pixelWidth * pixelScale;
         double usedAuto = autoWidth * autoScale;
-        double remaining = width - pixelWidth - usedAuto - totalSpacing;
+        double remaining = width - usedPixel - usedAuto - totalSpacing;
         double starSpace = Math.Max(0, remaining);
         foreach (int idx in line)
         {
             var cell = cells[idx];
             double w = cell.Kind switch
             {
-                AdaptiveCellKind.Pixel => cell.Size,
+                AdaptiveCellKind.Pixel => cell.Size * pixelScale,
                 AdaptiveCellKind.Star => starWeight > 0 ? starSpace * cell.Size / starWeight : 0,
                 _ => cell.Natural * autoScale,
             };

@@ -104,6 +104,9 @@ public static class L
         ["正在解压 ffmpeg / ffprobe…"] = "Extracting ffmpeg / ffprobe…",
         ["FFmpeg 安装完成"] = "FFmpeg installed",
         ["正在校验 FFmpeg SHA-256…"] = "Verifying FFmpeg SHA-256…",
+        ["正在校验 MKVToolNix SHA-256…"] = "Verifying MKVToolNix SHA-256…",
+        ["正在校验 HandBrakeCLI SHA-256…"] = "Verifying HandBrakeCLI SHA-256…",
+        ["临时安装文件缺失，已中止替换。"] = "Staged installer file is missing; replacement aborted.",
         ["无法从官方校验文件解析 SHA-256 摘要，已取消安装。"] = "Could not parse SHA-256 checksum from official manifest; installation aborted.",
         ["下载地址无效（自定义镜像仅支持 https）。"] = "Invalid download URL (custom mirrors must use https).",
         ["已有组件正在下载，请等待当前下载完成后再试。"] = "Another component is already downloading. Please wait until it finishes.",
@@ -205,6 +208,8 @@ public static class L
         ["选择要压制的视频；可切换「单文件」或「批量处理」模式。"] = "Choose videos to encode; switch between Single file and Batch mode.",
         ["批量压制时自动匹配与视频同名的 .ass / .srt / .ssa 字幕（嵌入方式跟随下方「范围与字幕 → 字幕」设置）。"] =
             "Automatically match .ass / .srt / .ssa subtitles with the same filename in batch mode (uses the Subtitle setting below).",
+        ["批量压制时自动匹配与视频同名的 .ass / .srt / .ssa 字幕；嵌入方式跟随下方「范围与字幕 → 字幕」设置（下方选「不内嵌」且找到同名字幕时默认烧录进画面）。"] =
+            "Automatically match .ass / .srt / .ssa subtitles with the same filename in batch mode; embedding follows the Subtitle setting below (defaults to burn-in when set to None and a matching sidecar subtitle is found).",
         ["单文件模式下外挂字幕在「文件 → 字幕」选择；批量模式下勾选「内嵌字幕」会自动使用同名外挂字幕；软字幕建议 mkv 容器。"] =
             "In single-file mode pick a subtitle under File → Subtitle; in batch mode check “Match sidecar subs” to match same-name subtitles; mkv is recommended for soft subtitles.",
 
@@ -291,6 +296,10 @@ public static class L
         ["开始批量封装"] = "Batch remux",
         ["设置输出视频帧率（MKVToolNix 写入默认帧时长；FFmpeg 仅对裸流视频生效）"] = "Set output video frame rate (MKVToolNix writes default duration; FFmpeg applies only to raw video streams)",
         ["FFmpeg 封装下 FPS 仅对裸流视频（.h264/.hevc/.ivf 等）生效；容器视频请切换为 MKV 并启用 MKVToolNix"] = "With FFmpeg muxing, FPS only applies to raw video streams (.h264/.hevc/.ivf, etc.); for container videos, switch to MKV and enable MKVToolNix",
+        ["MOV 软字幕会转为 mov_text 并丢失 ASS 特效；如需保留 ASS 样式，请选用 MKV 容器。"] = "MOV soft subtitles convert to mov_text and lose ASS styling; choose MKV to preserve ASS styles.",
+        ["字幕兼容性提示"] = "Subtitle compatibility",
+        ["是否仍继续封装？"] = "Continue muxing anyway?",
+        ["继续封装"] = "Continue",
 
         // ---- extract page ----
         ["轨道抽取"] = "Track extractor",
