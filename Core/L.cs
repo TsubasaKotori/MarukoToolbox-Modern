@@ -640,5 +640,21 @@ public static class L
         ["WebM 容器不支持 AAC，批量换封装已自动改为 Opus 音频。"] = "WebM does not support AAC; batch remux switched audio to Opus.",
         ["滤镜页仅支持 FFmpeg / AviSynth+ 直接压制；VapourSynth (.vpy) 请先保存脚本。"] = "Direct encoding supports FFmpeg / AviSynth+; save the VapourSynth (.vpy) script first.",
         ["已重置参数与文件路径"] = "Cleared inputs and reset filter controls",
+
+        // ---- close behavior & system tray ----
+        ["常规与外观"] = "General & appearance",
+        ["关闭主窗口时"] = "When closing main window",
+        ["点击右上角关闭按钮时的默认操作"] = "Default action when clicking the close button",
+        ["每次询问"] = "Ask every time",
+        ["最小化到托盘"] = "Minimize to tray",
+        ["直接退出"] = "Exit directly",
+        ["关闭主窗口"] = "Close window",
+        ["点击关闭按钮时，你希望如何处理？"] = "What would you like to do when closing the window?",
+        ["不再提示"] = "Don't ask again",
+        ["可在「设置 → 常规与外观」中随时更改此选项。"] = "You can change this anytime in Settings → General & appearance.",
+        ["显示主界面"] = "Show main window",
+        ["显示任务列表"] = "Show task queue",
+        ["退出软件"] = "Exit",
+        ["确认"] = "Confirm",
     };
 }

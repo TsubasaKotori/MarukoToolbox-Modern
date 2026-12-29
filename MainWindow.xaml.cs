@@ -77,6 +77,7 @@ public sealed partial class MainWindow : Window
     private bool _forceClosing;
     private bool _confirmingClose;
     private bool _stoppingForExit;
+    private TrayIcon? _trayIcon;
 
     public MainWindow()
     {
@@ -126,12 +127,29 @@ public sealed partial class MainWindow : Window
         Root.Loaded += OnRootLoaded;
 
         _hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
+        string? trayIcoPath = null;
         try
         {
             var icoPath = Path.Combine(AppContext.BaseDirectory, "Assets", "app.ico");
-            if (File.Exists(icoPath)) AppWindow.SetIcon(icoPath);
+            if (File.Exists(icoPath))
+            {
+                trayIcoPath = icoPath;
+                AppWindow.SetIcon(icoPath);
+            }
         }
         catch { }
+
+        try
+        {
+            _trayIcon = new TrayIcon(
+                trayIcoPath,
+                L.T("小丸工具箱 Modern"),
+                onShowMain: () => DispatcherQueue.TryEnqueue(RestoreFromTray),
+                onShowQueue: () => DispatcherQueue.TryEnqueue(ShowTaskQueueFromTray),
+                onExit: () => DispatcherQueue.TryEnqueue(RequestExitFromTray));
+            _trayIcon.Show();
+        }
+        catch (Exception ex) { App.Trace("MainWindow: tray init failed " + ex.Message); }
 
         ApplyMinimumWindowSize(force: true);
         RestoreOrInitializeWindow();
@@ -347,8 +365,32 @@ public sealed partial class MainWindow : Window
             {
                 QueueNavItem.Content = L.T("任务队列");
             }
+            UpdateTrayTooltip();
         }
         catch { }
+    }
+
+    private void UpdateTrayTooltip()
+    {
+        if (_trayIcon is null || _closed) return;
+        var baseTitle = L.T("小丸工具箱 Modern");
+        var q = TaskQueue.Current;
+        string tip;
+        if (q.ActiveCount > 0)
+        {
+            tip = q.Items.Count <= 1
+                ? $"{baseTitle} · {(int)Math.Round(q.OverallProgress * 100)}%"
+                : $"{baseTitle} · {q.CompletedCount}/{q.Items.Count}";
+        }
+        else if (q.FailedCount > 0)
+        {
+            tip = L.F("{0} · 失败 {1}", "{0} · {1} failed", baseTitle, q.FailedCount);
+        }
+        else
+        {
+            tip = baseTitle;
+        }
+        _trayIcon.UpdateTooltip(tip);
     }
 
     // =========================================================================
@@ -624,12 +666,12 @@ public sealed partial class MainWindow : Window
                     MessageBeep(0x00000040);
                     break;
                 case "sleep":
-                    Activate();
+                    RestoreFromTray();
                     if (await Ui.ShowConfirmAsync("队列完成", "所有任务已完成，是否立即使电脑休眠？", "立即休眠", "取消"))
                         SetSuspendState(hibernate: false, forceCritical: false, disableWakeEvent: false);
                     break;
                 case "shutdown":
-                    Activate();
+                    RestoreFromTray();
                     await RunShutdownCountdownAsync();
                     break;
             }
@@ -890,6 +932,9 @@ public sealed partial class MainWindow : Window
         _queueWindow?.ForceClose();
         _queueWindow = null;
 
+        _trayIcon?.Dispose();
+        _trayIcon = null;
+
         AppWindow.Changed -= OnAppWindowChanged;
         AppWindow.Closing -= OnAppWindowClosing;
         Root.Loaded -= OnRootLoaded;
@@ -910,6 +955,65 @@ public sealed partial class MainWindow : Window
         if (App.Settings.CleanupTempOnExit) AppPaths.CleanupSessionTemp();
     }
 
+    public void MinimizeToTray()
+    {
+        if (_closed) return;
+        _saveBoundsTimer?.Stop();
+        CaptureWindowPlacement();
+        SaveWindowPlacement();
+        AppWindow.Hide();
+    }
+
+    public void RestoreFromTray()
+    {
+        if (_closed) return;
+        try
+        {
+            AppWindow.Show();
+            if (AppWindow.Presenter is OverlappedPresenter op && op.State == OverlappedPresenterState.Minimized)
+                op.Restore();
+            Activate();
+            AppWindow.MoveInZOrderAtTop();
+            if (_hwnd != IntPtr.Zero)
+                SetForegroundWindow(_hwnd);
+        }
+        catch { }
+    }
+
+    private void ShowTaskQueueFromTray()
+    {
+        if (_closed) return;
+        ShowQueueWindow();
+    }
+
+    private void RequestExitFromTray()
+    {
+        if (_closed || _stoppingForExit) return;
+        if (TaskQueue.Current.ActiveCount == 0)
+        {
+            _saveBoundsTimer?.Stop();
+            CaptureWindowPlacement();
+            SaveWindowPlacement();
+            _forceClosing = true;
+            _queueWindow?.ForceClose();
+            try { Close(); } catch { }
+            return;
+        }
+
+        RestoreFromTray();
+        if (_confirmingClose) return;
+        if (Root.XamlRoot is null)
+            _ = StopTasksAndForceCloseAsync();
+        else
+            _ = ConfirmCloseWithActiveTasksAsync();
+    }
+
+    private void SyncSettingsCloseBehavior()
+    {
+        if (_pages.TryGetValue("settings", out var page) && page is SettingsPage settingsPage)
+            settingsPage.SyncCloseBehaviorFromSettings();
+    }
+
     private void OnAppWindowClosing(AppWindow sender, AppWindowClosingEventArgs args)
     {
         if (_stoppingForExit)
@@ -917,21 +1021,130 @@ public sealed partial class MainWindow : Window
             args.Cancel = true;
             return;
         }
-        if (!_forceClosing && TaskQueue.Current.ActiveCount > 0)
+        if (_forceClosing)
         {
-            args.Cancel = true;
-            if (!_confirmingClose)
-                _ = ConfirmCloseMainWindowAsync();
+            _saveBoundsTimer?.Stop();
+            CaptureWindowPlacement();
+            SaveWindowPlacement();
             return;
         }
-        _saveBoundsTimer?.Stop();
-        CaptureWindowPlacement();
-        SaveWindowPlacement();
+
+        switch (App.Settings.CloseBehavior)
+        {
+            case AppSettings.CloseBehaviorMinimizeToTray:
+                args.Cancel = true;
+                MinimizeToTray();
+                return;
+            case AppSettings.CloseBehaviorExit:
+                if (TaskQueue.Current.ActiveCount > 0)
+                {
+                    args.Cancel = true;
+                    if (!_confirmingClose)
+                        _ = ConfirmCloseWithActiveTasksAsync();
+                    return;
+                }
+                _saveBoundsTimer?.Stop();
+                CaptureWindowPlacement();
+                SaveWindowPlacement();
+                return;
+            default:
+                args.Cancel = true;
+                if (!_confirmingClose)
+                    _ = PromptCloseBehaviorAsync();
+                return;
+        }
     }
 
-    private async Task ConfirmCloseMainWindowAsync()
+    private async Task PromptCloseBehaviorAsync()
     {
-        if (_confirmingClose || _stoppingForExit || Root.XamlRoot is null) return;
+        if (_confirmingClose || _stoppingForExit || _closed || Root.XamlRoot is null) return;
+        _confirmingClose = true;
+        try
+        {
+            var active = TaskQueue.Current.ActiveCount;
+            var message = active > 0
+                ? L.F(
+                    "当前还有 {0} 个任务正在运行或等待。选择「最小化到托盘」可在后台继续运行，选择「直接退出」将停止所有任务。",
+                    "There are still {0} active or pending task(s). Minimizing to tray keeps them running in the background; exiting directly will cancel all tasks.",
+                    active)
+                : L.T("点击关闭按钮时，你希望如何处理？");
+
+            var minimizeRadio = Ui.Radio("最小化到托盘", "CloseBehaviorChoice", true);
+            var exitRadio = Ui.Radio("直接退出", "CloseBehaviorChoice", false);
+            var rememberChk = Ui.Chk("不再提示", false);
+            var body = new StackPanel
+            {
+                Spacing = 8,
+                MinWidth = 380,
+                Children =
+                {
+                    new TextBlock { Text = message, TextWrapping = TextWrapping.Wrap },
+                    Ui.VStack(2, minimizeRadio, exitRadio),
+                    rememberChk,
+                    Ui.Hint("可在「设置 → 常规与外观」中随时更改此选项。"),
+                },
+            };
+
+            var dlg = new ContentDialog
+            {
+                Title = L.T("关闭主窗口"),
+                Content = body,
+                MinWidth = 440,
+                PrimaryButtonText = L.T("确认"),
+                CloseButtonText = L.T("取消"),
+                DefaultButton = ContentDialogButton.Primary,
+                RequestedTheme = Root.RequestedTheme,
+                XamlRoot = Root.XamlRoot,
+            };
+            if (S.AppStyle("AccentButtonStyle") is { } accentStyle)
+                dlg.PrimaryButtonStyle = accentStyle;
+
+            var res = await Ui.ShowCustomDialogAsync(dlg);
+            if (_closed || res != ContentDialogResult.Primary) return;
+
+            if (exitRadio.IsChecked == true)
+            {
+                if (rememberChk.IsChecked == true)
+                {
+                    App.Settings.CloseBehavior = AppSettings.CloseBehaviorExit;
+                    App.Settings.Save();
+                    SyncSettingsCloseBehavior();
+                }
+                if (TaskQueue.Current.ActiveCount > 0)
+                {
+                    await StopTasksAndForceCloseAsync();
+                }
+                else
+                {
+                    _saveBoundsTimer?.Stop();
+                    CaptureWindowPlacement();
+                    SaveWindowPlacement();
+                    _forceClosing = true;
+                    _queueWindow?.ForceClose();
+                    try { Close(); } catch { }
+                }
+            }
+            else
+            {
+                if (rememberChk.IsChecked == true)
+                {
+                    App.Settings.CloseBehavior = AppSettings.CloseBehaviorMinimizeToTray;
+                    App.Settings.Save();
+                    SyncSettingsCloseBehavior();
+                }
+                MinimizeToTray();
+            }
+        }
+        catch
+        {
+            _stoppingForExit = false;
+        }
+        finally { _confirmingClose = false; }
+    }
+
+    private async Task ConfirmCloseWithActiveTasksAsync()
+    {
+        if (_confirmingClose || _stoppingForExit || _closed || Root.XamlRoot is null) return;
         _confirmingClose = true;
         try
         {
@@ -961,24 +1174,35 @@ public sealed partial class MainWindow : Window
             };
             var res = await Ui.ShowCustomDialogAsync(dlg);
             if (res == ContentDialogResult.Primary)
-            {
-                _stoppingForExit = true;
-                _saveBoundsTimer?.Stop();
-                CaptureWindowPlacement();
-                SaveWindowPlacement();
-                ToolDownloader.CancelActiveDownload();
-                await TaskQueue.Current.CancelAllAndWaitAsync(TimeSpan.FromSeconds(4));
-                _stoppingForExit = false;
-                _forceClosing = true;
-                _queueWindow?.ForceClose();
-                try { Close(); } catch { }
-            }
+                await StopTasksAndForceCloseAsync();
         }
         catch
         {
             _stoppingForExit = false;
         }
         finally { _confirmingClose = false; }
+    }
+
+    private async Task StopTasksAndForceCloseAsync()
+    {
+        if (_stoppingForExit || _closed) return;
+        _stoppingForExit = true;
+        try
+        {
+            _saveBoundsTimer?.Stop();
+            CaptureWindowPlacement();
+            SaveWindowPlacement();
+            ToolDownloader.CancelActiveDownload();
+            await TaskQueue.Current.CancelAllAndWaitAsync(TimeSpan.FromSeconds(4));
+            _stoppingForExit = false;
+            _forceClosing = true;
+            _queueWindow?.ForceClose();
+            try { Close(); } catch { }
+        }
+        catch
+        {
+            _stoppingForExit = false;
+        }
     }
 
     private void OnSaveBoundsTick(DispatcherQueueTimer sender, object args) => SaveWindowPlacement();
@@ -997,7 +1221,7 @@ public sealed partial class MainWindow : Window
 
     private bool CaptureWindowPlacement()
     {
-        if (_startCompact) return false;
+        if (_startCompact || !AppWindow.IsVisible) return false;
         try
         {
             if (AppWindow.Presenter is OverlappedPresenter op)
@@ -1223,6 +1447,10 @@ public sealed partial class MainWindow : Window
 
     [DllImport("user32.dll")]
     private static extern bool MessageBeep(uint uType);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool SetForegroundWindow(IntPtr hWnd);
 
     [DllImport("powrprof.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]

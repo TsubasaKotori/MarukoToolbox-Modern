@@ -16,6 +16,7 @@ public sealed class SettingsPage : UserControl
     private readonly ComponentsPanel _components = new();
     private readonly ComboBox _lang = Ui.Combo(L.Chinese, L.English);
     private readonly ComboBox _theme = Ui.Combo("跟随系统", "浅色", "深色");
+    private readonly ComboBox _closeBehavior = Ui.Combo("每次询问", "最小化到托盘", "直接退出");
 
     private readonly ComboBox _hwdec = Ui.Combo("auto", "none", "d3d11va", "cuda", "qsv");
     private readonly NumBox _concurrent = Ui.Num(1, 1, 4, 1, 80);
@@ -32,8 +33,9 @@ public sealed class SettingsPage : UserControl
 
     public SettingsPage()
     {
-        _lang.Width = 148;
-        _theme.Width = 148;
+        _lang.Width = 168;
+        _theme.Width = 168;
+        _closeBehavior.Width = 168;
         _hwdec.Width = 136;
         _priority.Width = 136;
         _postAction.Width = 220;
@@ -62,6 +64,7 @@ public sealed class SettingsPage : UserControl
         };
 
         // Immediate auto-save on every preference control so toggling a switch or dropdown takes effect right away
+        _closeBehavior.SelectionChanged += (_, _) => AutoSave();
         _hwdec.SelectionChanged += (_, _) => AutoSave();
         _priority.SelectionChanged += (_, _) => AutoSave();
         _postAction.SelectionChanged += (_, _) => AutoSave();
@@ -132,11 +135,12 @@ public sealed class SettingsPage : UserControl
             finally { delLogsBtn.IsEnabled = true; }
         };
 
-        // ---- Section 1: Appearance & Language (flat SettingsCards, zero nested cards) ----
+        // ---- Section 1: General, Appearance & Language (flat SettingsCards, zero nested cards) ----
         var appearanceSection = Ui.VStack(6,
-            Ui.SectionTitle("外观与语言"),
+            Ui.SectionTitle("常规与外观"),
             Ui.SettingsCard("\uE775", "界面语言", "切换后立即生效", _lang),
-            Ui.SettingsCard("\uE790", "外观", "浅色、深色或跟随系统", _theme));
+            Ui.SettingsCard("\uE790", "外观", "浅色、深色或跟随系统", _theme),
+            Ui.SettingsCard("\uE8BB", "关闭主窗口时", "点击右上角关闭按钮时的默认操作", _closeBehavior));
 
         // ---- Section 2: Components (compact list embedded directly, no separate page) ----
         var componentsSection = Ui.VStack(6,
@@ -189,6 +193,7 @@ public sealed class SettingsPage : UserControl
             var s = App.Settings;
             _lang.SelectedItem = s.Language == L.English ? L.English : L.Chinese;
             _theme.SelectedItem = _theme.Items.Contains(s.Theme) ? s.Theme : "跟随系统";
+            ApplyCloseBehaviorSelection(s.CloseBehavior);
 
             var hwIdx = Array.IndexOf(new[] { "auto", "none", "d3d11va", "cuda", "qsv" }, s.HardwareDecode);
             _hwdec.SelectedIndex = hwIdx >= 0 ? hwIdx : 0;
@@ -224,6 +229,24 @@ public sealed class SettingsPage : UserControl
     /// <summary>Re-reads tool paths and refreshes the embedded components list (e.g. after the banner download finished).</summary>
     public void ReloadComponents() => _components.ReloadFromSettings();
 
+    /// <summary>Updates the close-behavior selector when changed externally (e.g. from the close prompt dialog).</summary>
+    public void SyncCloseBehaviorFromSettings()
+    {
+        _suppressAutoSave = true;
+        try { ApplyCloseBehaviorSelection(App.Settings.CloseBehavior); }
+        finally { _suppressAutoSave = false; }
+    }
+
+    private void ApplyCloseBehaviorSelection(string behavior)
+    {
+        _closeBehavior.SelectedIndex = behavior switch
+        {
+            AppSettings.CloseBehaviorMinimizeToTray => 1,
+            AppSettings.CloseBehaviorExit => 2,
+            _ => 0,
+        };
+    }
+
     private void AutoSave()
     {
         if (_suppressAutoSave) return;
@@ -234,6 +257,12 @@ public sealed class SettingsPage : UserControl
     {
         var s = App.Settings;
 
+        s.CloseBehavior = _closeBehavior.SelectedIndex switch
+        {
+            1 => AppSettings.CloseBehaviorMinimizeToTray,
+            2 => AppSettings.CloseBehaviorExit,
+            _ => AppSettings.CloseBehaviorAsk,
+        };
         s.HardwareDecode = _hwdec.SelectedItem as string ?? "auto";
         s.MaxConcurrentJobs = Math.Clamp(Ui.IVal(_concurrent), 1, 4);
         s.ProcessPriority = _priority.SelectedIndex switch { 0 => "low", 2 => "above_normal", _ => "normal" };

@@ -1433,6 +1433,70 @@ internal static class Program
             L.SetLanguage(L.Chinese);
         });
 
+        Test("AppSettings.CloseBehavior & tray/close localization", () =>
+        {
+            var defaults = new AppSettings();
+            AssertEq(defaults.CloseBehavior, AppSettings.CloseBehaviorAsk, "Default CloseBehavior must be ask");
+
+            defaults.CloseBehavior = AppSettings.CloseBehaviorMinimizeToTray;
+            defaults.Normalize();
+            AssertEq(defaults.CloseBehavior, AppSettings.CloseBehaviorMinimizeToTray);
+
+            defaults.CloseBehavior = AppSettings.CloseBehaviorExit;
+            defaults.Normalize();
+            AssertEq(defaults.CloseBehavior, AppSettings.CloseBehaviorExit);
+
+            defaults.CloseBehavior = "invalid_value";
+            defaults.Normalize();
+            AssertEq(defaults.CloseBehavior, AppSettings.CloseBehaviorAsk, "Invalid CloseBehavior must normalize to ask");
+
+            defaults.CloseBehavior = "";
+            defaults.Normalize();
+            AssertEq(defaults.CloseBehavior, AppSettings.CloseBehaviorAsk, "Empty CloseBehavior must normalize to ask");
+
+            var json = System.Text.Json.JsonSerializer.Serialize(new AppSettings
+            {
+                CloseBehavior = AppSettings.CloseBehaviorMinimizeToTray,
+            });
+            var roundTrip = System.Text.Json.JsonSerializer.Deserialize<AppSettings>(json);
+            Assert(roundTrip != null, "Deserialized AppSettings must not be null");
+            AssertEq(roundTrip!.CloseBehavior, AppSettings.CloseBehaviorMinimizeToTray, "JSON round-trip failed");
+
+            var legacy = System.Text.Json.JsonSerializer.Deserialize<AppSettings>("{\"Theme\":\"深色\"}");
+            Assert(legacy != null, "Legacy settings JSON must deserialize");
+            legacy!.Normalize();
+            AssertEq(legacy.CloseBehavior, AppSettings.CloseBehaviorAsk, "Legacy JSON without CloseBehavior must default to ask");
+
+            var expected = new (string Zh, string En)[]
+            {
+                ("常规与外观", "General & appearance"),
+                ("关闭主窗口时", "When closing main window"),
+                ("点击右上角关闭按钮时的默认操作", "Default action when clicking the close button"),
+                ("每次询问", "Ask every time"),
+                ("最小化到托盘", "Minimize to tray"),
+                ("直接退出", "Exit directly"),
+                ("关闭主窗口", "Close window"),
+                ("点击关闭按钮时，你希望如何处理？", "What would you like to do when closing the window?"),
+                ("不再提示", "Don't ask again"),
+                ("可在「设置 → 常规与外观」中随时更改此选项。", "You can change this anytime in Settings → General & appearance."),
+                ("显示主界面", "Show main window"),
+                ("显示任务列表", "Show task queue"),
+                ("退出软件", "Exit"),
+                ("确认", "Confirm"),
+            };
+
+            L.SetLanguage(L.English);
+            try
+            {
+                foreach (var (zh, en) in expected)
+                    AssertEq(L.T(zh), en, $"Missing or mismatched translation for '{zh}'");
+            }
+            finally
+            {
+                L.SetLanguage(L.Chinese);
+            }
+        });
+
         Console.WriteLine($"-------------------------------");
         Console.WriteLine($"Total: {_passed + _failed}, Passed: {_passed}, Failed: {_failed}");
         return _failed == 0 ? 0 : 1;
