@@ -198,29 +198,33 @@ public sealed class AvsPage : UserControl
             }
         };
 
+        double filterChkW = Ui.UniformCheckBoxWidth(140, 220, "色彩调节 (eq)", "缩放 (Lanczos)", "裁剪 (Crop)", "黑边填充 (Pad)", "截取帧段 (Trim)");
+        double wmPosW = Ui.UniformComboWidth(90, 176, _wmPos);
+        double modeBoxW = Ui.UniformComboWidth(200, 260, _modeBox);
+
         var filters = new StackPanel { Spacing = 6 };
         filters.Children.Add(Ui.Row(6,
-            (Ui.Px(140), _color),
+            (Ui.Px(filterChkW), _color),
             (Ui.Auto(), Ui.Label("亮度")), (Ui.Auto(), _bright),
             (Ui.Auto(), Ui.Label("对比度")), (Ui.Auto(), _contrast),
             (Ui.Auto(), Ui.Label("饱和度")), (Ui.Auto(), _sat),
             (Ui.Auto(), Ui.Label("伽马")), (Ui.Auto(), _gamma),
             (Ui.Star(), new Border())));
         filters.Children.Add(Ui.Row(6,
-            (Ui.Px(140), _resize),
+            (Ui.Px(filterChkW), _resize),
             (Ui.Auto(), Ui.Label("宽度")), (Ui.Auto(), _width),
             (Ui.Auto(), Ui.Label("高度")), (Ui.Auto(), _height),
             (Ui.Star(), new Border())));
-        filters.Children.Add(Ui.Row(6, (Ui.Px(140), _crop), (Ui.Star(), _cropText)));
+        filters.Children.Add(Ui.Row(6, (Ui.Px(filterChkW), _crop), (Ui.Star(), _cropText)));
         filters.Children.Add(Ui.Row(6,
-            (Ui.Px(140), _pad),
+            (Ui.Px(filterChkW), _pad),
             (Ui.Auto(), Ui.Label("左")), (Ui.Auto(), _padL),
             (Ui.Auto(), Ui.Label("上")), (Ui.Auto(), _padT),
             (Ui.Auto(), Ui.Label("右")), (Ui.Auto(), _padR),
             (Ui.Auto(), Ui.Label("下")), (Ui.Auto(), _padB),
             (Ui.Star(), new Border())));
         filters.Children.Add(Ui.Row(6,
-            (Ui.Px(140), _trim),
+            (Ui.Px(filterChkW), _trim),
             (Ui.Auto(), Ui.Label("起始帧")), (Ui.Auto(), _trimStart),
             (Ui.Auto(), Ui.Label("结束帧")), (Ui.Auto(), _trimEnd),
             (Ui.Star(), new Border())));
@@ -295,7 +299,7 @@ public sealed class AvsPage : UserControl
 
         var filesPanel = Ui.VStack(6,
             _video, _sub,
-            Ui.Row(8, (Ui.Star(), _watermark), (Ui.Auto(), Ui.Label("水印位置")), (Ui.Px(L.IsEnglish ? 116 : 90), _wmPos)),
+            Ui.Row(8, (Ui.Star(), _watermark), (Ui.Auto(), Ui.Label("水印位置")), (Ui.Px(wmPosW), _wmPos)),
             _out);
 
         var scriptActions = Ui.Row(8,
@@ -304,7 +308,7 @@ public sealed class AvsPage : UserControl
             (Ui.Auto(), encBtn));
 
         var scriptPanel = Ui.VStack(8,
-            Ui.Row(8, (Ui.Px(200), _modeBox), (Ui.Auto(), regenBtn), (Ui.Star(), _info)),
+            Ui.Row(8, (Ui.Px(modeBoxW), _modeBox), (Ui.Auto(), regenBtn), (Ui.Star(), _info)),
             _script,
             scriptActions);
 

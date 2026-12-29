@@ -336,7 +336,11 @@ public sealed class AudioPage : UserControl
         _clearBtn = Ui.ClearBtn();
         _clearBtn.Click += (_, _) => ClearCurrentFiles();
 
-        double lbl = L.IsEnglish ? 104 : 78;
+        double lbl = Ui.UniformLabelWidth(78, 128, "输入", "输出", "输出目录", "输出文件名", "编码器", "采样率");
+        double subLbl = Ui.UniformLabelWidth(56, 108, "码率", "声道");
+        double col1Ctl = Ui.UniformComboWidth(140, 200, _encoder, _sampleRate);
+        double bitrateW = Ui.UniformComboWidth(96, 136, _bitrate);
+        double channelsW = Ui.UniformComboWidth(120, 180, _channels);
         var singleRows = new StackPanel { Spacing = 6 };
         singleRows.Children.Add(Ui.Row(8, (Ui.Px(lbl), Ui.Label("输入")), (Ui.Star(), _in)));
         singleRows.Children.Add(Ui.Row(8, (Ui.Px(lbl), Ui.Label("输出")), (Ui.Star(), _out)));
@@ -423,7 +427,9 @@ public sealed class AudioPage : UserControl
         listWithGrip.Children.Add(listHost);
         listWithGrip.Children.Add(grip);
 
-        double batchColW = L.IsEnglish ? 156 : 136;
+        double batchColW = Math.Max(
+            Ui.UniformCheckBoxWidth(136, 200, "合并音频"),
+            Ui.UniformButtonWidth(136, 200, "添加"));
         var addBatchBtn = Ui.Btn("添加", double.NaN);
         addBatchBtn.HorizontalAlignment = HorizontalAlignment.Stretch;
         addBatchBtn.Click += async (_, _) => AddBatchFiles(await Pick.FilesAsync(Pick.AllFilters));
@@ -456,7 +462,7 @@ public sealed class AudioPage : UserControl
         batchCol.Children.Add(_batchMerge);
 
         var batchGrid = Ui.Row(10, (Ui.Star(), listWithGrip), (Ui.Px(batchColW), batchCol));
-        double outBtnW = L.IsEnglish ? 104 : 96;
+        double outBtnW = Ui.UniformButtonWidth(96, 148, "输出目录", "输出文件");
         _batchOut.Button.Width = outBtnW;
         _batchOut.Text = s.AudioOutputDir;
         _batchOut.Box.PlaceholderText = L.T("留空则输出到源文件同目录");
@@ -537,13 +543,13 @@ public sealed class AudioPage : UserControl
         // ---- Audio encoding params card ----
         var paramsPanel = new StackPanel { Spacing = 8 };
         paramsPanel.Children.Add(Ui.Row(8,
-            (Ui.Px(68), Ui.Label("编码器")), (Ui.Px(140), _encoder),
-            (Ui.Px(56), Ui.Label("码率")), (Ui.Px(96), _bitrate),
+            (Ui.Px(lbl), Ui.Label("编码器")), (Ui.Px(col1Ctl), _encoder),
+            (Ui.Px(subLbl), Ui.Label("码率")), (Ui.Px(bitrateW), _bitrate),
             (Ui.Auto(), Ui.Label("kbps")),
             (Ui.Star(), new Border())));
         paramsPanel.Children.Add(Ui.Row(8,
-            (Ui.Px(68), Ui.Label("采样率")), (Ui.Px(140), _sampleRate),
-            (Ui.Px(56), Ui.Label("声道")), (Ui.Px(120), _channels),
+            (Ui.Px(lbl), Ui.Label("采样率")), (Ui.Px(col1Ctl), _sampleRate),
+            (Ui.Px(subLbl), Ui.Label("声道")), (Ui.Px(channelsW), _channels),
             (Ui.Star(), _loudnorm)));
         paramsPanel.Children.Add(_custom);
 

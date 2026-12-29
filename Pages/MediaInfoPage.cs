@@ -315,6 +315,12 @@ public sealed class MediaInfoPage : UserControl
         md.AppendLine($"### {mi.FileName}");
         md.AppendLine();
 
+        double keyColW = Ui.UniformLabelWidth(98, 168, UiMetrics.HintFontSize, false,
+            "完整名称", "容器", "文件大小", "时长", "总码率", "流数量",
+            "编解码", "Profile", "码率", "大小", "分辨率", "显示宽高比", "像素宽高比",
+            "帧率", "动态范围", "像素格式", "位深", "色彩空间", "总帧数",
+            "采样率", "声道数", "语言", "标题");
+
         AddSection("General", new List<(string, string)>
         {
             ("完整名称", mi.FileName),
@@ -323,7 +329,7 @@ public sealed class MediaInfoPage : UserControl
             ("时长", ClockText(mi.Duration)),
             ("总码率", BitrateText(mi.BitRate)),
             ("流数量", mi.Streams.Count.ToString()),
-        }, plain, md);
+        }, keyColW, plain, md);
 
         foreach (var v in mi.Videos)
         {
@@ -344,7 +350,7 @@ public sealed class MediaInfoPage : UserControl
                 ("色彩空间", string.Join(" / ", new[] { v.ColorPrimaries, v.ColorTransfer, v.ColorSpace }.Where(x => !string.IsNullOrEmpty(x))) is { Length: > 0 } cs ? cs : "-"),
             };
             if (v.Frames > 0) rows.Add(("总帧数", v.Frames.ToString()));
-            AddSection($"Video #{v.Index}", rows, plain, md);
+            AddSection($"Video #{v.Index}", rows, keyColW, plain, md);
         }
 
         foreach (var a in mi.Audios)
@@ -360,7 +366,7 @@ public sealed class MediaInfoPage : UserControl
             };
             if (!string.IsNullOrEmpty(a.Language) && a.Language != "und") rows.Add(("语言", a.Language!));
             if (!string.IsNullOrEmpty(a.Title)) rows.Add(("标题", a.Title!));
-            AddSection($"Audio #{a.Index}", rows, plain, md);
+            AddSection($"Audio #{a.Index}", rows, keyColW, plain, md);
         }
 
         foreach (var s in mi.Subs)
@@ -368,7 +374,7 @@ public sealed class MediaInfoPage : UserControl
             var rows = new List<(string, string)> { ("编解码", s.Codec) };
             if (!string.IsNullOrEmpty(s.Language) && s.Language != "und") rows.Add(("语言", s.Language!));
             if (!string.IsNullOrEmpty(s.Title)) rows.Add(("标题", s.Title!));
-            AddSection($"Subtitle #{s.Index}", rows, plain, md);
+            AddSection($"Subtitle #{s.Index}", rows, keyColW, plain, md);
         }
 
         if (!string.IsNullOrWhiteSpace(mi.MediaInfoRawText))
@@ -396,7 +402,7 @@ public sealed class MediaInfoPage : UserControl
         _scroll.ChangeView(null, 0, null, true);
     }
 
-    private void AddSection(string title, List<(string Key, string Value)> rows, StringBuilder plain, StringBuilder md)
+    private void AddSection(string title, List<(string Key, string Value)> rows, double keyColW, StringBuilder plain, StringBuilder md)
     {
         plain.AppendLine($"[{title}]");
         md.AppendLine($"#### {title}");
@@ -409,7 +415,7 @@ public sealed class MediaInfoPage : UserControl
         for (int i = 0; i < rows.Count; i++)
         {
             var (k, v) = rows[i];
-            (i < half ? left : right).Children.Add(Row(k, v));
+            (i < half ? left : right).Children.Add(Row(k, v, keyColW));
             plain.AppendLine($"  {L.T(k)} : {v}");
             md.AppendLine($"| {L.T(k)} | {v.Replace("|", "\\|")} |");
         }
@@ -435,10 +441,10 @@ public sealed class MediaInfoPage : UserControl
         _sections.Children.Add(exp);
     }
 
-    private static Grid Row(string key, string value)
+    private static Grid Row(string key, string value, double keyColW)
     {
         var g = new Grid { ColumnSpacing = 10, Margin = new Thickness(0, 1, 0, 1) };
-        g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(L.IsEnglish ? 116 : 98) });
+        g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(keyColW) });
         g.ColumnDefinitions.Add(new ColumnDefinition { Width = Ui.Star() });
         var k = Ui.Hint(key);
         k.TextWrapping = TextWrapping.NoWrap;

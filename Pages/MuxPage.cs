@@ -273,7 +273,9 @@ public sealed class MuxPage : UserControl
             foreach (var f in files) AddTrackByPath(f);
         }, "拖放轨道文件");
 
-        double lbl = L.IsEnglish ? 96 : 68;
+        double lbl = Ui.UniformLabelWidth(68, 124, "语言代码", "轨道标题", "延迟(秒)", "输出", "输出格式", "显示比例", "音频策略", "输出目录");
+        double muxComboW = Ui.UniformComboWidth(110, 160, _container, _fps, _dar);
+        double batchComboW = Ui.UniformComboWidth(148, 220, _audioPolicy, _batchFormat);
         _trackMetaHint = Ui.Hint("选中一条轨道后可编辑语言、标题、延迟与默认轨");
         var trackMetaPanel = Ui.VStack(6,
             _trackMetaHint,
@@ -339,7 +341,7 @@ public sealed class MuxPage : UserControl
         batchListHost.Children.Add(batchHint);
         var batchWithGrip = Ui.VStack(0, batchListHost, grip);
 
-        double batchColW = L.IsEnglish ? 140 : 120;
+        double batchColW = Ui.UniformButtonWidth(120, 160, "添加");
         var bAdd = Ui.Btn("添加", double.NaN);
         bAdd.HorizontalAlignment = HorizontalAlignment.Stretch;
         bAdd.Click += async (_, _) => AddBatchFiles(await Pick.FilesAsync(Pick.MediaFilters));
@@ -412,11 +414,11 @@ public sealed class MuxPage : UserControl
         var muxOptionsPanel = Ui.VStack(8,
             Ui.Row(8, (Ui.Px(lbl), Ui.Label("输出")), (Ui.Star(), _outRow)),
             Ui.Row(8,
-                (Ui.Px(lbl), Ui.Label("输出格式")), (Ui.Px(110), _container),
+                (Ui.Px(lbl), Ui.Label("输出格式")), (Ui.Px(muxComboW), _container),
                 (Ui.Px(16), new Border()),
-                (Ui.Px(36), Ui.Label("FPS")), (Ui.Px(104), _fps),
+                (Ui.Px(36), Ui.Label("FPS")), (Ui.Px(muxComboW), _fps),
                 (Ui.Px(16), new Border()),
-                (Ui.Px(lbl), Ui.Label("显示比例")), (Ui.Px(104), _dar),
+                (Ui.Px(lbl), Ui.Label("显示比例")), (Ui.Px(muxComboW), _dar),
                 (Ui.Star(), new Border())),
             Ui.Row(8, (Ui.Px(lbl), new Border()), (Ui.Star(), _preferMkvMerge)));
         _muxOptionsCard = Ui.Group("输出设置", muxOptionsPanel);
@@ -425,6 +427,7 @@ public sealed class MuxPage : UserControl
         _audioPolicy.SelectionChanged += (_, _) => { st.MuxBatchAudioPolicy = _audioPolicy.SelectedItem as string ?? "复制音频流"; _statusNote = ""; UpdateSummary(); };
         _batchFormat.SelectionChanged += (_, _) => { st.MuxBatchFormat = _batchFormat.SelectedItem as string ?? "mp4"; _statusNote = ""; UpdateSummary(); };
         _batchOut.Text = s.MuxOutputDir;
+        _batchOut.Button.Width = Ui.UniformButtonWidth(96, 148, "输出目录");
         _batchOut.Box.PlaceholderText = L.T("留空则输出到源文件同目录");
         _batchOut.Button.Click += async (_, _) =>
         {
@@ -450,9 +453,9 @@ public sealed class MuxPage : UserControl
         };
         var batchOptionsPanel = Ui.VStack(8,
             Ui.Row(8,
-                (Ui.Px(lbl), Ui.Label("音频策略")), (Ui.Px(148), _audioPolicy),
+                (Ui.Px(lbl), Ui.Label("音频策略")), (Ui.Px(batchComboW), _audioPolicy),
                 (Ui.Px(16), new Border()),
-                (Ui.Px(lbl), Ui.Label("输出格式")), (Ui.Px(110), _batchFormat),
+                (Ui.Px(lbl), Ui.Label("输出格式")), (Ui.Px(batchComboW), _batchFormat),
                 (Ui.Star(), new Border())),
             Ui.Row(8, (Ui.Px(lbl), Ui.Label("输出目录")), (Ui.Star(), _batchOut)));
         _batchOptionsCard = Ui.Group("批量封装转换", batchOptionsPanel, "批量无损转换容器格式（MP4/MKV/MOV/WebM/TS/FLV）；可选将不兼容音频转为 AAC。");

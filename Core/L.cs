@@ -174,6 +174,7 @@ public static class L
         ["无损音频 (FLAC)"] = "Lossless audio (FLAC)",
         ["无音频流"] = "No audio",
         ["音频码率"] = "Audio bitrate",
+        ["范围"] = "Range",
         ["范围与字幕"] = "Range, subtitles & enhancements",
         ["时间范围"] = "Time range",
         ["帧号范围"] = "Frame range",

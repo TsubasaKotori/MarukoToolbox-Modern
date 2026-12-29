@@ -1737,6 +1737,166 @@ internal static class Program
             Assert(reacquired != null, "Mutex must be re-acquirable after primary instance disposes");
         });
 
+        Test("UiMetrics: bilingual adaptive uniform column widths prevent English clipping while keeping Chinese baselines", () =>
+        {
+            static void AssertFitsAll(double width, IEnumerable<string> keys, double chrome, string groupName, double fontSize = UiMetrics.DefaultFontSize)
+            {
+                foreach (var k in keys)
+                {
+                    var text = L.T(k);
+                    var need = UiMetrics.EstimateTextWidth(text, fontSize) + chrome;
+                    Assert(width + 0.01 >= need, $"{groupName}: '{text}' needs {need:0.0}px but got {width:0.0}px");
+                }
+            }
+
+            // SnapAndClamp preserves baseline when <= minWidth, snaps to 4px above minWidth, and caps at maxWidth.
+            AssertEq(UiMetrics.SnapAndClamp(60, 78, 132), 78.0, "Below minWidth must return minWidth");
+            AssertEq(UiMetrics.SnapAndClamp(78, 78, 132), 78.0, "Equal to minWidth must return minWidth");
+            AssertEq(UiMetrics.SnapAndClamp(78.1, 78, 132), 80.0, "Above minWidth must snap up to 4px grid");
+            AssertEq(UiMetrics.SnapAndClamp(95.0, 78, 132), 96.0, "Snap to next 4px multiple");
+            AssertEq(UiMetrics.SnapAndClamp(150.0, 78, 132), 132.0, "Clamp to maxWidth");
+
+            var videoLabels = new[]
+            {
+                "压制方案", "视频", "输出", "字幕", "压制引擎", "容器", "编码器", "速度",
+                "码率控制", "CRF", "目标码率", "目标大小", "帧率", "分辨率",
+                "音频模式", "音频码率", "范围", "画质与滤镜", "裁剪", "-vf 滤镜",
+            };
+            var fpsModes = new[] { "常用帧率", "整数帧率", "分数帧率" };
+            var engines = new[] { "FFmpeg（默认）", "HandBrake（可选）" };
+            var rateModes = new[] { "CRF / 质量", "平均码率（kbps）", "2Pass 双遍", "目标大小" };
+            var rangeModes = new[] { "帧号范围", "时间范围" };
+            var audioLabels = new[] { "输入", "输出", "输出目录", "输出文件名", "编码器", "采样率" };
+            var audioSubLabels = new[] { "码率", "声道" };
+            var audioChannels = new[] { "原样", "单声道 (1)", "立体声 (2)" };
+            var commonLabels = new[] { "音频码率", "时长限制", "起始时刻", "结束时刻", "旋转与翻转", "格式" };
+            var commonFit = new[] { "原图尺寸", "1920×1080 (黑边适配)", "1280×720 (黑边适配)" };
+            var commonClip = new[] { "无损快剪（按关键帧）", "帧精确重编码" };
+            var commonRot = new[] { "顺时针90度", "逆时针90度", "180度", "水平翻转", "垂直翻转" };
+            var muxLabels = new[] { "语言代码", "轨道标题", "延迟(秒)", "输出", "输出格式", "显示比例", "音频策略", "输出目录" };
+            var muxAudioPolicies = new[] { "复制音频流", "转为 AAC" };
+            var avsChks = new[] { "色彩调节 (eq)", "缩放 (Lanczos)", "裁剪 (Crop)", "黑边填充 (Pad)", "截取帧段 (Trim)" };
+            var avsWmPos = new[] { "右下", "右上", "左下", "左上" };
+            var avsModes = new[] { "FFmpeg 滤镜链", "VapourSynth (.vpy)", "AviSynth+ (.avs)" };
+            var settingsAppearance = new[] { L.Chinese, L.English, "跟随系统", "浅色", "深色", "每次询问", "最小化到托盘", "直接退出" };
+            var settingsPerf = new[] { "auto", "none", "d3d11va", "cuda", "qsv", "低", "普通", "较高" };
+            var settingsPost = new[] { "无动作", "打开输出目录", "播放提示音", "自动关机（30秒倒计时）", "系统休眠" };
+            var mediaInfoKeys = new[]
+            {
+                "完整名称", "容器", "文件大小", "时长", "总码率", "流数量",
+                "编解码", "Profile", "码率", "大小", "分辨率", "显示宽高比", "像素宽高比",
+                "帧率", "动态范围", "像素格式", "位深", "色彩空间", "总帧数",
+                "采样率", "声道数", "语言", "标题",
+            };
+
+            // 1) Verify Chinese mode preserves original baselines exactly.
+            L.SetLanguage(L.Chinese);
+            try
+            {
+                AssertEq(L.T("范围"), "范围");
+                AssertEq(L.T("范围与字幕"), "范围与字幕");
+
+                AssertEq(UiMetrics.LabelColumnWidth(videoLabels, 78, 132), 78.0, "ZH Video label baseline");
+                AssertEq(UiMetrics.ComboColumnWidth(fpsModes, 112, 180), 112.0, "ZH FPS mode baseline");
+                var zhPrimary = UiMetrics.ComboColumnWidth(engines.Concat(Encoders.Catalog.Select(e => e.Label)).Concat(rateModes).Concat(Cmd.VideoAudioModes), 264, 320);
+                AssertEq(zhPrimary, 264.0, "ZH Video primary combo baseline");
+                AssertEq(UiMetrics.ComboColumnWidth(rangeModes.Concat(Cmd.SubtitleModes), 180, 240), 180.0, "ZH Video range/sub baseline");
+
+                AssertEq(UiMetrics.LabelColumnWidth(audioLabels, 78, 128), 78.0, "ZH Audio label baseline");
+                AssertEq(UiMetrics.LabelColumnWidth(audioSubLabels, 56, 108), 56.0, "ZH Audio subLabel baseline");
+                AssertEq(UiMetrics.ComboColumnWidth(Cmd.AudioEncoders.Concat(new[] { "原样", "44100", "48000", "96000" }), 140, 200), 140.0, "ZH Audio col1 baseline");
+                AssertEq(UiMetrics.ComboColumnWidth(audioChannels, 120, 180), 120.0, "ZH Audio channels baseline");
+
+                AssertEq(UiMetrics.ComboColumnWidth(settingsAppearance, 168, 232), 168.0, "ZH Settings appearance baseline");
+                AssertEq(UiMetrics.ComboColumnWidth(settingsPerf, 136, 200), 136.0, "ZH Settings perf baseline");
+                AssertEq(UiMetrics.ComboColumnWidth(settingsPost, 220, 280), 220.0, "ZH Settings post-action baseline");
+            }
+            finally
+            {
+                L.SetLanguage(L.Chinese);
+            }
+
+            // 2) Verify English mode prevents clipping across every group AND fits default 1020px window inner card width (788px).
+            L.SetLanguage(L.English);
+            try
+            {
+                AssertEq(L.T("范围"), "Range");
+                AssertEq(L.T("范围与字幕"), "Range, subtitles & enhancements");
+
+                double vLbl = UiMetrics.LabelColumnWidth(videoLabels, 78, 132);
+                double vFpsMode = UiMetrics.ComboColumnWidth(fpsModes, 112, 180);
+                double vFpsValMin = Math.Max(124, UiMetrics.ComboColumnWidth(Cmd.CommonFps, 104, 152));
+                var vPrimaryItems = engines
+                    .Concat(Encoders.Catalog.Select(e => e.Label))
+                    .Concat(new[] { "x264 (H.264) 10bit (" + L.T("不推荐") + ")" })
+                    .Concat(rateModes)
+                    .Concat(Cmd.VideoAudioModes);
+                double vPrimary = UiMetrics.SnapAndClamp(Math.Max(UiMetrics.ComboColumnWidth(vPrimaryItems, 264, 320), vFpsMode + 6 + vFpsValMin), 264, 320);
+                double vSec = UiMetrics.ComboColumnWidth(Cmd.Containers.Concat(Cmd.Speeds).Concat(Cmd.Containers.Select(c => $"{c} ({L.T("不推荐")})")), 140, 184);
+                double vRange = UiMetrics.ComboColumnWidth(rangeModes.Concat(Cmd.SubtitleModes), 180, 240);
+
+                AssertFitsAll(vLbl, videoLabels, UiMetrics.LabelPadding, "EN Video labels");
+                AssertFitsAll(vFpsMode, fpsModes, UiMetrics.ComboChrome, "EN Video fpsMode");
+                AssertFitsAll(vPrimary, vPrimaryItems, UiMetrics.ComboChrome, "EN Video primary");
+                AssertFitsAll(vSec, Cmd.Containers.Concat(Cmd.Speeds), UiMetrics.ComboChrome, "EN Video secondary");
+                AssertFitsAll(vRange, rangeModes.Concat(Cmd.SubtitleModes), UiMetrics.ComboChrome, "EN Video range/sub");
+
+                double vEncRowWidth = vLbl + 8 + vPrimary + 8 + 20 + 8 + vLbl + 8 + vSec;
+                Assert(vEncRowWidth <= 788, $"EN Video encoding row ({vEncRowWidth}px) exceeds default 788px card width");
+                double vRangeRowWidth = vLbl + 8 + vRange + 8 + 60 + 6 + 106 + 8 + 80 + 6 + 106;
+                Assert(vRangeRowWidth <= 788, $"EN Video range row ({vRangeRowWidth}px) exceeds default 788px card width");
+
+                double aLbl = UiMetrics.LabelColumnWidth(audioLabels, 78, 128);
+                double aSubLbl = UiMetrics.LabelColumnWidth(audioSubLabels, 56, 108);
+                double aCol1 = UiMetrics.ComboColumnWidth(Cmd.AudioEncoders.Concat(new[] { "原样", "44100", "48000", "96000" }), 140, 200);
+                double aBr = UiMetrics.ComboColumnWidth(new[] { "64", "96", "128", "160", "192", "256", "320" }, 96, 136);
+                double aCh = UiMetrics.ComboColumnWidth(audioChannels, 120, 180);
+                AssertFitsAll(aLbl, audioLabels, UiMetrics.LabelPadding, "EN Audio labels");
+                AssertFitsAll(aSubLbl, audioSubLabels, UiMetrics.LabelPadding, "EN Audio subLabels");
+                AssertFitsAll(aCol1, Cmd.AudioEncoders.Concat(new[] { "原样", "44100", "48000", "96000" }), UiMetrics.ComboChrome, "EN Audio col1");
+                AssertFitsAll(aCh, audioChannels, UiMetrics.ComboChrome, "EN Audio channels");
+                double aParamsRow = aLbl + 8 + aCol1 + 8 + aSubLbl + 8 + aCh + 8 + 220;
+                Assert(aParamsRow <= 788, $"EN Audio params row ({aParamsRow}px) exceeds default 788px card width");
+
+                double cLbl = UiMetrics.LabelColumnWidth(commonLabels, 68, 124);
+                double cFit = UiMetrics.ComboColumnWidth(commonFit, 170, 240);
+                double cClip = UiMetrics.ComboColumnWidth(commonClip, 220, 280);
+                double cRot = UiMetrics.ComboColumnWidth(commonRot, 140, 200);
+                AssertFitsAll(cLbl, commonLabels, UiMetrics.LabelPadding, "EN Common labels");
+                AssertFitsAll(cFit, commonFit, UiMetrics.ComboChrome, "EN Common picFit");
+                AssertFitsAll(cClip, commonClip, UiMetrics.ComboChrome, "EN Common clipMode");
+                AssertFitsAll(cRot, commonRot, UiMetrics.ComboChrome, "EN Common rotMode");
+
+                double mLbl = UiMetrics.LabelColumnWidth(muxLabels, 68, 124);
+                double mBatch = UiMetrics.ComboColumnWidth(muxAudioPolicies.Concat(Cmd.RemuxContainers), 148, 220);
+                AssertFitsAll(mLbl, muxLabels, UiMetrics.LabelPadding, "EN Mux labels");
+                AssertFitsAll(mBatch, muxAudioPolicies.Concat(Cmd.RemuxContainers), UiMetrics.ComboChrome, "EN Mux batch combos");
+                double mBatchRow = mLbl + 8 + mBatch + 8 + 16 + 8 + mLbl + 8 + mBatch;
+                Assert(mBatchRow <= 788, $"EN Mux batch row ({mBatchRow}px) exceeds default 788px card width");
+
+                double avsChk = UiMetrics.CheckBoxColumnWidth(avsChks, 140, 220);
+                double avsWm = UiMetrics.ComboColumnWidth(avsWmPos, 90, 176);
+                double avsMode = UiMetrics.ComboColumnWidth(avsModes, 200, 260);
+                AssertFitsAll(avsChk, avsChks, UiMetrics.CheckBoxChrome, "EN Avs checkboxes");
+                AssertFitsAll(avsWm, avsWmPos, UiMetrics.ComboChrome, "EN Avs watermark position");
+                AssertFitsAll(avsMode, avsModes, UiMetrics.ComboChrome, "EN Avs script mode");
+
+                double sApp = UiMetrics.ComboColumnWidth(settingsAppearance, 168, 232);
+                double sPerf = UiMetrics.ComboColumnWidth(settingsPerf, 136, 200);
+                double sPost = UiMetrics.ComboColumnWidth(settingsPost, 220, 280);
+                AssertFitsAll(sApp, settingsAppearance, UiMetrics.ComboChrome, "EN Settings appearance");
+                AssertFitsAll(sPerf, settingsPerf, UiMetrics.ComboChrome, "EN Settings perf");
+                AssertFitsAll(sPost, settingsPost, UiMetrics.ComboChrome, "EN Settings post-action");
+
+                double miKey = UiMetrics.LabelColumnWidth(mediaInfoKeys, 98, 168, UiMetrics.HintFontSize);
+                AssertFitsAll(miKey, mediaInfoKeys, UiMetrics.LabelPadding, "EN MediaInfo keys", UiMetrics.HintFontSize);
+            }
+            finally
+            {
+                L.SetLanguage(L.Chinese);
+            }
+        });
+
         Console.WriteLine($"-------------------------------");
         Console.WriteLine($"Total: {_passed + _failed}, Passed: {_passed}, Failed: {_failed}");
         return _failed == 0 ? 0 : 1;

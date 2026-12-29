@@ -133,6 +133,15 @@ public sealed class CommonPage : UserControl
             return b;
         }
 
+        double lbl = Ui.UniformLabelWidth(68, 124, "音频码率", "时长限制", "起始时刻", "结束时刻", "旋转与翻转", "格式");
+        double fitLbl = Ui.UniformLabelWidth(68, 112, "画面适配");
+        double picFitW = Ui.UniformComboWidth(170, 240, _picFit);
+        double clipModeW = Ui.UniformComboWidth(220, 280, _clipMode);
+        double rotModeW = Ui.UniformComboWidth(140, 200, _rotateMode);
+        double gifMidLbl = Ui.UniformLabelWidth(40, 96, "FPS", "时长");
+        double gifWidthLbl = Ui.UniformLabelWidth(68, 108, "宽度(px)");
+        double gifFmtW = Ui.UniformComboWidth(104, 148, _gifFmt);
+
         // ---- 1. OnePic ----
         _pic.Box.TextChanged += (_, _) => st.PicImage = _pic.Text;
         _picAudio.Box.TextChanged += (_, _) => st.PicAudio = _picAudio.Text;
@@ -170,16 +179,16 @@ public sealed class CommonPage : UserControl
         var picPanel = Ui.VStack(6,
             _pic, _picAudio, _picOut,
             Ui.Row(8,
-                (Ui.Px(68), Ui.Label("音频码率")), (Ui.Px(94), _picKbps), (Ui.Auto(), Ui.Label("kbps")),
+                (Ui.Px(lbl), Ui.Label("音频码率")), (Ui.Px(94), _picKbps), (Ui.Auto(), Ui.Label("kbps")),
                 (Ui.Px(12), new Border()),
                 (Ui.Px(34), Ui.Label("FPS")), (Ui.Px(80), _picFps),
                 (Ui.Px(12), new Border()),
                 (Ui.Px(34), Ui.Label("CRF")), (Ui.Px(88), _picCrf),
                 (Ui.Star(), new Border())),
             Ui.Row(8,
-                (Ui.Px(68), Ui.Label("时长限制")), (Ui.Px(94), _picSeconds), (Ui.Auto(), Ui.Hint("0 = 跟随音频")),
+                (Ui.Px(lbl), Ui.Label("时长限制")), (Ui.Px(94), _picSeconds), (Ui.Auto(), Ui.Hint("0 = 跟随音频")),
                 (Ui.Px(12), new Border()),
-                (Ui.Px(68), Ui.Label("画面适配")), (Ui.Px(170), _picFit),
+                (Ui.Px(fitLbl), Ui.Label("画面适配")), (Ui.Px(picFitW), _picFit),
                 (Ui.Star(), new Border())),
             Ui.Row(8,
                 (Ui.Star(), _picCopyAudio),
@@ -272,11 +281,11 @@ public sealed class CommonPage : UserControl
         var clipPanel = Ui.VStack(6,
             _clipIn, _clipOut,
             Ui.Row(8,
-                (Ui.Px(68), Ui.Label("起始时刻")), (Ui.Px(106), _clipStart), (Ui.Star(), _startSlider)),
+                (Ui.Px(lbl), Ui.Label("起始时刻")), (Ui.Px(106), _clipStart), (Ui.Star(), _startSlider)),
             Ui.Row(8,
-                (Ui.Px(68), Ui.Label("结束时刻")), (Ui.Px(106), _clipEnd), (Ui.Star(), _endSlider)),
+                (Ui.Px(lbl), Ui.Label("结束时刻")), (Ui.Px(106), _clipEnd), (Ui.Star(), _endSlider)),
             Ui.Row(8,
-                (Ui.Px(220), _clipMode), (Ui.Auto(), loadPreviewBtn), (Ui.Star(), new Border()), (Ui.Auto(), clipGo)),
+                (Ui.Px(clipModeW), _clipMode), (Ui.Auto(), loadPreviewBtn), (Ui.Star(), new Border()), (Ui.Auto(), clipGo)),
             _previewGrid,
             _clipInfo);
 
@@ -322,7 +331,7 @@ public sealed class CommonPage : UserControl
         var rotPanel = Ui.VStack(6,
             _rotIn, _rotOut,
             Ui.Row(8,
-                (Ui.Px(68), Ui.Label("旋转与翻转")), (Ui.Px(140), _rotateMode),
+                (Ui.Px(lbl), Ui.Label("旋转与翻转")), (Ui.Px(rotModeW), _rotateMode),
                 (Ui.Star(), _rotateLossless),
                 (Ui.Auto(), rotGo)),
             _rotInfo);
@@ -349,23 +358,23 @@ public sealed class CommonPage : UserControl
             if (!string.IsNullOrEmpty(rawOut) && !rawOut.EndsWith('\\') && !rawOut.EndsWith('/') && !Directory.Exists(rawOut))
                 _gifOut.Text = Cmd.ChangeExt(rawOut, _gifFmt.SelectedIndex == 1 ? ".webp" : ".gif");
         };
-        _gifStart.Width = 104;
+        _gifStart.Width = gifFmtW;
         var gifGo = MakeActionBtn("生成动图");
         gifGo.Click += OnExportGif;
 
         var gifPanel = Ui.VStack(6,
             _gifIn, _gifOut,
             Ui.Row(8,
-                (Ui.Px(68), Ui.Label("格式")), (Ui.Px(104), _gifFmt),
+                (Ui.Px(lbl), Ui.Label("格式")), (Ui.Px(gifFmtW), _gifFmt),
                 (Ui.Px(12), new Border()),
-                (Ui.Px(34), Ui.Label("FPS")), (Ui.Px(84), _gifFps),
+                (Ui.Px(gifMidLbl), Ui.Label("FPS")), (Ui.Px(84), _gifFps),
                 (Ui.Px(12), new Border()),
-                (Ui.Px(68), Ui.Label("宽度(px)")), (Ui.Px(92), _gifWidth),
+                (Ui.Px(gifWidthLbl), Ui.Label("宽度(px)")), (Ui.Px(92), _gifWidth),
                 (Ui.Star(), new Border())),
             Ui.Row(8,
-                (Ui.Px(68), Ui.Label("起始时刻")), (Ui.Px(104), _gifStart),
+                (Ui.Px(lbl), Ui.Label("起始时刻")), (Ui.Px(gifFmtW), _gifStart),
                 (Ui.Px(12), new Border()),
-                (Ui.Px(40), Ui.Label("时长")), (Ui.Px(84), _gifDur), (Ui.Auto(), Ui.Hint("秒（0 = 全片）")),
+                (Ui.Px(gifMidLbl), Ui.Label("时长")), (Ui.Px(84), _gifDur), (Ui.Auto(), Ui.Hint("秒（0 = 全片）")),
                 (Ui.Star(), new Border()),
                 (Ui.Auto(), gifGo)),
             _gifInfo);
