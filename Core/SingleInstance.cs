@@ -6,6 +6,18 @@ using System.Threading;
 
 namespace MarukoToolbox.Core;
 
+public enum SingleInstanceAcquireStatus
+{
+    Acquired,
+    AlreadyRunning,
+    Failed,
+}
+
+public readonly record struct SingleInstanceAcquireResult(
+    SingleInstanceAcquireStatus Status,
+    SingleInstance? Instance,
+    string? ErrorMessage = null);
+
 /// <summary>
 /// Per-user single-instance guard with an auto-reset named event so re-launching the app
 /// brings the existing (or tray-hidden) window to the front instead of spawning duplicate
@@ -56,41 +68,61 @@ public sealed class SingleInstance : IDisposable
 
     /// <summary>
     /// Attempts to claim the single-instance mutex for the current Windows session.
-    /// Returns <see langword="null"/> when another instance already owns the mutex.
+    /// Returns <see langword="null"/> when another instance already owns the mutex or acquisition fails.
     /// </summary>
     public static SingleInstance? TryAcquire(
+        string mutexName = DefaultMutexName,
+        string activateEventName = DefaultActivateEventName) =>
+        TryAcquireDetailed(mutexName, activateEventName).Instance;
+
+    /// <summary>
+    /// Attempts to claim the single-instance mutex for the current Windows session,
+    /// distinguishing an active duplicate instance from unexpected OS/ACL failures.
+    /// </summary>
+    public static SingleInstanceAcquireResult TryAcquireDetailed(
         string mutexName = DefaultMutexName,
         string activateEventName = DefaultActivateEventName)
     {
         Mutex? mutex = null;
+        bool ownsMutex = false;
         try
         {
             mutex = new Mutex(initiallyOwned: true, name: mutexName, out bool createdNew);
-            if (!createdNew)
+            if (createdNew)
             {
-                bool acquired = false;
+                ownsMutex = true;
+            }
+            else
+            {
                 try
                 {
-                    acquired = mutex.WaitOne(0);
+                    ownsMutex = mutex.WaitOne(0);
                 }
                 catch (AbandonedMutexException)
                 {
-                    acquired = true;
+                    ownsMutex = true;
                 }
-                if (!acquired)
+                if (!ownsMutex)
                 {
                     mutex.Dispose();
-                    return null;
+                    return new SingleInstanceAcquireResult(SingleInstanceAcquireStatus.AlreadyRunning, null);
                 }
             }
 
             var activateEvent = new EventWaitHandle(false, EventResetMode.AutoReset, activateEventName);
-            return new SingleInstance(mutex, activateEvent);
+            return new SingleInstanceAcquireResult(SingleInstanceAcquireStatus.Acquired, new SingleInstance(mutex, activateEvent));
         }
-        catch
+        catch (Exception ex)
         {
-            try { mutex?.Dispose(); } catch { }
-            return null;
+            if (mutex != null)
+            {
+                if (ownsMutex)
+                {
+                    try { mutex.ReleaseMutex(); } catch { }
+                }
+                try { mutex.Dispose(); } catch { }
+            }
+            return new SingleInstanceAcquireResult(SingleInstanceAcquireStatus.Failed, null, ex.Message);
         }
     }
 

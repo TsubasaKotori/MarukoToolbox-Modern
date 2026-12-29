@@ -1499,20 +1499,41 @@ internal static class Program
 
         Test("P1 audit fixes: Cmd, FilterBuilder, TaskQueue, ToolDownloader, AppSettings, and MediaInfo i18n", () =>
         {
-            // 1) AppSettings rapid concurrent Save() + FlushPendingSaves()
-            var lastSettings = new AppSettings { CloseBehavior = AppSettings.CloseBehaviorMinimizeToTray };
-            System.Threading.Tasks.Parallel.For(0, 8, i =>
+            // 1) AppSettings rapid concurrent Save() + FlushPendingSaves() (isolated temp path, never touches real user settings.json)
+            var settingsTempDir = Path.Combine(Path.GetTempPath(), "maruko-settings-test-" + Guid.NewGuid().ToString("N")[..8]);
+            var settingsTempFile = Path.Combine(settingsTempDir, "settings.json");
+            var prevOverride = AppSettings.FilePathOverride;
+            try
             {
-                var s = new AppSettings
+                AppSettings.FilePathOverride = settingsTempFile;
+                var lastSettings = new AppSettings
                 {
-                    CloseBehavior = i % 2 == 0 ? AppSettings.CloseBehaviorExit : AppSettings.CloseBehaviorMinimizeToTray,
-                    MaxConcurrentJobs = (i % 4) + 1,
+                    CloseBehavior = AppSettings.CloseBehaviorMinimizeToTray,
+                    MaxConcurrentJobs = 3,
                 };
-                s.Save();
-            });
-            lastSettings.Save();
-            AppSettings.FlushPendingSaves();
-            Assert(File.Exists(AppSettings.FilePath), "AppSettings file must exist after FlushPendingSaves");
+                System.Threading.Tasks.Parallel.For(0, 8, i =>
+                {
+                    var s = new AppSettings
+                    {
+                        CloseBehavior = i % 2 == 0 ? AppSettings.CloseBehaviorExit : AppSettings.CloseBehaviorMinimizeToTray,
+                        MaxConcurrentJobs = (i % 4) + 1,
+                    };
+                    s.Save();
+                });
+                lastSettings.Save();
+                AppSettings.FlushPendingSaves();
+                Assert(File.Exists(settingsTempFile), "Isolated AppSettings file must exist after FlushPendingSaves");
+                AssertEq(AppSettings.FilePath, settingsTempFile, "AppSettings.FilePath must honor FilePathOverride");
+                var loaded = AppSettings.Load();
+                AssertEq(loaded.CloseBehavior, AppSettings.CloseBehaviorMinimizeToTray, "Loaded CloseBehavior must match final save");
+                AssertEq(loaded.MaxConcurrentJobs, 3, "Loaded MaxConcurrentJobs must match final save");
+            }
+            finally
+            {
+                AppSettings.FlushPendingSaves();
+                AppSettings.FilePathOverride = prevOverride;
+                try { if (Directory.Exists(settingsTempDir)) Directory.Delete(settingsTempDir, true); } catch { }
+            }
 
             // 2) MkvMergeTracks explicit ContainerTrackId (including 0) vs default -1
             var mkvArgs = Cmd.MkvMergeTracks(new[]
@@ -1735,6 +1756,133 @@ internal static class Program
 
             using var reacquired = SingleInstance.TryAcquire(mutexName, eventName);
             Assert(reacquired != null, "Mutex must be re-acquirable after primary instance disposes");
+        });
+
+        Test("P1 audit phase 2: ReadBoundedAsync drain, DownloadFfmpegAsync invalid URL, TryAcquireDetailed, IsRawVideoExtension", () =>
+        {
+            // 1) ToolDownloader.ReadBoundedAsync drains reader to EOF when onOverflow == null
+            var payload = new string('x', 10000);
+            using (var ms = new MemoryStream(System.Text.Encoding.UTF8.GetBytes(payload)))
+            using (var reader = new StreamReader(ms, System.Text.Encoding.UTF8))
+            {
+                var res = ToolDownloader.ReadBoundedAsync(reader, maxChars: 128, onOverflow: null).GetAwaiter().GetResult();
+                Assert(res.Truncated, "ReadBoundedAsync must mark Truncated=true when output exceeds maxChars");
+                AssertEq(res.Text.Length, 128, "ReadBoundedAsync must cap retained Text length at maxChars");
+                AssertEq(res.Text, new string('x', 128), "ReadBoundedAsync retained prefix mismatch");
+                AssertEq(reader.ReadToEnd(), "", "ReadBoundedAsync with onOverflow=null must drain stream to EOF");
+            }
+
+            // onOverflow != null invokes callback and stops early
+            int overflowHits = 0;
+            using (var ms = new MemoryStream(System.Text.Encoding.UTF8.GetBytes(payload)))
+            using (var reader = new StreamReader(ms, System.Text.Encoding.UTF8))
+            {
+                var res = ToolDownloader.ReadBoundedAsync(reader, maxChars: 128, onOverflow: () => overflowHits++).GetAwaiter().GetResult();
+                Assert(res.Truncated, "onOverflow path must mark Truncated=true");
+                AssertEq(res.Text.Length, 128, "onOverflow path must cap retained Text length");
+                AssertEq(overflowHits, 1, "onOverflow callback must fire once");
+            }
+
+            // 2) ToolDownloader.DownloadFfmpegAsync rejects plain http:// custom mirror, clears busy slot, raises DownloadFinished
+            (string Component, bool Succeeded, bool Cancelled, string? Error)? finishedEvent = null;
+            void OnFinished(string comp, bool ok, bool cancelled, string? err) => finishedEvent = (comp, ok, cancelled, err);
+            ToolDownloader.DownloadFinished += OnFinished;
+            try
+            {
+                bool threw = false;
+                try
+                {
+                    ToolDownloader.DownloadFfmpegAsync(
+                        onProgress: null,
+                        ct: System.Threading.CancellationToken.None,
+                        source: ToolDownloader.FfmpegSourceCustom,
+                        customUrl: "http://mirror.example.com/ffmpeg.zip").GetAwaiter().GetResult();
+                }
+                catch (InvalidOperationException)
+                {
+                    threw = true;
+                }
+                Assert(threw, "DownloadFfmpegAsync must throw InvalidOperationException for http:// custom mirror");
+                Assert(!ToolDownloader.IsDownloading, "DownloadFfmpegAsync must release busy slot after URL validation failure");
+                Assert(finishedEvent.HasValue, "DownloadFfmpegAsync must raise DownloadFinished on URL validation failure");
+                AssertEq(finishedEvent!.Value.Component, "ffmpeg", "DownloadFinished component");
+                Assert(!finishedEvent.Value.Succeeded, "DownloadFinished succeeded must be false");
+                Assert(!finishedEvent.Value.Cancelled, "DownloadFinished cancelled must be false");
+                Assert(!string.IsNullOrWhiteSpace(finishedEvent.Value.Error), "DownloadFinished errorMessage must be non-empty");
+            }
+            finally
+            {
+                ToolDownloader.DownloadFinished -= OnFinished;
+            }
+
+            // 3) SingleInstance.TryAcquireDetailed distinguishes Acquired, AlreadyRunning, and Failed
+            var suffix = Guid.NewGuid().ToString("N");
+            var mutexName = $"Local\\MarukoToolboxTest_DetMutex_{suffix}";
+            var eventName = $"Local\\MarukoToolboxTest_DetEvt_{suffix}";
+            var firstRes = SingleInstance.TryAcquireDetailed(mutexName, eventName);
+            try
+            {
+                AssertEq(firstRes.Status, SingleInstanceAcquireStatus.Acquired, "First TryAcquireDetailed must return Acquired");
+                Assert(firstRes.Instance != null, "Acquired result must hold Instance");
+
+                var secondRes = System.Threading.Tasks.Task.Run(() => SingleInstance.TryAcquireDetailed(mutexName, eventName)).GetAwaiter().GetResult();
+                try
+                {
+                    AssertEq(secondRes.Status, SingleInstanceAcquireStatus.AlreadyRunning, "Second TryAcquireDetailed must return AlreadyRunning");
+                    Assert(secondRes.Instance == null, "AlreadyRunning result must not hold Instance");
+                }
+                finally
+                {
+                    secondRes.Instance?.Dispose();
+                }
+            }
+            finally
+            {
+                firstRes.Instance?.Dispose();
+            }
+
+            var badMutexName = $@"Local\maruko\invalid\mutex_{suffix}";
+            var failedRes = SingleInstance.TryAcquireDetailed(badMutexName, eventName);
+            try
+            {
+                AssertEq(failedRes.Status, SingleInstanceAcquireStatus.Failed, "Invalid mutex namespace path must return Failed");
+                Assert(failedRes.Instance == null, "Failed result must not hold Instance");
+                Assert(!string.IsNullOrWhiteSpace(failedRes.ErrorMessage), "Failed result must populate ErrorMessage");
+            }
+            finally
+            {
+                failedRes.Instance?.Dispose();
+            }
+
+            // EventWaitHandle failure after owning mutex must release mutex cleanly and return Failed
+            var rollbackMutex = $"Local\\MarukoToolboxTest_RollbackMutex_{suffix}";
+            var badEventName = $@"Local\maruko\invalid\event_{suffix}";
+            var rollbackRes = SingleInstance.TryAcquireDetailed(rollbackMutex, badEventName);
+            try
+            {
+                AssertEq(rollbackRes.Status, SingleInstanceAcquireStatus.Failed, "Invalid event namespace path after mutex acquire must return Failed");
+                Assert(rollbackRes.Instance == null, "Rollback Failed result must not hold Instance");
+                Assert(!string.IsNullOrWhiteSpace(rollbackRes.ErrorMessage), "Rollback Failed result must populate ErrorMessage");
+            }
+            finally
+            {
+                rollbackRes.Instance?.Dispose();
+            }
+            var afterRollback = System.Threading.Tasks.Task.Run(() => SingleInstance.TryAcquireDetailed(rollbackMutex, eventName)).GetAwaiter().GetResult();
+            try
+            {
+                AssertEq(afterRollback.Status, SingleInstanceAcquireStatus.Acquired, "Mutex must be released cleanly when EventWaitHandle creation fails");
+            }
+            finally
+            {
+                afterRollback.Instance?.Dispose();
+            }
+
+            // 4) Cmd.IsRawVideoExtension positive and negative cases
+            foreach (var raw in new[] { "a.h264", @"C:\v\track.264", "b.avc", "c.hevc", "d.265", "e.h265", "f.ivf", "g.av1", "h.vp9", "i.m2v", "j.m4v", "UPPER.H264" })
+                Assert(Cmd.IsRawVideoExtension(raw), $"Expected raw video extension: {raw}");
+            foreach (var nonRaw in new string?[] { "a.mp4", "b.mkv", "c.mov", "d.avi", "e.ts", "f.webm", "noext", "", "   ", null })
+                Assert(!Cmd.IsRawVideoExtension(nonRaw), $"Expected non-raw video extension: '{nonRaw}'");
         });
 
         Test("UiMetrics: bilingual adaptive uniform column widths prevent English clipping while keeping Chinese baselines", () =>

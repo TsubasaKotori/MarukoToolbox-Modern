@@ -1701,6 +1701,7 @@ public sealed class VideoPage : UserControl
         UpdateOutputExtension();
         UpdatePresetBarVisuals();
         UpdateSummary();
+        SchedulePersist();
     }
 
     private async void OnSavePreset(object sender, RoutedEventArgs e)
@@ -1777,6 +1778,7 @@ public sealed class VideoPage : UserControl
         _lastAppliedPreset = _activePreset;
         App.Settings.LastPresetName = _activePreset.Name;
         UpdatePresetBarVisuals();
+        SchedulePersist();
     }
 
     private async void OnDeletePreset(object sender, RoutedEventArgs e)

@@ -50,7 +50,6 @@ public sealed class ComponentsPanel : UserControl
     private readonly TextBlock _info = Ui.Hint("");
 
     private bool _downloading;
-    private CancellationTokenSource? _dlCts;
     private ComponentRow? _activeRow;
     private bool _subscribed;
     private bool _unloaded;
@@ -177,7 +176,7 @@ public sealed class ComponentsPanel : UserControl
     {
         DispatcherQueue.TryEnqueue(() =>
         {
-            if (_unloaded) return;
+            if (_unloaded || !ToolDownloader.IsDownloading) return;
             var row = RowForKey(component);
             if (row == null) return;
             if (!_downloading || !ReferenceEquals(_activeRow, row))
@@ -218,7 +217,8 @@ public sealed class ComponentsPanel : UserControl
             {
                 SetInfo(L.T("失败") + ": " + errorMsg);
             }
-            _ = RefreshStatusAsync(rescanTools: true);
+            // ComponentInstalledCommit already updated App.Settings and ran Tools.Refresh before DownloadFinished fired.
+            RefreshStatus();
         });
     }
 
@@ -380,9 +380,9 @@ public sealed class ComponentsPanel : UserControl
     {
         var menu = new MenuFlyout();
         menu.Items.Add(MenuItem(L.T("gyan.dev · release essentials（推荐）"), "\uE896",
-            () => _ = DownloadFfmpegFromAsync(ToolDownloader.FfmpegSourceGyan, null)));
+            () => DownloadFfmpegFromAsync(ToolDownloader.FfmpegSourceGyan, null)));
         menu.Items.Add(MenuItem(L.T("BtbN GitHub · GPL 全功能构建"), "\uE896",
-            () => _ = DownloadFfmpegFromAsync(ToolDownloader.FfmpegSourceBtbN, null)));
+            () => DownloadFfmpegFromAsync(ToolDownloader.FfmpegSourceBtbN, null)));
         menu.Items.Add(new MenuFlyoutSeparator());
         menu.Items.Add(MenuItem(L.T("自定义镜像地址…"), "\uE70F", () => _ = CustomMirrorAsync()));
         return menu;
@@ -427,6 +427,7 @@ public sealed class ComponentsPanel : UserControl
             case Part.MediaInfo:
                 if (string.Equals(v, s.MediaInfoPath, StringComparison.OrdinalIgnoreCase)) return;
                 s.MediaInfoPath = v;
+                MediaInfoNative.Unload();
                 break;
             case Part.HandBrake:
                 if (string.Equals(v, s.HandBrakePath, StringComparison.OrdinalIgnoreCase)) return;
@@ -673,20 +674,17 @@ public sealed class ComponentsPanel : UserControl
         if (_downloading || ToolDownloader.IsDownloading)
         {
             if (ReferenceEquals(row, _activeRow) || ReferenceEquals(row, RowForKey(ToolDownloader.ActiveComponent)))
-            {
                 ToolDownloader.CancelActiveDownload();
-                try { _dlCts?.Cancel(); } catch { /* ignore */ }
-            }
             return;
         }
 
         // FFmpeg: the source menu opens automatically via Button.Flyout.
         if (row.Kind == Part.Ffmpeg) return;
 
-        _ = RunDownloadAsync(row);
+        StartDownload(row);
     }
 
-    private async Task DownloadFfmpegFromAsync(string source, string? customUrl)
+    private void DownloadFfmpegFromAsync(string source, string? customUrl)
     {
         if (_downloading) return;
 
@@ -696,7 +694,7 @@ public sealed class ComponentsPanel : UserControl
         if (customUrl != null) s.FfmpegMirrorUrl = customUrl;
         if (changed) s.Save();
 
-        await RunDownloadAsync(_ffmpeg, source, customUrl);
+        StartDownload(_ffmpeg, source, customUrl);
     }
 
     private async Task CustomMirrorAsync()
@@ -710,10 +708,10 @@ public sealed class ComponentsPanel : UserControl
             Ui.ShowError(L.T("下载地址无效（自定义镜像仅支持 https）。"));
             return;
         }
-        await DownloadFfmpegFromAsync(ToolDownloader.FfmpegSourceCustom, url);
+        DownloadFfmpegFromAsync(ToolDownloader.FfmpegSourceCustom, url);
     }
 
-    private async Task RunDownloadAsync(ComponentRow row, string? source = null, string? customUrl = null)
+    private void StartDownload(ComponentRow row, string? source = null, string? customUrl = null)
     {
         if (_downloading) return;
         if (ToolDownloader.IsDownloading)
@@ -726,9 +724,6 @@ public sealed class ComponentsPanel : UserControl
 
         _downloading = true;
         _activeRow = row;
-        _dlCts?.Dispose();
-        _dlCts = new CancellationTokenSource();
-        var ct = _dlCts.Token;
 
         btn.Content = L.T("取消下载");
         if (ReferenceEquals(row, _ffmpeg)) btn.Flyout = null; // active button becomes a plain cancel button
@@ -740,60 +735,87 @@ public sealed class ComponentsPanel : UserControl
         row.Subtitle.Text = L.T("正在准备下载…");
         SetInfo("");
 
+        // Run detached via a static method holding only a WeakReference to the panel so navigating
+        // away lets the discarded page be collected while the download continues in the background.
+        _ = RunDownloadDetachedAsync(row.Kind, source, customUrl, new WeakReference<ComponentsPanel>(this), DispatcherQueue);
+    }
+
+    private void HandleDownloadStartFailure(Part kind, string errorMsg)
+    {
+        var row = kind switch
+        {
+            Part.Ffmpeg => _ffmpeg,
+            Part.MkvToolNix => _mkv,
+            Part.MediaInfo => _mediaInfo,
+            Part.HandBrake => _handBrake,
+            _ => null,
+        };
+        if (ReferenceEquals(_activeRow, row))
+        {
+            _downloading = false;
+            _activeRow = null;
+            if (row?.Download is { } btn && ReferenceEquals(row, _ffmpeg))
+                btn.Flyout = _ffmpegSourceMenu;
+            if (row != null)
+                row.Progress.Visibility = Visibility.Collapsed;
+        }
+
+        if (ToolDownloader.IsDownloading)
+        {
+            SyncActiveDownloadFromGlobal();
+        }
+        else
+        {
+            _downloading = false;
+            _activeRow = null;
+            _ffmpeg.Download!.Flyout = _ffmpegSourceMenu;
+            foreach (var r in _allRows) r.Progress.Visibility = Visibility.Collapsed;
+            SetBusyState(null);
+            RefreshStatus();
+        }
+
+        if (!string.IsNullOrWhiteSpace(errorMsg))
+            SetInfo(L.T("失败") + ": " + errorMsg);
+    }
+
+    private static async Task RunDownloadDetachedAsync(
+        Part kind,
+        string? source,
+        string? customUrl,
+        WeakReference<ComponentsPanel> ownerRef,
+        Microsoft.UI.Dispatching.DispatcherQueue dispatcher)
+    {
         try
         {
-            switch (row.Kind)
+            switch (kind)
             {
                 case Part.Ffmpeg:
-                {
-                    var exe = await ToolDownloader.DownloadFfmpegAsync(null, ct, source, customUrl);
-                    App.Settings.FfmpegPath = exe;
-                    App.Settings.FfprobePath = null;
+                    await ToolDownloader.DownloadFfmpegAsync(null, CancellationToken.None, source, customUrl).ConfigureAwait(false);
                     break;
-                }
                 case Part.MkvToolNix:
-                {
-                    var exe = await ToolDownloader.DownloadMkvToolNixAsync(null, ct);
-                    App.Settings.MkvMergePath = exe;
-                    App.Settings.MkvExtractPath = null;
+                    await ToolDownloader.DownloadMkvToolNixAsync(null, CancellationToken.None).ConfigureAwait(false);
                     break;
-                }
                 case Part.MediaInfo:
-                {
-                    var dll = await ToolDownloader.DownloadMediaInfoAsync(null, ct);
-                    App.Settings.MediaInfoPath = dll;
+                    await ToolDownloader.DownloadMediaInfoAsync(null, CancellationToken.None).ConfigureAwait(false);
                     break;
-                }
                 case Part.HandBrake:
-                {
-                    var exe = await ToolDownloader.DownloadHandBrakeAsync(null, ct);
-                    App.Settings.HandBrakePath = exe;
-                    break;
-                }
-                default:
+                    await ToolDownloader.DownloadHandBrakeAsync(null, CancellationToken.None).ConfigureAwait(false);
                     break;
             }
-
-            App.Settings.Save();
-            await Task.Run(() => Tools.Refresh(App.Settings));
-            App.Window?.RefreshFfmpegBanner();
-            if (row.Kind == Part.Ffmpeg) _ = Encoders.ScanAsync(force: true);
         }
-        catch (OperationCanceledException) { }
-        catch { }
-        finally
+        catch (OperationCanceledException)
         {
-            _dlCts?.Dispose();
-            _dlCts = null;
-            if (!_unloaded)
+            // Cancelled downloads that acquired a slot are finalized via ToolDownloader.DownloadFinished.
+        }
+        catch (Exception ex)
+        {
+            // Covers rejections before AcquireDownloadSlot succeeds (e.g., busy slot), where DownloadFinished does not fire.
+            var msg = ex.Message;
+            dispatcher.TryEnqueue(() =>
             {
-                _downloading = false;
-                _activeRow = null;
-                if (ReferenceEquals(row, _ffmpeg)) btn.Flyout = _ffmpegSourceMenu;
-                row.Progress.Visibility = Visibility.Collapsed;
-                SetBusyState(null);
-                RefreshStatus();
-            }
+                if (ownerRef.TryGetTarget(out var panel) && !panel._unloaded)
+                    panel.HandleDownloadStartFailure(kind, msg);
+            });
         }
     }
 

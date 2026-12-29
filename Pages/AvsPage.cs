@@ -66,6 +66,8 @@ public sealed class AvsPage : UserControl
 
     private bool _manualEdit;
     private bool _updatingScript;
+    private bool _settingAutoOut;
+    private string? _autoSuggestedOut;
     private string? _lastBeforePng;
     private string? _lastAfterPng;
 
@@ -113,7 +115,7 @@ public sealed class AvsPage : UserControl
             if (p != null)
             {
                 _video.Text = p;
-                _out.Text = Cmd.OutputIn(p, "_filtered", ".mp4", "");
+                SetAutoSuggestedOutput(Cmd.OutputIn(p, "_filtered", ".mp4", ""));
                 RefreshGeneratedScript();
             }
         };
@@ -140,7 +142,7 @@ public sealed class AvsPage : UserControl
             if (vid != null)
             {
                 _video.Text = vid;
-                _out.Text = Cmd.OutputIn(vid, "_filtered", ".mp4", "");
+                SetAutoSuggestedOutput(Cmd.OutputIn(vid, "_filtered", ".mp4", ""));
                 RefreshGeneratedScript();
             }
         }, "拖放视频文件");
@@ -164,7 +166,7 @@ public sealed class AvsPage : UserControl
             else
             {
                 _video.Text = first;
-                _out.Text = Cmd.OutputIn(first, "_filtered", ".mp4", "");
+                SetAutoSuggestedOutput(Cmd.OutputIn(first, "_filtered", ".mp4", ""));
             }
             RefreshGeneratedScript();
         });
@@ -179,7 +181,11 @@ public sealed class AvsPage : UserControl
         _video.Box.TextChanged += (_, _) => { fs.VideoPath = _video.Text; RefreshGeneratedScript(); };
         _sub.Box.TextChanged += (_, _) => { fs.SubtitlePath = _sub.Text; RefreshGeneratedScript(); };
         _watermark.Box.TextChanged += (_, _) => { fs.WatermarkPath = _watermark.Text; RefreshGeneratedScript(); };
-        _out.Box.TextChanged += (_, _) => st.FilterOutput = _out.Text;
+        _out.Box.TextChanged += (_, _) =>
+        {
+            if (!_settingAutoOut) _autoSuggestedOut = null;
+            st.FilterOutput = _out.Text;
+        };
         _wmPos.SelectionChanged += (_, _) => { fs.WatermarkPosition = _wmPos.SelectedItem as string ?? "右下"; RefreshGeneratedScript(); };
         _modeBox.SelectionChanged += (_, _) =>
         {
@@ -265,9 +271,21 @@ public sealed class AvsPage : UserControl
         var sendVideoBtn = Ui.Btn("发送到视频页", 112);
         sendVideoBtn.Click += OnSendToVideo;
         var encAudioBtn = Ui.Btn("压制音频", 92);
-        encAudioBtn.Click += (_, _) => StartEncode(audioOnly: true);
+        encAudioBtn.Click += async (_, _) =>
+        {
+            if (!encAudioBtn.IsEnabled) return;
+            encAudioBtn.IsEnabled = false;
+            try { await StartEncodeAsync(audioOnly: true); }
+            finally { encAudioBtn.IsEnabled = true; }
+        };
         var encBtn = Ui.AccentBtn("压制", 104);
-        encBtn.Click += (_, _) => StartEncode(audioOnly: false);
+        encBtn.Click += async (_, _) =>
+        {
+            if (!encBtn.IsEnabled) return;
+            encBtn.IsEnabled = false;
+            try { await StartEncodeAsync(audioOnly: false); }
+            finally { encBtn.IsEnabled = true; }
+        };
 
         var clearFilesBtn = Ui.ClearBtn();
         clearFilesBtn.Click += (_, _) =>
@@ -548,19 +566,66 @@ public sealed class AvsPage : UserControl
         App.Window?.SelectTab("video");
     }
 
-    private void StartEncode(bool audioOnly)
+    private void SetAutoSuggestedOutput(string path)
+    {
+        _autoSuggestedOut = path;
+        _settingAutoOut = true;
+        try { _out.Text = path; }
+        finally { _settingAutoOut = false; }
+    }
+
+    private bool IsAutoVideoOutput(string? videoPath, string normalizedOut)
+    {
+        if (string.IsNullOrEmpty(normalizedOut)) return false;
+        if (!string.IsNullOrEmpty(_autoSuggestedOut) &&
+            string.Equals(normalizedOut, Cmd.NormalizePath(_autoSuggestedOut), StringComparison.OrdinalIgnoreCase))
+            return true;
+        if (string.IsNullOrWhiteSpace(videoPath)) return false;
+        try
+        {
+            var fullOut = Path.GetFullPath(normalizedOut);
+            var defaultOut = Cmd.OutputIn(videoPath, "_filtered", ".mp4", "");
+            if (string.Equals(fullOut, Path.GetFullPath(defaultOut), StringComparison.OrdinalIgnoreCase))
+                return true;
+            var baseDir = Path.GetDirectoryName(videoPath) ?? ".";
+            var baseDefault = Path.Combine(baseDir, Path.GetFileNameWithoutExtension(videoPath) + "_filtered.mp4");
+            if (string.Equals(fullOut, Path.GetFullPath(baseDefault), StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+        catch { }
+        return false;
+    }
+
+    private static bool IsExplicitVideoContainerExtension(string path) =>
+        Path.GetExtension(path).ToLowerInvariant() is ".mp4" or ".mkv" or ".mov" or ".avi" or ".flv" or ".ts";
+
+    private async Task StartEncodeAsync(bool audioOnly)
     {
         var fs = CaptureSpec();
         if (!Ui.CheckFfmpegAvailable()) return;
         var defaultSuffix = audioOnly ? "_audio" : "_filtered";
         var defaultExt = audioOnly ? ".m4a" : ".mp4";
+        var normOut = Cmd.NormalizePath(_out.Text);
+        var normVideo = Cmd.NormalizePath(fs.VideoPath);
+        bool isAutoVideoOut = IsAutoVideoOutput(normVideo, normOut);
+        string rawOutForResolve = audioOnly && isAutoVideoOut ? "" : _out.Text;
 
         if (_modeBox.SelectedIndex == 0)
         {
-            bool explicitFileOut = Ui.IsExplicitFileOutputText(_out.Text);
-            if (!Ui.TryResolveAndValidateIoPaths(fs.VideoPath, _out.Text, defaultSuffix, defaultExt, out var videoPath, out var output, "视频", "输出")) return;
-            if (explicitFileOut && !string.Equals(Cmd.NormalizePath(_out.Text), output, StringComparison.OrdinalIgnoreCase))
+            bool explicitFileOut = Ui.IsExplicitFileOutputText(rawOutForResolve);
+            if (!Ui.TryResolveAndValidateIoPaths(fs.VideoPath, rawOutForResolve, defaultSuffix, defaultExt, out var videoPath, out var output, "视频", "输出")) return;
+            if (audioOnly && !isAutoVideoOut && IsExplicitVideoContainerExtension(output))
+            {
+                var (proceed, _, chosenOut) = await Ui.ResolveFormatExtensionMismatchAsync(
+                    "m4a", ".m4a", output, new[] { "m4a" }, videoPath, "_audio", new[] { videoPath }, isAudioEncoder: false);
+                if (!proceed) return;
+                output = chosenOut;
+                _out.Text = chosenOut;
+            }
+            else if (explicitFileOut && !string.Equals(Cmd.NormalizePath(rawOutForResolve), output, StringComparison.OrdinalIgnoreCase))
+            {
                 _out.Text = output;
+            }
             fs.VideoPath = videoPath;
 
             // Snapshot FilterSpec so modifying the page while this job is Pending never mutates the queued encode.
@@ -627,11 +692,11 @@ public sealed class AvsPage : UserControl
 
         if (_modeBox.SelectedIndex == 2)
         {
-            bool explicitFileOut = Ui.IsExplicitFileOutputText(_out.Text);
-            var videoPath = Cmd.NormalizePath(fs.VideoPath);
+            bool explicitFileOut = Ui.IsExplicitFileOutputText(rawOutForResolve);
+            var videoPath = normVideo;
             string? defaultSrc = !string.IsNullOrEmpty(videoPath) && File.Exists(videoPath) ? videoPath : null;
             var avoid = !string.IsNullOrEmpty(videoPath) ? new[] { videoPath } : Array.Empty<string>();
-            var outRes = Cmd.ResolveOutputFile(_out.Text, defaultSrc, defaultSuffix, defaultExt, avoid,
+            var outRes = Cmd.ResolveOutputFile(rawOutForResolve, defaultSrc, defaultSuffix, defaultExt, avoid,
                 TaskQueue.Current.GetReservedOutputPaths());
             if (!outRes.Ok)
             {
@@ -639,8 +704,18 @@ public sealed class AvsPage : UserControl
                 return;
             }
             var output = outRes.Path;
-            if (explicitFileOut && !string.Equals(Cmd.NormalizePath(_out.Text), output, StringComparison.OrdinalIgnoreCase))
+            if (audioOnly && !isAutoVideoOut && IsExplicitVideoContainerExtension(output))
+            {
+                var (proceed, _, chosenOut) = await Ui.ResolveFormatExtensionMismatchAsync(
+                    "m4a", ".m4a", output, new[] { "m4a" }, defaultSrc ?? output, "_audio", avoid, isAudioEncoder: false);
+                if (!proceed) return;
+                output = chosenOut;
+                _out.Text = chosenOut;
+            }
+            else if (explicitFileOut && !string.Equals(Cmd.NormalizePath(rawOutForResolve), output, StringComparison.OrdinalIgnoreCase))
+            {
                 _out.Text = output;
+            }
             var scriptText = string.IsNullOrWhiteSpace(_script.Text) ? FilterBuilder.BuildAviSynthPlusScript(fs) : _script.Text;
             bool isWebm = Cmd.IsWebmOutput(output);
 

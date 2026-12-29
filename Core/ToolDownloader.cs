@@ -60,6 +60,12 @@ public static class ToolDownloader
     /// <summary>Raised when the active download ends: (component, succeeded, cancelled, errorMessage).</summary>
     public static event Action<string, bool, bool, string?>? DownloadFinished;
 
+    /// <summary>
+    /// Optional app-layer commit hook invoked on a background thread after extraction/verification succeeds
+    /// and while the download slot is still held, before <see cref="DownloadFinished"/> is raised.
+    /// </summary>
+    public static Action<string, string>? ComponentInstalledCommit { get; set; }
+
     /// <summary>Cancels any in-flight component download (called during application shutdown or UI cancel).</summary>
     public static void CancelActiveDownload()
     {
@@ -302,8 +308,6 @@ public static class ToolDownloader
         string? customUrl = null)
     {
         const string component = "ffmpeg";
-        var url = ResolveFfmpegUrl(source, customUrl);
-        var shaUrl = ResolveFfmpegSha256Url(source);
         CancellationTokenSource? linkedCts = null;
         string? tempZip = null;
         bool succeeded = false;
@@ -313,6 +317,8 @@ public static class ToolDownloader
         try
         {
             ct = AcquireDownloadSlot(component, ct, out linkedCts);
+            var url = ResolveFfmpegUrl(source, customUrl);
+            var shaUrl = ResolveFfmpegSha256Url(source);
             tempZip = AppPaths.NewTempFile("ffmpeg-dl", ".zip");
             var targetBin = FfmpegManagedBinDir;
             Directory.CreateDirectory(targetBin);
@@ -367,6 +373,7 @@ public static class ToolDownloader
             if (!File.Exists(ffmpegExe))
                 throw new InvalidOperationException(L.T("解压完成后未找到 ffmpeg.exe。"));
 
+            ComponentInstalledCommit?.Invoke(component, ffmpegExe);
             emit(new DownloadProgress(1, 0, null, L.T("FFmpeg 安装完成")));
             succeeded = true;
             return ffmpegExe;
@@ -468,6 +475,7 @@ public static class ToolDownloader
             if (!copiedMkvMerge || !File.Exists(mkvmerge))
                 throw new InvalidOperationException(L.T("下载包中未找到 mkvmerge.exe。"));
 
+            ComponentInstalledCommit?.Invoke(component, mkvmerge);
             emit(new DownloadProgress(1, 0, null, L.T("MKVToolNix 安装完成")));
             succeeded = true;
             return mkvmerge;
@@ -567,6 +575,7 @@ public static class ToolDownloader
             if (!File.Exists(dllPath))
                 throw new InvalidOperationException(L.T("解压完成后未找到 MediaInfo.dll。"));
 
+            ComponentInstalledCommit?.Invoke(component, dllPath);
             emit(new DownloadProgress(1, 0, null, L.T("MediaInfo 安装完成")));
             succeeded = true;
             return dllPath;
@@ -667,6 +676,7 @@ public static class ToolDownloader
             if (!File.Exists(exePath))
                 throw new InvalidOperationException(L.T("解压完成后未找到 HandBrakeCLI.exe。"));
 
+            ComponentInstalledCommit?.Invoke(component, exePath);
             emit(new DownloadProgress(1, 0, null, L.T("HandBrake 安装完成")));
             succeeded = true;
             return exePath;
@@ -967,7 +977,7 @@ public static class ToolDownloader
         return (p.ExitCode, outRes.Text, errRes.Text);
     }
 
-    private static async Task<(string Text, bool Truncated)> ReadBoundedAsync(StreamReader reader, int maxChars, Action? onOverflow = null)
+    internal static async Task<(string Text, bool Truncated)> ReadBoundedAsync(StreamReader reader, int maxChars, Action? onOverflow = null)
     {
         var sb = new System.Text.StringBuilder();
         var buf = new char[4096];
@@ -975,13 +985,18 @@ public static class ToolDownloader
         int read;
         while ((read = await reader.ReadAsync(buf, 0, buf.Length).ConfigureAwait(false)) > 0)
         {
+            if (truncated) continue;
             int remain = maxChars - sb.Length;
             if (read > remain)
             {
                 if (remain > 0) sb.Append(buf, 0, remain);
                 truncated = true;
-                onOverflow?.Invoke();
-                break;
+                if (onOverflow != null)
+                {
+                    onOverflow.Invoke();
+                    break;
+                }
+                continue;
             }
             sb.Append(buf, 0, read);
         }

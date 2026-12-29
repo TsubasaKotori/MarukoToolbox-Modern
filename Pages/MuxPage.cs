@@ -402,12 +402,13 @@ public sealed class MuxPage : UserControl
         };
         _fps.SelectionChanged += (_, _) => { st.MuxFps = _fps.SelectedItem as string ?? "原样"; _statusNote = ""; UpdateSummary(); };
         _dar.SelectionChanged += (_, _) => { st.MuxDar = _dar.SelectedItem as string ?? "原样"; _statusNote = ""; UpdateSummary(); };
-        _preferMkvMerge.Checked += (_, _) => { st.MuxPreferMkvMerge = true; _statusNote = ""; UpdateSummary(); };
+        _preferMkvMerge.Checked += (_, _) => { st.MuxPreferMkvMerge = true; _statusNote = ""; UpdateFpsState(); UpdateSummary(); };
         _preferMkvMerge.Unchecked += (_, _) =>
         {
             // UpdateMkvMergeState unchecks the box when mkvmerge is missing; keep the user's saved preference then.
             if (Tools.HasMkvMerge) st.MuxPreferMkvMerge = false;
             _statusNote = "";
+            UpdateFpsState();
             UpdateSummary();
         };
 
@@ -622,6 +623,20 @@ public sealed class MuxPage : UserControl
         _preferMkvMerge.IsEnabled = isMkv && Tools.HasMkvMerge;
         _preferMkvMerge.Opacity = _preferMkvMerge.IsEnabled ? 1 : 0.45;
         if (!Tools.HasMkvMerge) _preferMkvMerge.IsChecked = false;
+        UpdateFpsState();
+    }
+
+    private void UpdateFpsState()
+    {
+        var isMkv = (_container.SelectedItem as string) == "mkv";
+        bool useMkvMerge = isMkv && _preferMkvMerge.IsChecked == true && Tools.HasMkvMerge;
+        bool hasRawVideo = _tracks.Any(t => t.Kind.Equals("video", StringComparison.OrdinalIgnoreCase) && Cmd.IsRawVideoExtension(t.FilePath));
+        bool fpsEffective = useMkvMerge || hasRawVideo;
+        _fps.IsEnabled = fpsEffective;
+        _fps.Opacity = fpsEffective ? 1 : 0.45;
+        ToolTipService.SetToolTip(_fps, fpsEffective
+            ? L.T("设置输出视频帧率（MKVToolNix 写入默认帧时长；FFmpeg 仅对裸流视频生效）")
+            : L.T("FFmpeg 封装下 FPS 仅对裸流视频（.h264/.hevc/.ivf 等）生效；容器视频请切换为 MKV 并启用 MKVToolNix"));
     }
 
     private static void SelectIfPresent(ComboBox box, string? value)
@@ -688,6 +703,7 @@ public sealed class MuxPage : UserControl
             _trackList.Items.Add(CreateTrackItemText(t));
         if (sel >= 0 && sel < _trackList.Items.Count) _trackList.SelectedIndex = sel;
         if (_trackHint != null) _trackHint.Visibility = _tracks.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        UpdateFpsState();
         LoadSelectedTrackMeta();
     }
 
@@ -887,7 +903,8 @@ public sealed class MuxPage : UserControl
                 }
                 else
                 {
-                    var args = Cmd.MuxTracks(inputs, outp, fmt, _fps.SelectedItem as string, _dar.SelectedItem as string);
+                    bool hasRawVideo = inputs.Any(t => t.Kind.Equals("video", StringComparison.OrdinalIgnoreCase) && Cmd.IsRawVideoExtension(t.FilePath));
+                    var args = Cmd.MuxTracks(inputs, outp, fmt, hasRawVideo ? _fps.SelectedItem as string : null, _dar.SelectedItem as string);
                     _cmdPreviewBox.Text = Runner.FormatCommandLine(Tools.HasFfmpeg ? Tools.Ffmpeg : "ffmpeg", args);
                 }
             }
@@ -1038,7 +1055,8 @@ public sealed class MuxPage : UserControl
         }
         else
         {
-            var args = Cmd.MuxTracks(inputs, output, container, fps, dar);
+            bool hasRawVideo = inputs.Any(t => t.Kind.Equals("video", StringComparison.OrdinalIgnoreCase) && Cmd.IsRawVideoExtension(t.FilePath));
+            var args = Cmd.MuxTracks(inputs, output, container, hasRawVideo ? fps : null, dar);
             TaskQueue.Current.Enqueue(
                 L.T("封装") + " · " + Path.GetFileName(output),
                 async ctx =>

@@ -183,7 +183,7 @@ public static class Cmd
             "xsub";
     }
 
-    private static bool IsRawVideoExtension(string? path)
+    public static bool IsRawVideoExtension(string? path)
     {
         if (string.IsNullOrWhiteSpace(path)) return false;
         return Path.GetExtension(path).ToLowerInvariant() is

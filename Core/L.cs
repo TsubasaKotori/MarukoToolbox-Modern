@@ -289,6 +289,8 @@ public static class L
         ["音频策略"] = "Audio mode",
         ["转为 AAC"] = "Convert to AAC",
         ["开始批量封装"] = "Batch remux",
+        ["设置输出视频帧率（MKVToolNix 写入默认帧时长；FFmpeg 仅对裸流视频生效）"] = "Set output video frame rate (MKVToolNix writes default duration; FFmpeg applies only to raw video streams)",
+        ["FFmpeg 封装下 FPS 仅对裸流视频（.h264/.hevc/.ivf 等）生效；容器视频请切换为 MKV 并启用 MKVToolNix"] = "With FFmpeg muxing, FPS only applies to raw video streams (.h264/.hevc/.ivf, etc.); for container videos, switch to MKV and enable MKVToolNix",
 
         // ---- extract page ----
         ["轨道抽取"] = "Track extractor",
