@@ -92,7 +92,8 @@ public sealed class SettingsPage : UserControl
             TaskQueue.Current.Pump();
             if (wasEnglish != L.IsEnglish)
             {
-                // ApplyLanguage rebuilds SettingsPage cleanly and refreshes shell/banner/theme.
+                // Suppress Unloaded auto-save so stale control values cannot overwrite the freshly reset settings.
+                _suppressAutoSave = true;
                 App.Window?.ApplyTheme();
                 App.Window?.ApplyLanguage();
                 return;
@@ -180,7 +181,7 @@ public sealed class SettingsPage : UserControl
         Unloaded += (_, _) =>
         {
             // Flush unsaved custom FFmpeg args when leaving via keyboard shortcuts (Ctrl+1..9) before LostFocus.
-            if (!string.Equals(_customArgs.Text.Trim(), App.Settings.CustomFfmpegArgs, StringComparison.Ordinal))
+            if (!_suppressAutoSave && !string.Equals(_customArgs.Text.Trim(), App.Settings.CustomFfmpegArgs, StringComparison.Ordinal))
                 AutoSave();
         };
     }

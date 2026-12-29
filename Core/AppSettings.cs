@@ -133,6 +133,7 @@ public sealed class AppSettings
     private static readonly object PendingSaveGate = new();
     private static string? _pendingPayload;
     private static Task _saveWorker = Task.CompletedTask;
+    private static bool _saveWorkerRunning;
 
     public static AppSettings Load()
     {
@@ -203,31 +204,59 @@ public sealed class AppSettings
         lock (PendingSaveGate)
         {
             _pendingPayload = payload;
-            if (_saveWorker.IsCompleted)
+            if (!_saveWorkerRunning)
+            {
+                _saveWorkerRunning = true;
                 _saveWorker = Task.Run(DrainPendingSaves);
+            }
         }
     }
 
     /// <summary>Synchronously flushes any queued background settings writes (called on app exit and before Load).</summary>
     public static void FlushPendingSaves()
     {
-        Task worker;
-        lock (PendingSaveGate) worker = _saveWorker;
-        try { worker.GetAwaiter().GetResult(); } catch { }
+        while (true)
+        {
+            Task worker;
+            lock (PendingSaveGate)
+            {
+                if (!_saveWorkerRunning && _pendingPayload == null)
+                    return;
+                if (!_saveWorkerRunning && _pendingPayload != null)
+                {
+                    _saveWorkerRunning = true;
+                    _saveWorker = Task.Run(DrainPendingSaves);
+                }
+                worker = _saveWorker;
+            }
+            try { worker.GetAwaiter().GetResult(); } catch { }
+        }
     }
 
     private static void DrainPendingSaves()
     {
-        while (true)
+        try
         {
-            string? payload;
-            lock (PendingSaveGate)
+            while (true)
             {
-                payload = _pendingPayload;
-                _pendingPayload = null;
-                if (payload == null) return;
+                string? payload;
+                lock (PendingSaveGate)
+                {
+                    payload = _pendingPayload;
+                    _pendingPayload = null;
+                    if (payload == null)
+                    {
+                        _saveWorkerRunning = false;
+                        return;
+                    }
+                }
+                WritePayloadAtomically(payload);
             }
-            WritePayloadAtomically(payload);
+        }
+        catch
+        {
+            lock (PendingSaveGate) { _saveWorkerRunning = false; }
+            throw;
         }
     }
 

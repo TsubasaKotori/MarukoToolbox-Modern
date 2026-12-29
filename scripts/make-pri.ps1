@@ -22,7 +22,7 @@ try {
     Get-ChildItem -LiteralPath $app -Filter *.xbf -File | Copy-Item -Destination $stage -Force
 
     $searchDirs = @($app) + @($FrameworkPriSearchDirs | Where-Object { $_ -and (Test-Path -LiteralPath $_ -PathType Container) })
-    foreach ($pri in @('Microsoft.UI.Xaml.Controls.pri', 'Microsoft.UI.pri')) {
+    foreach ($pri in @('Microsoft.UI.Xaml.Controls.pri', 'Microsoft.UI.pri', 'Microsoft.WindowsAppRuntime.pri')) {
         $found = $null
         foreach ($dir in $searchDirs) {
             $candidate = Join-Path $dir $pri
@@ -34,8 +34,8 @@ try {
         if ($found) {
             Copy-Item -LiteralPath $found -Destination $stage -Force
         }
-        elseif ($ManifestPath) {
-            throw "Required WinUI framework PRI not found for MSIX packaging: $pri (searched: $($searchDirs -join '; '))"
+        else {
+            throw "Required WinUI framework PRI not found: $pri (searched: $($searchDirs -join '; '))"
         }
     }
 

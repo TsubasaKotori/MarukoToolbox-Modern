@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
@@ -190,15 +191,46 @@ public static class ToolDownloader
         }
     }
 
+    private static bool HasReparsePoint(string path)
+    {
+        try
+        {
+            if (!Directory.Exists(path) && !File.Exists(path)) return false;
+            return (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0;
+        }
+        catch { return false; }
+    }
+
     /// <summary>
     /// Deletes a component folder created by the integrated downloader. Refuses anything outside the
-    /// managed tools root, so a stale or hand-edited settings path can never wipe other user data.
+    /// exact 4 managed component roots, refuses reparse points, and refuses to run during an active download.
     /// </summary>
     public static void DeleteManagedFolder(string folder)
     {
+        if (IsDownloading)
+            throw new InvalidOperationException(L.T("已有下载任务正在进行，请先等待完成或取消。"));
         if (string.IsNullOrWhiteSpace(folder) || !Path.IsPathFullyQualified(folder) || !IsPathInside(AppPaths.ManagedToolsDir, folder))
             throw new InvalidOperationException(L.T("只能删除应用数据目录中由集成下载安装的组件。"));
+
         var full = Path.GetFullPath(folder).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        var allowed = new[]
+        {
+            FfmpegManagedDir,
+            MkvToolNixManagedDir,
+            MediaInfoManagedDir,
+            HandBrakeManagedDir,
+        };
+        bool isAllowed = allowed.Any(root =>
+            string.Equals(
+                Path.GetFullPath(root).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar),
+                full,
+                StringComparison.OrdinalIgnoreCase));
+        if (!isAllowed)
+            throw new InvalidOperationException(L.T("只能删除应用数据目录中由集成下载安装的组件。"));
+
+        if (HasReparsePoint(AppPaths.DataDir) || HasReparsePoint(AppPaths.ManagedToolsDir) || HasReparsePoint(full))
+            throw new InvalidOperationException(L.T("检测到符号链接或目录联接，已拒绝删除组件目录。"));
+
         if (Directory.Exists(full)) Directory.Delete(full, recursive: true);
     }
 
@@ -522,9 +554,8 @@ public static class ToolDownloader
                 {
                     long totalExtracted = 0;
                     ExtractZipEntrySafely(dll, tmpOut, ref totalExtracted, ct);
-                    // A previous read may have loaded this DLL into the process; release it so the replace succeeds.
-                    MediaInfoNative.Unload();
-                    File.Move(tmpOut, outPath, overwrite: true);
+                    // Hold MediaInfoNative's LoadGate across unload + replace so a concurrent probe cannot re-lock the DLL.
+                    MediaInfoNative.RunWhileUnloaded(() => File.Move(tmpOut, outPath, overwrite: true));
                 }
                 finally
                 {
@@ -807,30 +838,28 @@ public static class ToolDownloader
             if (!head.Success)
                 throw new InvalidOperationException(L.T("压缩包列表格式异常，已停止解压：") + line);
 
-            if (long.TryParse(head.Groups[1].Value, out var entrySize) && entrySize > 0)
+            if (!long.TryParse(head.Groups[1].Value, NumberStyles.None, CultureInfo.InvariantCulture, out var entrySize) || entrySize < 0)
+                throw new InvalidOperationException(L.T("压缩包内单个文件超出大小限制，已停止解压：") + line);
+            if (entrySize > 0)
             {
                 if (entrySize > MaxExtractedEntryBytes)
                     throw new InvalidOperationException(L.T("压缩包内单个文件超出大小限制，已停止解压：") + line);
-                totalBytes += entrySize;
-                if (totalBytes > maxTotalBytes)
+                if (entrySize > maxTotalBytes - totalBytes)
                     throw new InvalidOperationException(L.T("解压总大小超出安全限制，已停止解压。"));
+                totalBytes += entrySize;
             }
 
-            // Also catch traversal if ValidateTarVerboseListing is called standalone (without -tf) on standard 3-token dates.
-            var standardTail = Regex.Match(head.Groups[2].Value, @"^\S+\s+\S+\s+\S+\s+(.+)$");
+            // Also catch traversal if ValidateTarVerboseListing is called standalone (without -tf) on 2-token ISO, 3-token, or 4-token locale dates.
+            var tail = head.Groups[2].Value;
+            var fourTokenTail = Regex.Match(tail, @"^\S+\s+\S+\s+\S+\s+\d{1,2}:\d{2}(?::\d{2})?\s+(.+)$");
+            var isoTail = Regex.Match(tail, @"^\d{4}-\d{2}-\d{2}\s+\d{1,2}:\d{2}(?::\d{2})?\s+(.+)$");
+            var standardTail = fourTokenTail.Success ? fourTokenTail : isoTail.Success ? isoTail : Regex.Match(tail, @"^\S+\s+\S+\s+\S+\s+(.+)$");
             if (standardTail.Success)
             {
                 var candidatePath = standardTail.Groups[1].Value.Trim();
-                if (!candidatePath.Contains(':'))
-                {
-                    var norm = candidatePath.Replace('\\', '/');
-                    if (norm.StartsWith('/') || norm.Split('/').Any(s => s == ".."))
-                        throw new InvalidOperationException(L.T("压缩包中包含不安全的路径，已停止解压：") + candidatePath);
-                }
-                else if (Regex.IsMatch(candidatePath, @"^[A-Za-z]:"))
-                {
+                var norm = candidatePath.Replace('\\', '/');
+                if (candidatePath.Contains(':') || norm.StartsWith('/') || norm.Split('/').Any(s => s == ".."))
                     throw new InvalidOperationException(L.T("压缩包中包含不安全的路径，已停止解压：") + candidatePath);
-                }
             }
         }
     }
@@ -876,23 +905,23 @@ public static class ToolDownloader
             throw new InvalidOperationException(L.T("未找到系统 tar.exe，无法解压 7z 压缩包；请从官网手动下载并指定路径。"));
 
         // 1) Plain -tf listing checks exact entry paths cleanly regardless of locale timestamp formatting.
-        var (tfCode, tfOut, tfErr) = RunTar(tar, ct, "-tf", archive);
+        var (tfCode, tfOut, tfErr) = RunTar(tar, ct, failOnStdoutTruncate: true, "-tf", archive);
         if (tfCode != 0)
             throw new InvalidOperationException(L.T("解压失败：") + tfErr.Trim());
         ValidateTarPathListing(tfOut);
 
         // 2) Verbose -tvf listing checks link/special entries and uncompressed byte sizes before writing anything.
-        var (listCode, listOut, listErr) = RunTar(tar, ct, "-tvf", archive);
+        var (listCode, listOut, listErr) = RunTar(tar, ct, failOnStdoutTruncate: true, "-tvf", archive);
         if (listCode != 0)
             throw new InvalidOperationException(L.T("解压失败：") + listErr.Trim());
         ValidateTarVerboseListing(listOut);
 
-        var (code, _, err) = RunTar(tar, ct, "-xf", archive, "-C", destDir);
+        var (code, _, err) = RunTar(tar, ct, failOnStdoutTruncate: false, "-xf", archive, "-C", destDir);
         if (code != 0)
             throw new InvalidOperationException(L.T("解压失败：") + err.Trim());
     }
 
-    private static (int ExitCode, string StdOut, string StdErr) RunTar(string tar, CancellationToken ct, params string[] args)
+    private static (int ExitCode, string StdOut, string StdErr) RunTar(string tar, CancellationToken ct, bool failOnStdoutTruncate, params string[] args)
     {
         ct.ThrowIfCancellationRequested();
         var psi = new ProcessStartInfo
@@ -911,7 +940,10 @@ public static class ToolDownloader
         {
             try { if (!p.HasExited) p.Kill(entireProcessTree: true); } catch { }
         });
-        var outTask = ReadBoundedAsync(p.StandardOutput, 16 * 1024 * 1024);
+        Action? onStdoutOverflow = failOnStdoutTruncate
+            ? () => { try { if (!p.HasExited) p.Kill(entireProcessTree: true); } catch { } }
+            : null;
+        var outTask = ReadBoundedAsync(p.StandardOutput, 16 * 1024 * 1024, onStdoutOverflow);
         var errTask = ReadBoundedAsync(p.StandardError, 2 * 1024 * 1024);
         try
         {
@@ -928,20 +960,31 @@ public static class ToolDownloader
         {
             Runner.UnregisterProcess(p);
         }
-        return (p.ExitCode, outTask.GetAwaiter().GetResult(), errTask.GetAwaiter().GetResult());
+        var outRes = outTask.GetAwaiter().GetResult();
+        var errRes = errTask.GetAwaiter().GetResult();
+        if (failOnStdoutTruncate && outRes.Truncated)
+            throw new InvalidOperationException(L.T("压缩包条目列表超出安全限制，已停止解压。"));
+        return (p.ExitCode, outRes.Text, errRes.Text);
     }
 
-    private static async Task<string> ReadBoundedAsync(StreamReader reader, int maxChars)
+    private static async Task<(string Text, bool Truncated)> ReadBoundedAsync(StreamReader reader, int maxChars, Action? onOverflow = null)
     {
         var sb = new System.Text.StringBuilder();
         var buf = new char[4096];
+        bool truncated = false;
         int read;
         while ((read = await reader.ReadAsync(buf, 0, buf.Length).ConfigureAwait(false)) > 0)
         {
             int remain = maxChars - sb.Length;
-            if (remain > 0)
-                sb.Append(buf, 0, Math.Min(read, remain));
+            if (read > remain)
+            {
+                if (remain > 0) sb.Append(buf, 0, remain);
+                truncated = true;
+                onOverflow?.Invoke();
+                break;
+            }
+            sb.Append(buf, 0, read);
         }
-        return sb.ToString();
+        return (sb.ToString(), truncated);
     }
 }

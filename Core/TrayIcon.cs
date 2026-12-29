@@ -57,9 +57,12 @@ public sealed class TrayIcon : IDisposable
     private bool _ownsIcon;
     private bool _classRegistered;
     private bool _added;
+    private bool _showRequested;
     private bool _menuOpen;
     private bool _disposed;
     private string _tooltip;
+
+    public bool IsActive => !_disposed && _added && _hwnd != IntPtr.Zero;
 
     public TrayIcon(string? iconPath, string tooltip, Action onShowMain, Action onShowQueue, Action onExit)
     {
@@ -103,6 +106,7 @@ public sealed class TrayIcon : IDisposable
     public void Show()
     {
         if (_disposed || _hwnd == IntPtr.Zero) return;
+        _showRequested = true;
         var nid = CreateNotifyData(NIF_MESSAGE | NIF_ICON | NIF_TIP);
         if (Shell_NotifyIconW(_added ? NIM_MODIFY : NIM_ADD, ref nid))
             _added = true;
@@ -122,6 +126,7 @@ public sealed class TrayIcon : IDisposable
     {
         if (_disposed) return;
         _disposed = true;
+        _showRequested = false;
 
         if (_added && _hwnd != IntPtr.Zero)
         {
@@ -179,10 +184,10 @@ public sealed class TrayIcon : IDisposable
                     return IntPtr.Zero;
                 }
             }
-            else if (_taskbarCreatedMsg != 0 && msg == _taskbarCreatedMsg && _added)
+            else if (_taskbarCreatedMsg != 0 && msg == _taskbarCreatedMsg && _showRequested)
             {
                 var nid = CreateNotifyData(NIF_MESSAGE | NIF_ICON | NIF_TIP);
-                Shell_NotifyIconW(NIM_ADD, ref nid);
+                _added = Shell_NotifyIconW(NIM_ADD, ref nid);
                 return IntPtr.Zero;
             }
         }

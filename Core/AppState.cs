@@ -221,6 +221,7 @@ public sealed class MuxTrackItemState : ObservableObject
     public string FilePath { get => _filePath; set { if (SetProperty(ref _filePath, value)) OnPropertyChanged(nameof(DisplayName)); } }
     public string Kind { get => _kind; set { if (SetProperty(ref _kind, value)) OnPropertyChanged(nameof(DisplayName)); } }
     public int StreamIndex { get => _streamIndex; set { if (SetProperty(ref _streamIndex, value)) OnPropertyChanged(nameof(DisplayName)); } }
+    public int? ContainerTrackId { get; set; }
     public string Language { get => _language; set { if (SetProperty(ref _language, value)) OnPropertyChanged(nameof(DisplayName)); } }
     public string Title { get => _title; set { if (SetProperty(ref _title, value)) OnPropertyChanged(nameof(DisplayName)); } }
     public bool IsDefault { get => _isDefault; set { if (SetProperty(ref _isDefault, value)) OnPropertyChanged(nameof(DisplayName)); } }
@@ -248,5 +249,5 @@ public sealed class MuxTrackItemState : ObservableObject
     public MuxTrackInput ToInput() => new(FilePath, Kind, StreamIndex,
         string.IsNullOrWhiteSpace(Language) ? null : Language,
         string.IsNullOrWhiteSpace(Title) ? null : Title,
-        IsDefault, DelaySeconds);
+        IsDefault, DelaySeconds, ContainerTrackId);
 }

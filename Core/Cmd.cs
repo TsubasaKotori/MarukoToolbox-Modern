@@ -13,7 +13,8 @@ public sealed record MuxTrackInput(
     string? Language = null,
     string? Title = null,
     bool IsDefault = false,
-    double DelaySeconds = 0);
+    double DelaySeconds = 0,
+    int? ContainerTrackId = null);
 
 public sealed record CompatibilityCheck(bool Ok, string? Warning = null, string? SuggestedContainer = null, string? SuggestedAudioMode = null);
 
@@ -172,6 +173,26 @@ public static class Cmd
         return supportedOptions.FirstOrDefault(o => string.Equals(o.Trim().TrimStart('.'), canonical, StringComparison.OrdinalIgnoreCase));
     }
 
+    public static bool IsBitmapSubtitleCodec(string? codec)
+    {
+        if (string.IsNullOrWhiteSpace(codec)) return false;
+        return codec.Trim().ToLowerInvariant() is
+            "hdmv_pgs_subtitle" or "pgssub" or
+            "dvd_subtitle" or "dvdsub" or
+            "dvb_subtitle" or "dvbsub" or
+            "xsub";
+    }
+
+    private static bool IsRawVideoExtension(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path)) return false;
+        return Path.GetExtension(path).ToLowerInvariant() is
+            ".h264" or ".264" or ".avc" or
+            ".hevc" or ".265" or ".h265" or
+            ".ivf" or ".av1" or ".vp9" or
+            ".m2v" or ".m4v";
+    }
+
     /// <summary>Validates encoder/container/audio/subtitle compatibility and suggests clean fixes.</summary>
     public static CompatibilityCheck ValidateCompatibility(
         string encoderKey,
@@ -179,7 +200,8 @@ public static class Cmd
         string audioMode,
         string subtitleMode,
         string? externalSubtitlePath = null,
-        string engine = "ffmpeg")
+        string engine = "ffmpeg",
+        string? internalSubtitleCodec = null)
     {
         var enc = Encoders.Resolve(encoderKey);
         var c = (container ?? "mp4").Trim().ToLowerInvariant();
@@ -204,6 +226,21 @@ public static class Cmd
             var tip = Encoders.CompatibilityTip(enc.Id, c, forContainerOption: true, engine: engine)
                       ?? L.T("当前容器与编码器不兼容，已建议切换为受支持的容器。");
             return new CompatibilityCheck(false, tip, SuggestedContainer: suggested);
+        }
+
+        if (subtitleMode == "soft")
+        {
+            if (c is "ts" or "flv" or "avi")
+                return new CompatibilityCheck(false,
+                    L.T("当前容器不支持软字幕封装，请改用 MKV 容器或切换为烧录字幕。"),
+                    SuggestedContainer: "mkv");
+
+            if (string.IsNullOrWhiteSpace(externalSubtitlePath) &&
+                c is "mp4" or "mov" or "webm" &&
+                IsBitmapSubtitleCodec(internalSubtitleCodec))
+                return new CompatibilityCheck(false,
+                    L.T("位图字幕（PGS/DVD）无法转为文本软字幕封装到当前容器，请改用 MKV 容器或烧录进画面。"),
+                    SuggestedContainer: "mkv");
         }
 
         if (subtitleMode == "soft" && c == "mp4")
@@ -406,7 +443,7 @@ public static class Cmd
         }
 
         var subArgs = new List<string>();
-        if (j.SubtitleMode == "soft")
+        if (j.SubtitleMode == "soft" && container is not ("ts" or "flv" or "avi"))
         {
             if (softExternalSub)
             {
@@ -487,6 +524,9 @@ public static class Cmd
 
         if (j.Threads > 0)
             codecArgs.AddRange(new[] { "-threads", j.Threads.ToString(CultureInfo.InvariantCulture) });
+
+        if (j.HdrToSdr)
+            codecArgs.AddRange(new[] { "-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709" });
 
         if ((enc.Codec == "libx265" || enc.Codec is "hevc_nvenc" or "hevc_qsv" or "hevc_amf") &&
             container is "mp4" or "mov")
@@ -1044,11 +1084,18 @@ public static class Cmd
         }
 
         // Each track entry maps to its own input index so per-track -itsoffset works cleanly.
+        var fpsExpr = NormalizeFpsExpr(fps);
         for (int i = 0; i < mediaTracks.Count; i++)
         {
             var t = mediaTracks[i];
             if (Math.Abs(t.DelaySeconds) > 0.0005)
                 a.AddRange(new[] { "-itsoffset", t.DelaySeconds.ToString(Inv, CultureInfo.InvariantCulture) });
+            if (!string.IsNullOrEmpty(fpsExpr) &&
+                t.Kind.Equals("video", StringComparison.OrdinalIgnoreCase) &&
+                IsRawVideoExtension(t.FilePath))
+            {
+                a.AddRange(new[] { "-r", fpsExpr });
+            }
             a.AddRange(new[] { "-i", t.FilePath });
         }
 
@@ -1111,9 +1158,6 @@ public static class Cmd
         if (c == "mkv" && attachArgs.Count > 0)
             a.AddRange(attachArgs);
 
-        var fpsExpr = NormalizeFpsExpr(fps);
-        if (!string.IsNullOrEmpty(fpsExpr))
-            a.AddRange(new[] { "-r", fpsExpr });
         if (!string.IsNullOrWhiteSpace(dar) && dar is not ("原样" or "auto" or "Keep"))
             a.AddRange(new[] { "-aspect", dar.Trim() });
         if (c is "mp4" or "mov")
@@ -1146,38 +1190,40 @@ public static class Cmd
                 continue;
             }
             bool kindHasDefault = false;
+            bool hasExplicitTrack = t.ContainerTrackId is >= 0;
+            string selector = hasExplicitTrack ? t.ContainerTrackId!.Value.ToString(CultureInfo.InvariantCulture) : "-1";
             switch (kind)
             {
                 case "video":
                     a.AddRange(new[] { "--no-audio", "--no-subtitles" });
-                    if (t.StreamIndex > 0) a.AddRange(new[] { "--video-tracks", t.StreamIndex.ToString(CultureInfo.InvariantCulture) });
+                    if (hasExplicitTrack) a.AddRange(new[] { "--video-tracks", selector });
                     if (!string.IsNullOrEmpty(fpsExpr))
-                        a.AddRange(new[] { "--default-duration", $"-1:{fpsExpr}p" });
+                        a.AddRange(new[] { "--default-duration", $"{selector}:{fpsExpr}p" });
                     if (!string.IsNullOrEmpty(validDar))
-                        a.AddRange(new[] { "--aspect-ratio", $"-1:{validDar}" });
+                        a.AddRange(new[] { "--aspect-ratio", $"{selector}:{validDar}" });
                     kindHasDefault = hasDefaultVideo;
                     break;
                 case "audio":
                     a.AddRange(new[] { "--no-video", "--no-subtitles" });
-                    if (t.StreamIndex > 0) a.AddRange(new[] { "--audio-tracks", t.StreamIndex.ToString(CultureInfo.InvariantCulture) });
+                    if (hasExplicitTrack) a.AddRange(new[] { "--audio-tracks", selector });
                     kindHasDefault = hasDefaultAudio;
                     break;
                 case "subtitle":
                     a.AddRange(new[] { "--no-video", "--no-audio" });
-                    if (t.StreamIndex > 0) a.AddRange(new[] { "--subtitle-tracks", t.StreamIndex.ToString(CultureInfo.InvariantCulture) });
+                    if (hasExplicitTrack) a.AddRange(new[] { "--subtitle-tracks", selector });
                     kindHasDefault = hasDefaultSub;
                     break;
             }
             if (!string.IsNullOrWhiteSpace(t.Language))
-                a.AddRange(new[] { "--language", $"-1:{t.Language.Trim()}" });
+                a.AddRange(new[] { "--language", $"{selector}:{t.Language.Trim()}" });
             if (!string.IsNullOrWhiteSpace(t.Title))
-                a.AddRange(new[] { "--track-name", $"-1:{t.Title.Trim()}" });
+                a.AddRange(new[] { "--track-name", $"{selector}:{t.Title.Trim()}" });
             if (Math.Abs(t.DelaySeconds) > 0.0005)
-                a.AddRange(new[] { "--sync", $"-1:{(int)Math.Round(t.DelaySeconds * 1000)}" });
+                a.AddRange(new[] { "--sync", $"{selector}:{(int)Math.Round(t.DelaySeconds * 1000)}" });
             if (t.IsDefault)
-                a.AddRange(new[] { "--default-track-flag", "-1:yes" });
+                a.AddRange(new[] { "--default-track-flag", $"{selector}:yes" });
             else if (kindHasDefault)
-                a.AddRange(new[] { "--default-track-flag", "-1:no" });
+                a.AddRange(new[] { "--default-track-flag", $"{selector}:no" });
             a.Add(t.FilePath);
         }
         return a;
@@ -1575,7 +1621,7 @@ public static class Cmd
             a.AddRange(new[] { "-c:a", "copy" });
         }
         // Strip incompatible subtitle codecs (e.g. ASS/PGS in MKV) when remuxing into containers that reject them.
-        if (fmt is "ts" or "flv" or "webm")
+        if (fmt is "ts" or "flv" or "webm" or "mp4" or "mov")
             a.Add("-sn");
         if (threads > 0) a.AddRange(new[] { "-threads", threads.ToString(CultureInfo.InvariantCulture) });
         var muxer = fmt switch

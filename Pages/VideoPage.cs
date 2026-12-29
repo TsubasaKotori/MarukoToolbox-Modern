@@ -2457,7 +2457,16 @@ public sealed class VideoPage : UserControl
             ? _mediaInfo
             : null;
         var job = BuildVideoJob(input, output, Cmd.NormalizePath(_sub.Text), miForJob);
-        var check = Cmd.ValidateCompatibility(job.Encoder, job.Container, _audioMode.SelectedItem as string ?? "", job.SubtitleMode, job.SubtitleFile, CurrentEngine);
+        string? internalSubCodec = null;
+        if (string.IsNullOrWhiteSpace(job.SubtitleFile) && miForJob != null && miForJob.Subs.Count > 0)
+        {
+            internalSubCodec = job.SubtitleTrackIndex >= 0 && job.SubtitleTrackIndex < miForJob.Subs.Count
+                ? miForJob.Subs[job.SubtitleTrackIndex].Codec
+                : miForJob.Subs.FirstOrDefault(s => Cmd.IsBitmapSubtitleCodec(s.Codec))?.Codec;
+        }
+        var check = Cmd.ValidateCompatibility(
+            job.Encoder, job.Container, _audioMode.SelectedItem as string ?? "",
+            job.SubtitleMode, job.SubtitleFile, CurrentEngine, internalSubCodec);
         if (!check.Ok)
         {
             if (check.SuggestedContainer != null)

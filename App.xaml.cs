@@ -25,7 +25,7 @@ public partial class App : Application
 
     private static readonly object TraceGate = new();
     private static readonly Queue<string> TraceQueue = new();
-    private static Task _traceWorker = Task.CompletedTask;
+    private static bool _traceWorkerRunning;
     private static bool _traceRotated;
     private const long MaxStartupLogBytes = 512 * 1024;
 
@@ -36,37 +36,51 @@ public partial class App : Application
         {
             if (TraceQueue.Count > 2000) TraceQueue.Dequeue();
             TraceQueue.Enqueue(line);
-            if (_traceWorker.IsCompleted)
-                _traceWorker = Task.Run(DrainTraceQueue);
+            if (!_traceWorkerRunning)
+            {
+                _traceWorkerRunning = true;
+                _ = Task.Run(DrainTraceQueue);
+            }
         }
     }
 
     private static void DrainTraceQueue()
     {
         var sb = new StringBuilder();
-        while (true)
+        try
         {
-            sb.Clear();
-            lock (TraceGate)
+            while (true)
             {
-                if (TraceQueue.Count == 0) return;
-                while (TraceQueue.Count > 0) sb.Append(TraceQueue.Dequeue());
-            }
-            try
-            {
-                var logPath = Path.Combine(DataDir, "startup.log");
-                if (!_traceRotated)
+                sb.Clear();
+                lock (TraceGate)
                 {
-                    _traceRotated = true;
-                    if (File.Exists(logPath) && new FileInfo(logPath).Length > MaxStartupLogBytes)
+                    if (TraceQueue.Count == 0)
                     {
-                        var bak = logPath + ".1";
-                        try { File.Move(logPath, bak, overwrite: true); } catch { }
+                        _traceWorkerRunning = false;
+                        return;
                     }
+                    while (TraceQueue.Count > 0) sb.Append(TraceQueue.Dequeue());
                 }
-                File.AppendAllText(logPath, sb.ToString());
+                try
+                {
+                    var logPath = Path.Combine(DataDir, "startup.log");
+                    if (!_traceRotated)
+                    {
+                        _traceRotated = true;
+                        if (File.Exists(logPath) && new FileInfo(logPath).Length > MaxStartupLogBytes)
+                        {
+                            var bak = logPath + ".1";
+                            try { File.Move(logPath, bak, overwrite: true); } catch { }
+                        }
+                    }
+                    File.AppendAllText(logPath, sb.ToString());
+                }
+                catch { }
             }
-            catch { }
+        }
+        catch
+        {
+            lock (TraceGate) { _traceWorkerRunning = false; }
         }
     }
 

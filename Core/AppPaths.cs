@@ -26,12 +26,12 @@ public static class AppPaths
             {
                 if (_dataDir != null) return _dataDir;
 
-                var candidates = new[]
-                {
-                    Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "MarukoToolbox"),
-                    Path.Combine(Path.GetTempPath(), "MarukoToolbox"),
-                    AppContext.BaseDirectory,
-                };
+                var candidates = new System.Collections.Generic.List<string>(3);
+                var localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+                if (!string.IsNullOrWhiteSpace(localAppData))
+                    candidates.Add(Path.Combine(localAppData, "MarukoToolbox"));
+                candidates.Add(Path.Combine(Path.GetTempPath(), "MarukoToolbox"));
+                candidates.Add(Path.Combine(AppContext.BaseDirectory, "data"));
 
                 foreach (var dir in candidates)
                 {
@@ -47,7 +47,7 @@ public static class AppPaths
                     catch { }
                 }
 
-                _dataDir = Path.GetTempPath();
+                _dataDir = Path.Combine(Path.GetTempPath(), "MarukoToolbox");
                 return _dataDir;
             }
         }

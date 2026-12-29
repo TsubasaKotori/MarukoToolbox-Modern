@@ -1497,6 +1497,206 @@ internal static class Program
             }
         });
 
+        Test("P1 audit fixes: Cmd, FilterBuilder, TaskQueue, ToolDownloader, AppSettings, and MediaInfo i18n", () =>
+        {
+            // 1) AppSettings rapid concurrent Save() + FlushPendingSaves()
+            var lastSettings = new AppSettings { CloseBehavior = AppSettings.CloseBehaviorMinimizeToTray };
+            System.Threading.Tasks.Parallel.For(0, 8, i =>
+            {
+                var s = new AppSettings
+                {
+                    CloseBehavior = i % 2 == 0 ? AppSettings.CloseBehaviorExit : AppSettings.CloseBehaviorMinimizeToTray,
+                    MaxConcurrentJobs = (i % 4) + 1,
+                };
+                s.Save();
+            });
+            lastSettings.Save();
+            AppSettings.FlushPendingSaves();
+            Assert(File.Exists(AppSettings.FilePath), "AppSettings file must exist after FlushPendingSaves");
+
+            // 2) MkvMergeTracks explicit ContainerTrackId (including 0) vs default -1
+            var mkvArgs = Cmd.MkvMergeTracks(new[]
+            {
+                new MuxTrackInput("multi.mkv", "video", 0, ContainerTrackId: 0),
+                new MuxTrackInput("multi.mkv", "audio", 1, "jpn", "JP", true, 0.2, ContainerTrackId: 2),
+                new MuxTrackInput("single.ass", "subtitle", 0, "chi", "CN", true, 0),
+            }, "out.mkv", fps: "24", dar: "16:9");
+            Assert(mkvArgs.Contains("--video-tracks") && mkvArgs[mkvArgs.IndexOf("--video-tracks") + 1] == "0",
+                $"Explicit ContainerTrackId=0 must emit --video-tracks 0: {string.Join(" ", mkvArgs)}");
+            Assert(mkvArgs.Contains("--audio-tracks") && mkvArgs[mkvArgs.IndexOf("--audio-tracks") + 1] == "2",
+                $"Explicit ContainerTrackId=2 must emit --audio-tracks 2: {string.Join(" ", mkvArgs)}");
+            Assert(mkvArgs.Contains("2:jpn") && mkvArgs.Contains("2:200") && mkvArgs.Contains("2:yes"),
+                $"Audio track options must target container ID 2: {string.Join(" ", mkvArgs)}");
+            Assert(mkvArgs.Contains("-1:chi") && !mkvArgs.Contains("--subtitle-tracks"),
+                $"Single-track input without ContainerTrackId should stay -1: {string.Join(" ", mkvArgs)}");
+
+            // 3) Convert strips subtitles for mp4/mov
+            Assert(Cmd.Convert("in.mkv", "out.mp4", "mp4", false, 160, 0).Contains("-sn"), "Convert mp4 must pass -sn");
+            Assert(Cmd.Convert("in.mkv", "out.mov", "mov", false, 160, 0).Contains("-sn"), "Convert mov must pass -sn");
+
+            // 4) ValidateCompatibility bitmap subtitles & ts/flv/avi soft subtitles
+            Assert(!Cmd.ValidateCompatibility("x264", "mp4", "复制音频流", "soft", internalSubtitleCodec: "hdmv_pgs_subtitle").Ok,
+                "PGS bitmap subtitle soft-mux into MP4 must be flagged");
+            Assert(!Cmd.ValidateCompatibility("x264", "webm", "压制音频 (Opus)", "soft", internalSubtitleCodec: "dvd_subtitle").Ok,
+                "DVD bitmap subtitle soft-mux into WebM must be flagged");
+            Assert(!Cmd.ValidateCompatibility("x264", "ts", "复制音频流", "soft").Ok,
+                "Soft subtitle in TS must be flagged");
+            var tsSoftArgs = Cmd.VideoStages(new Cmd.VideoJob
+            {
+                Input = "in.mkv",
+                Output = "out.ts",
+                Container = "ts",
+                SubtitleMode = "soft",
+                SubtitleTrackIndex = 0,
+            })[0];
+            Assert(tsSoftArgs.Contains("-sn") && !tsSoftArgs.Contains("-c:s"), "TS VideoStages must emit -sn for soft sub mode");
+
+            // 5) HdrToSdr emits explicit BT.709 color tags
+            var hdrArgs = Cmd.VideoStages(new Cmd.VideoJob
+            {
+                Input = "hdr.mkv",
+                Output = "sdr.mp4",
+                HdrToSdr = true,
+            })[0];
+            Assert(hdrArgs.Contains("-color_primaries") && hdrArgs.Contains("-color_trc") && hdrArgs.Contains("-colorspace"),
+                $"HdrToSdr must emit BT.709 output color tags: {string.Join(" ", hdrArgs)}");
+
+            // 6) MuxTracks applies -r before -i only for raw video, not after -c copy
+            var muxContainer = Cmd.MuxTracks(new[] { new MuxTrackInput("in.mp4", "video", 0) }, "out.mkv", "mkv", fps: "24");
+            Assert(!muxContainer.Contains("-r"), "Container stream-copy mux must not emit output -r");
+            var muxRaw = Cmd.MuxTracks(new[] { new MuxTrackInput("raw.h264", "video", 0) }, "out.mkv", "mkv", fps: "24");
+            int rawRIdx = muxRaw.IndexOf("-r");
+            int rawIIdx = muxRaw.IndexOf("-i");
+            Assert(rawRIdx >= 0 && rawRIdx < rawIIdx, "Raw video mux must place -r before -i");
+
+            // 7) FilterBuilder audio-only codecs, HEVC hvc1 tag, HDR->SDR tags, and trim without FPS
+            Assert(FilterBuilder.BuildFfmpegEncodeArgs(new FilterSpec { VideoPath = "a.mp4" }, "out.mp3", null, audioOnly: true).Contains("libmp3lame"));
+            Assert(FilterBuilder.BuildFfmpegEncodeArgs(new FilterSpec { VideoPath = "a.mp4" }, "out.flac", null, audioOnly: true).Contains("flac"));
+            Assert(FilterBuilder.BuildFfmpegEncodeArgs(new FilterSpec { VideoPath = "a.mp4" }, "out.wav", null, audioOnly: true).Contains("pcm_s16le"));
+            var hevcFilter = FilterBuilder.BuildFfmpegEncodeArgs(new FilterSpec { VideoPath = "a.mp4", EnableHdrToSdr = true }, "out.mp4", null, encoderKey: "x265");
+            Assert(hevcFilter.Contains("-tag:v") && hevcFilter.Contains("hvc1"), "HEVC MP4 filter encode must include -tag:v hvc1");
+            Assert(hevcFilter.Contains("-color_primaries") && hevcFilter.Contains("bt709"), "FilterBuilder HDR->SDR must emit BT.709 color tags");
+            var trimNoFps = FilterBuilder.BuildFfmpegEncodeArgs(new FilterSpec
+            {
+                VideoPath = "a.mp4",
+                WatermarkPath = "logo.png",
+                EnableTrim = true,
+                TrimStartFrame = 10,
+                TrimEndFrame = 50,
+            }, "out.mp4", null, sourceFps: 0);
+            Assert(trimNoFps.Contains("-an") && !trimNoFps.Contains("0:a?"), "Trim with StartFrame>0 and unknown FPS must drop audio to avoid desync");
+
+            // 8) TaskQueue: Pending CancelItem updates status before Completion; RetryItem is idempotent; partial output cleanup survives retry
+            var prevDispatcher = TaskQueue.UiDispatcher;
+            try
+            {
+                TaskQueue.UiDispatcher = action => action();
+                var q = new TaskQueue();
+                var gate = new System.Threading.Tasks.TaskCompletionSource();
+                var blocker = q.Enqueue("blocker", _ => gate.Task, openWindow: false);
+                var pending = q.Enqueue("pending", _ => System.Threading.Tasks.Task.CompletedTask, openWindow: false);
+                bool sawCancelledBeforeReturn = false;
+                var cancelledCont = pending.Completion.Task.ContinueWith(_ =>
+                {
+                    sawCancelledBeforeReturn = pending.Status == JobStatus.Cancelled;
+                }, System.Threading.Tasks.TaskContinuationOptions.ExecuteSynchronously);
+                q.CancelItem(pending);
+                cancelledCont.GetAwaiter().GetResult();
+                Assert(sawCancelledBeforeReturn, "Pending CancelItem must set Status=Cancelled before resolving Completion");
+
+                // Double RetryItem must not overwrite TCS or double-reset
+                q.RetryItem(pending);
+                var firstRetryTcs = pending.Completion;
+                q.RetryItem(pending);
+                Assert(ReferenceEquals(firstRetryTcs, pending.Completion), "Concurrent/double RetryItem must be ignored");
+                gate.SetResult();
+                blocker.Completion.Task.GetAwaiter().GetResult();
+                pending.Completion.Task.GetAwaiter().GetResult();
+
+                // Partial output cleanup survives retry after OutputPathChanged
+                var tempDir = Path.Combine(Path.GetTempPath(), "maruko-p1-cleanup-" + Guid.NewGuid().ToString("N")[..8]);
+                Directory.CreateDirectory(tempDir);
+                try
+                {
+                    var partialOut = Path.Combine(tempDir, "partial.mp4");
+                    int tries = 0;
+                    var job = q.Enqueue("retry-cleanup", async ctx =>
+                    {
+                        tries++;
+                        ctx.OutputPathChanged(partialOut);
+                        File.WriteAllText(partialOut, "corrupt");
+                        if (tries == 1) throw new Exception("transient");
+                        await System.Threading.Tasks.Task.Delay(5000, ctx.Token);
+                    }, outputPath: partialOut, maxRetries: 1, openWindow: false);
+                    var sw = System.Diagnostics.Stopwatch.StartNew();
+                    while (tries < 2 && sw.ElapsedMilliseconds < 2000) System.Threading.Thread.Sleep(10);
+                    q.CancelItem(job);
+                    job.Completion.Task.GetAwaiter().GetResult();
+                    Assert(!File.Exists(partialOut), "Partial output created on attempt 1 must be deleted when cancelled on retry");
+                }
+                finally { try { Directory.Delete(tempDir, true); } catch { } }
+            }
+            finally { TaskQueue.UiDispatcher = prevDispatcher; }
+
+            // 9) ToolDownloader: Int64 overflow, ADS ':', 2-token ISO traversal, and DeleteManagedFolder allowlist
+            bool overflowRejected = false;
+            try { ToolDownloader.ValidateTarVerboseListing("-rw-r--r-- 0 0 0 99999999999999999999 Jan 1 00:00 ok.exe\n"); }
+            catch (InvalidOperationException) { overflowRejected = true; }
+            Assert(overflowRejected, "Int64-overflow entry size in tar -tvf must be rejected");
+
+            bool adsRejected = false;
+            try { ToolDownloader.ValidateTarVerboseListing("-rw-r--r-- 0 0 0 10 Jan 1 00:00 ../evil:stream\n"); }
+            catch (InvalidOperationException) { adsRejected = true; }
+            Assert(adsRejected, "Path containing ':' in tar -tvf must be rejected");
+
+            bool isoRejected = false;
+            try { ToolDownloader.ValidateTarVerboseListing("-rw-r--r-- 0 0 0 10 2026-12-26 01:28 ../escape.exe\n"); }
+            catch (InvalidOperationException) { isoRejected = true; }
+            Assert(isoRejected, "2-token ISO date traversal in tar -tvf must be rejected");
+
+            bool arbitrarySubdirRejected = false;
+            try { ToolDownloader.DeleteManagedFolder(Path.Combine(AppPaths.ManagedToolsDir, "not-a-managed-component")); }
+            catch (InvalidOperationException) { arbitrarySubdirRejected = true; }
+            Assert(arbitrarySubdirRejected, "DeleteManagedFolder must reject non-allowlisted subdirectories");
+
+            // 10) MediaInfo 16 keys + P1 error strings in English
+            var p1I18n = new (string Zh, string En)[]
+            {
+                ("完整名称", "Complete name"),
+                ("文件大小", "File size"),
+                ("总码率", "Overall bit rate"),
+                ("流数量", "Stream count"),
+                ("编解码", "Codec"),
+                ("大小", "Size"),
+                ("显示宽高比", "Display aspect ratio"),
+                ("像素宽高比", "Pixel aspect ratio"),
+                ("动态范围", "Dynamic range"),
+                ("像素格式", "Pixel format"),
+                ("位深", "Bit depth"),
+                ("色彩空间", "Color space"),
+                ("总帧数", "Frame count"),
+                ("声道数", "Channels"),
+                ("语言", "Language"),
+                ("标题", "Title"),
+                ("当前容器不支持软字幕封装，请改用 MKV 容器或切换为烧录字幕。", "The selected container does not support soft subtitles; switch to MKV or burn them in."),
+                ("位图字幕（PGS/DVD）无法转为文本软字幕封装到当前容器，请改用 MKV 容器或烧录进画面。", "Bitmap subtitles (PGS/DVD) cannot be muxed as text soft subtitles in this container; switch to MKV or burn them in."),
+                ("无法读取视频帧率，无法按帧号截取音频。", "Unable to read video frame rate; cannot trim audio by frame range."),
+                ("警告：无法读取视频帧率，已跳过音频以避免音画不同步。", "Warning: unable to read video frame rate; skipped audio to prevent A/V desync."),
+                ("压缩包条目列表超出安全限制，已停止解压。", "Archive entry listing exceeded the safety limit; extraction aborted."),
+                ("检测到符号链接或目录联接，已拒绝删除组件目录。", "Symlink or junction detected; refused to delete the component directory."),
+            };
+            L.SetLanguage(L.English);
+            try
+            {
+                foreach (var (zh, en) in p1I18n)
+                    AssertEq(L.T(zh), en, $"Missing or mismatched translation for '{zh}'");
+            }
+            finally
+            {
+                L.SetLanguage(L.Chinese);
+            }
+        });
+
         Console.WriteLine($"-------------------------------");
         Console.WriteLine($"Total: {_passed + _failed}, Passed: {_passed}, Failed: {_failed}");
         return _failed == 0 ? 0 : 1;

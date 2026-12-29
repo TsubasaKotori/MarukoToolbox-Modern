@@ -958,10 +958,29 @@ public sealed partial class MainWindow : Window
     public void MinimizeToTray()
     {
         if (_closed) return;
+        if (_trayIcon is not null && !_trayIcon.IsActive)
+            _trayIcon.Show();
+        if (_trayIcon is null || !_trayIcon.IsActive)
+        {
+            if (AppWindow.Presenter is OverlappedPresenter op)
+                op.Minimize();
+            App.Trace("MainWindow: tray icon unavailable, falling back to taskbar minimize");
+            return;
+        }
         _saveBoundsTimer?.Stop();
         CaptureWindowPlacement();
         SaveWindowPlacement();
         AppWindow.Hide();
+    }
+
+    private void EnsureVisibleForDialog()
+    {
+        if (_closed) return;
+        if (!AppWindow.IsVisible ||
+            (AppWindow.Presenter is OverlappedPresenter { State: OverlappedPresenterState.Minimized }))
+        {
+            RestoreFromTray();
+        }
     }
 
     public void RestoreFromTray()
@@ -1061,6 +1080,7 @@ public sealed partial class MainWindow : Window
         _confirmingClose = true;
         try
         {
+            EnsureVisibleForDialog();
             var active = TaskQueue.Current.ActiveCount;
             var message = active > 0
                 ? L.F(
@@ -1099,7 +1119,7 @@ public sealed partial class MainWindow : Window
             if (S.AppStyle("AccentButtonStyle") is { } accentStyle)
                 dlg.PrimaryButtonStyle = accentStyle;
 
-            var res = await Ui.ShowCustomDialogAsync(dlg);
+            var res = await Ui.ShowCustomDialogAsync(dlg, beforeShow: EnsureVisibleForDialog);
             if (_closed || res != ContentDialogResult.Primary) return;
 
             if (exitRadio.IsChecked == true)
@@ -1148,6 +1168,7 @@ public sealed partial class MainWindow : Window
         _confirmingClose = true;
         try
         {
+            EnsureVisibleForDialog();
             var active = TaskQueue.Current.ActiveCount;
             if (active == 0)
             {
@@ -1172,7 +1193,7 @@ public sealed partial class MainWindow : Window
                 RequestedTheme = Root.RequestedTheme,
                 XamlRoot = Root.XamlRoot,
             };
-            var res = await Ui.ShowCustomDialogAsync(dlg);
+            var res = await Ui.ShowCustomDialogAsync(dlg, beforeShow: EnsureVisibleForDialog);
             if (res == ContentDialogResult.Primary)
                 await StopTasksAndForceCloseAsync();
         }
