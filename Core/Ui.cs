@@ -539,14 +539,27 @@ public static class Ui
         }
     }
 
+    private static FrameworkElement? EnsureMainWindowReadyForDialog()
+    {
+        var win = App.Window;
+        if (win?.Content is not FrameworkElement root || root.XamlRoot is null) return null;
+        if (!win.AppWindow.IsVisible ||
+            (win.AppWindow.Presenter is Microsoft.UI.Windowing.OverlappedPresenter { State: Microsoft.UI.Windowing.OverlappedPresenterState.Minimized }))
+        {
+            win.RestoreFromTray();
+        }
+        return root;
+    }
+
     public static async void ShowError(string message) => await ShowDialog("提示", message);
 
     public static async Task ShowDialog(string title, string message)
     {
-        if (App.Window?.Content is not FrameworkElement root || root.XamlRoot is null) return;
+        if (EnsureMainWindowReadyForDialog() is not FrameworkElement root) return;
         await DialogGate.WaitAsync();
         try
         {
+            root = EnsureMainWindowReadyForDialog() ?? root;
             var dlg = new ContentDialog
             {
                 Title = L.T(title),
@@ -563,10 +576,11 @@ public static class Ui
 
     public static async Task<bool> ShowConfirmAsync(string title, string message, string primaryText = "确定", string closeText = "取消")
     {
-        if (App.Window?.Content is not FrameworkElement root || root.XamlRoot is null) return false;
+        if (EnsureMainWindowReadyForDialog() is not FrameworkElement root) return false;
         await DialogGate.WaitAsync();
         try
         {
+            root = EnsureMainWindowReadyForDialog() ?? root;
             var dlg = new ContentDialog
             {
                 Title = L.T(title),
@@ -585,10 +599,11 @@ public static class Ui
 
     public static async Task<string?> ShowPromptAsync(string title, string placeholder, string defaultValue = "")
     {
-        if (App.Window?.Content is not FrameworkElement root || root.XamlRoot is null) return null;
+        if (EnsureMainWindowReadyForDialog() is not FrameworkElement root) return null;
         await DialogGate.WaitAsync();
         try
         {
+            root = EnsureMainWindowReadyForDialog() ?? root;
             var box = Text(defaultValue);
             box.PlaceholderText = L.T(placeholder);
             var dlg = new ContentDialog
@@ -640,7 +655,7 @@ public static class Ui
         if (Cmd.IsExtensionMatchingFormat(selectedFormat, currentOutputPath, isAudioEncoder))
             return (true, selectedFormat, currentOutputPath);
 
-        if (App.Window?.Content is not FrameworkElement root || root.XamlRoot is null)
+        if (EnsureMainWindowReadyForDialog() is not FrameworkElement root)
             return (false, selectedFormat, currentOutputPath);
 
         var rawExt = System.IO.Path.GetExtension(currentOutputPath);
@@ -703,7 +718,7 @@ public static class Ui
         {
             dlg.PrimaryButtonText = L.F("输出为{0}", "Output as {0}", extOptionDisplay);
             dlg.SecondaryButtonText = L.F("输出为{0}", "Output as {0}", selectedDisplay);
-            var res = await ShowCustomDialogAsync(dlg);
+            var res = await ShowCustomDialogAsync(dlg, beforeShow: () => EnsureMainWindowReadyForDialog());
             return res switch
             {
                 ContentDialogResult.Primary => (true, matchedExtOption, currentOutputPath),
@@ -714,7 +729,7 @@ public static class Ui
         else
         {
             dlg.PrimaryButtonText = L.F("输出为{0}", "Output as {0}", selectedDisplay);
-            var res = await ShowCustomDialogAsync(dlg);
+            var res = await ShowCustomDialogAsync(dlg, beforeShow: () => EnsureMainWindowReadyForDialog());
             return res == ContentDialogResult.Primary
                 ? (true, selectedFormat, RewrittenPath())
                 : (false, selectedFormat, currentOutputPath);

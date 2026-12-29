@@ -485,6 +485,9 @@ public sealed class QueueItem : ObservableObject
     internal CancellationTokenSource? Cts { get; set; }
     internal ProcessController? Controller { get; set; }
     internal volatile bool CancelRequested;
+    internal bool RetryPending;
+    internal bool Finalizing;
+    internal HashSet<string> CreatedOutputs { get; } = new(StringComparer.OrdinalIgnoreCase);
 
     public event Action<string>? LogAppended;
 
@@ -590,6 +593,7 @@ public sealed class TaskQueue : ObservableObject
 
     private readonly object _gate = new();
     private readonly List<QueueItem> _running = new();
+    private readonly List<QueueItem> _allItems = new();
     private QueueItem? _selected;
     private bool _prunedLogs;
 
@@ -664,6 +668,7 @@ public sealed class TaskQueue : ObservableObject
         bool openWindow = true)
     {
         var item = CreateItem(title, body, fileName, outputPath, engineTag, commandPreview, maxRetries);
+        lock (_gate) _allItems.Add(item);
 
         OnUi(() =>
         {
@@ -690,6 +695,7 @@ public sealed class TaskQueue : ObservableObject
                 spec.EngineTag, spec.CommandPreview, spec.MaxRetries));
         }
         if (items.Count == 0) return items;
+        lock (_gate) _allItems.AddRange(items);
 
         OnUi(() =>
         {
@@ -732,33 +738,56 @@ public sealed class TaskQueue : ObservableObject
     {
         if (!item.IsActive) return;
         bool alreadyClaimed;
+        bool isPending;
         CancellationTokenSource? cts;
         ProcessController? ctrl;
+        TaskCompletionSource<JobRunResult> completion;
         lock (_gate)
         {
+            if (item.Finalizing) return;
             alreadyClaimed = _running.Contains(item);
+            isPending = !alreadyClaimed && item.Status == JobStatus.Pending && !item.RetryPending;
             item.CancelRequested = true;
+            if (isPending) item.Finalizing = true;
             cts = item.Cts;
             ctrl = item.Controller;
+            completion = item.Completion;
         }
 
-        if (!alreadyClaimed && item.Status == JobStatus.Pending)
+        if (isPending)
         {
-            var completion = item.Completion;
+            int uiRan = 0;
             OnUi(() =>
             {
-                if (item.Status != JobStatus.Pending) return;
-                item.Status = JobStatus.Cancelled;
-                item.StatusText = L.T("已取消");
-                item.FinishedAt = DateTime.Now;
-                NotifySummary();
+                Interlocked.Exchange(ref uiRan, 1);
+                try
+                {
+                    if (item.Status == JobStatus.Pending)
+                    {
+                        item.Status = JobStatus.Cancelled;
+                        item.StatusText = L.T("已取消");
+                        item.FinishedAt = DateTime.Now;
+                        NotifySummary();
+                    }
+                }
+                finally
+                {
+                    lock (_gate) item.Finalizing = false;
+                    completion.TrySetResult(new JobRunResult(JobStatus.Cancelled, null, item.LogPath));
+                }
             });
-            completion.TrySetResult(new JobRunResult(JobStatus.Cancelled, null, item.LogPath));
+            if (UiDispatcher == null && Interlocked.CompareExchange(ref uiRan, 1, 0) == 0)
+            {
+                lock (_gate) item.Finalizing = false;
+                completion.TrySetResult(new JobRunResult(JobStatus.Cancelled, null, item.LogPath));
+            }
             return;
         }
         OnUi(() =>
         {
-            if (item.IsActive) item.StatusText = L.T("正在取消…");
+            bool finishing;
+            lock (_gate) finishing = item.Finalizing;
+            if (!finishing && item.IsActive) item.StatusText = L.T("正在取消…");
         });
         try { ctrl?.Resume(); } catch { }
         try { cts?.Cancel(); } catch { }
@@ -766,14 +795,17 @@ public sealed class TaskQueue : ObservableObject
 
     public void CancelAll()
     {
-        foreach (var item in Items.Where(i => i.IsActive).ToList())
+        List<QueueItem> active;
+        lock (_gate) active = _allItems.Where(i => i.IsActive).ToList();
+        foreach (var item in active)
             CancelItem(item);
     }
 
     /// <summary>Cancels all active items and waits for their child processes to terminate (force-killing on timeout).</summary>
     public async Task CancelAllAndWaitAsync(TimeSpan timeout)
     {
-        var active = Items.Where(i => i.IsActive).ToList();
+        List<QueueItem> active;
+        lock (_gate) active = _allItems.Where(i => i.IsActive).ToList();
         if (active.Count == 0)
         {
             await Runner.KillAndWaitAllAsync(timeout).ConfigureAwait(false);
@@ -792,27 +824,41 @@ public sealed class TaskQueue : ObservableObject
 
     public void TogglePause(QueueItem item)
     {
-        if (item.Status == JobStatus.Running && item.Controller != null)
+        ProcessController? ctrl;
+        JobStatus status;
+        lock (_gate)
         {
-            if (item.Controller.Pause())
+            if (item.Finalizing) return;
+            ctrl = item.Controller;
+            status = item.Status;
+        }
+        if (status == JobStatus.Running && ctrl != null)
+        {
+            if (ctrl.Pause())
             {
                 OnUi(() =>
                 {
-                    item.Status = JobStatus.Paused;
-                    item.StatusText = L.T("已暂停");
-                    NotifySummary();
+                    if (item.Status == JobStatus.Running)
+                    {
+                        item.Status = JobStatus.Paused;
+                        item.StatusText = L.T("已暂停");
+                        NotifySummary();
+                    }
                 });
             }
         }
-        else if (item.Status == JobStatus.Paused && item.Controller != null)
+        else if (status == JobStatus.Paused && ctrl != null)
         {
-            if (item.Controller.Resume())
+            if (ctrl.Resume())
             {
                 OnUi(() =>
                 {
-                    item.Status = JobStatus.Running;
-                    item.StatusText = L.T("运行中");
-                    NotifySummary();
+                    if (item.Status == JobStatus.Paused)
+                    {
+                        item.Status = JobStatus.Running;
+                        item.StatusText = L.T("运行中");
+                        NotifySummary();
+                    }
                 });
             }
         }
@@ -820,20 +866,31 @@ public sealed class TaskQueue : ObservableObject
 
     public void RetryItem(QueueItem item)
     {
-        if (!item.CanRetry) return;
-        item.ClearLogs();
         lock (_gate)
         {
+            if (item.Status is not (JobStatus.Failed or JobStatus.Cancelled) ||
+                _running.Contains(item) ||
+                item.RetryPending ||
+                item.Finalizing)
+            {
+                return;
+            }
+            item.RetryPending = true;
             item.CancelRequested = false;
             item.Completion = new TaskCompletionSource<JobRunResult>(TaskCreationOptions.RunContinuationsAsynchronously);
         }
         OnUi(() =>
         {
+            item.ClearLogs();
+            item.StartedAt = null;
+            item.FinishedAt = null;
+            item.LastProgress = null;
             item.Status = JobStatus.Pending;
             item.Progress = 0;
             item.StatsText = "";
             item.ErrorMessage = "";
             item.StatusText = L.T("等待中");
+            lock (_gate) item.RetryPending = false;
             SelectedItem = item;
             NotifySummary();
             Pump();
@@ -843,6 +900,7 @@ public sealed class TaskQueue : ObservableObject
     public void RemoveItem(QueueItem item)
     {
         if (item.IsActive) CancelItem(item);
+        lock (_gate) _allItems.Remove(item);
         OnUi(() =>
         {
             Items.Remove(item);
@@ -855,7 +913,12 @@ public sealed class TaskQueue : ObservableObject
     {
         OnUi(() =>
         {
-            foreach (var item in Items.Where(i => !i.IsActive).ToList())
+            var finished = Items.Where(i => !i.IsActive).ToList();
+            lock (_gate)
+            {
+                foreach (var item in finished) _allItems.Remove(item);
+            }
+            foreach (var item in finished)
                 Items.Remove(item);
             if (SelectedItem != null && !Items.Contains(SelectedItem))
                 SelectedItem = Items.FirstOrDefault();
@@ -868,7 +931,12 @@ public sealed class TaskQueue : ObservableObject
     {
         OnUi(() =>
         {
-            foreach (var item in Items.Where(i => i.Status is JobStatus.Completed or JobStatus.Cancelled).ToList())
+            var done = Items.Where(i => i.Status is JobStatus.Completed or JobStatus.Cancelled).ToList();
+            lock (_gate)
+            {
+                foreach (var item in done) _allItems.Remove(item);
+            }
+            foreach (var item in done)
                 Items.Remove(item);
             if (SelectedItem != null && !Items.Contains(SelectedItem))
                 SelectedItem = Items.FirstOrDefault();
@@ -883,7 +951,9 @@ public sealed class TaskQueue : ObservableObject
     public HashSet<string> GetReservedOutputPaths()
     {
         var set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var item in Items.ToArray())
+        List<QueueItem> snapshot;
+        lock (_gate) snapshot = new List<QueueItem>(_allItems);
+        foreach (var item in snapshot)
         {
             if (!item.IsActive || string.IsNullOrWhiteSpace(item.OutputPath)) continue;
             try { set.Add(Path.GetFullPath(item.OutputPath)); }
@@ -911,7 +981,7 @@ public sealed class TaskQueue : ObservableObject
         lock (_gate)
         {
             if (_running.Count >= maxConcurrent) return;
-            var pending = Items.Where(i => i.Status == JobStatus.Pending && !i.CancelRequested && !_running.Contains(i)).ToList();
+            var pending = _allItems.Where(i => i.Status == JobStatus.Pending && !i.CancelRequested && !i.RetryPending && !i.Finalizing && !_running.Contains(i)).ToList();
             foreach (var item in pending)
             {
                 if (_running.Count >= maxConcurrent) break;
@@ -942,8 +1012,26 @@ public sealed class TaskQueue : ObservableObject
             if (item.CancelRequested) cts.Cancel();
         }
 
-        string trackedOutputPath = item.OutputPath;
-        bool outputExistedBefore = !string.IsNullOrEmpty(trackedOutputPath) && File.Exists(trackedOutputPath);
+        string trackedOutputPath = "";
+        var preExistingByPath = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+
+        void TrackOutputPath(string? path)
+        {
+            trackedOutputPath = path ?? "";
+            if (string.IsNullOrEmpty(trackedOutputPath) || preExistingByPath.ContainsKey(trackedOutputPath))
+                return;
+
+            bool createdPreviouslyByThisJob;
+            lock (_gate) createdPreviouslyByThisJob = item.CreatedOutputs.Contains(trackedOutputPath);
+            bool existedBefore = !createdPreviouslyByThisJob && File.Exists(trackedOutputPath);
+            preExistingByPath[trackedOutputPath] = existedBefore;
+            if (!existedBefore)
+            {
+                lock (_gate) item.CreatedOutputs.Add(trackedOutputPath);
+            }
+        }
+
+        TrackOutputPath(item.OutputPath);
 
         var logPath = Path.Combine(AppPaths.LogsDir, $"job-{DateTime.Now:yyyyMMdd-HHmmss-fff}-{item.Id}.log");
         item.LogPath = logPath;
@@ -1000,8 +1088,7 @@ public sealed class TaskQueue : ObservableObject
         ctx.Title = t => OnUi(() => { item.Title = t; NotifySummary(); });
         ctx.OutputPathChanged = p =>
         {
-            trackedOutputPath = p ?? "";
-            outputExistedBefore = !string.IsNullOrEmpty(trackedOutputPath) && File.Exists(trackedOutputPath);
+            TrackOutputPath(p);
             OnUi(() => { item.OutputPath = trackedOutputPath; NotifySummary(); });
         };
         ctx.CommandPreviewChanged = cmd => OnUi(() => { item.CommandPreview = cmd ?? ""; NotifySummary(); });
@@ -1081,8 +1168,10 @@ public sealed class TaskQueue : ObservableObject
             item.FinishedAt = DateTime.Now;
             var elapsed = item.FinishedAt.Value - (item.StartedAt ?? DateTime.Now);
 
-            if (finalStatus == JobStatus.Cancelled && !outputExistedBefore &&
-                !string.IsNullOrEmpty(trackedOutputPath) && File.Exists(trackedOutputPath))
+            if (finalStatus == JobStatus.Cancelled &&
+                !string.IsNullOrEmpty(trackedOutputPath) &&
+                !preExistingByPath.GetValueOrDefault(trackedOutputPath, true) &&
+                File.Exists(trackedOutputPath))
             {
                 try
                 {
@@ -1090,6 +1179,10 @@ public sealed class TaskQueue : ObservableObject
                     WriteLog(L.F("已清理未完成的输出文件：{0}", "Removed incomplete output file: {0}", trackedOutputPath));
                 }
                 catch { }
+            }
+            if (finalStatus == JobStatus.Completed)
+            {
+                lock (_gate) item.CreatedOutputs.Clear();
             }
 
             flushTimer?.Dispose();
@@ -1101,6 +1194,7 @@ public sealed class TaskQueue : ObservableObject
             }
             lock (_gate)
             {
+                item.Finalizing = true;
                 item.Cts = null;
                 item.Controller = null;
                 _running.Remove(item);
@@ -1133,11 +1227,12 @@ public sealed class TaskQueue : ObservableObject
                 }
                 finally
                 {
+                    lock (_gate) item.Finalizing = false;
                     completion.TrySetResult(new JobRunResult(finalStatus, errMsg, logPath));
                 }
 
                 bool allDone;
-                lock (_gate) allDone = _running.Count == 0 && Items.All(i => !i.IsActive);
+                lock (_gate) allDone = _running.Count == 0 && _allItems.All(i => !i.IsActive);
                 if (allDone && CompletedCount > 0 && finalStatus != JobStatus.Cancelled)
                 {
                     var action = SettingsProvider?.Invoke().PostJobAction ?? "none";
@@ -1160,7 +1255,10 @@ public sealed class TaskQueue : ObservableObject
                 _ = Task.Delay(500).ContinueWith(_ =>
                 {
                     if (Volatile.Read(ref uiRan) == 0)
+                    {
+                        lock (_gate) item.Finalizing = false;
                         completion.TrySetResult(new JobRunResult(finalStatus, errMsg, logPath));
+                    }
                 }, TaskScheduler.Default);
             }
         }

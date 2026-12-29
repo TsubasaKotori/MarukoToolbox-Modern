@@ -600,6 +600,12 @@ public sealed class AvsPage : UserControl
                 {
                     var mi = await Ff.ProbeAsync(videoPath, ctx.Token).ConfigureAwait(false);
                     var fps = mi?.Video?.Fps ?? 0;
+                    if (specSnap.EnableTrim && specSnap.TrimEndFrame > specSnap.TrimStartFrame && specSnap.TrimStartFrame > 0 && fps <= 0.01)
+                    {
+                        if (audioOnly)
+                            throw new InvalidOperationException(L.T("无法读取视频帧率，无法按帧号截取音频。"));
+                        ctx.Log(L.T("警告：无法读取视频帧率，已跳过音频以避免音画不同步。"));
+                    }
                     var runArgs = FilterBuilder.BuildFfmpegEncodeArgs(specSnap, output, scriptSnap, "x264", 22, audioOnly, sourceFps: fps);
                     ctx.CommandPreviewChanged(Runner.FormatCommandLine(Tools.HasFfmpeg ? Tools.Ffmpeg : "ffmpeg", runArgs));
                     ctx.ExpectedSeconds = specSnap.EnableTrim && specSnap.TrimEndFrame > specSnap.TrimStartFrame && fps > 0.01

@@ -57,11 +57,18 @@ public sealed class AppSettings
     public int BatchRetryCount { get; set; } = 0;
 
     // ---- 外观与语言 ----
+    public const string CloseBehaviorAsk = "ask";
+    public const string CloseBehaviorMinimizeToTray = "minimize_to_tray";
+    public const string CloseBehaviorExit = "exit";
+
     /// <summary>外观：跟随系统 / 浅色 / 深色。</summary>
     public string Theme { get; set; } = "跟随系统";
 
     /// <summary>界面语言：简体中文 / English。</summary>
     public string Language { get; set; } = "简体中文";
+
+    /// <summary>点击主窗口关闭按钮时的行为："ask"（每次询问）| "minimize_to_tray"（最小化到托盘）| "exit"（直接退出）。</summary>
+    public string CloseBehavior { get; set; } = CloseBehaviorAsk;
 
     // ---- 窗口记忆（宽/高存逻辑像素，坐标存虚拟屏幕物理像素）----
     public int? WindowWidth { get; set; }
@@ -126,6 +133,7 @@ public sealed class AppSettings
     private static readonly object PendingSaveGate = new();
     private static string? _pendingPayload;
     private static Task _saveWorker = Task.CompletedTask;
+    private static bool _saveWorkerRunning;
 
     public static AppSettings Load()
     {
@@ -162,6 +170,9 @@ public sealed class AppSettings
     private void Normalize(bool migrateLegacy)
     {
         VideoEngine = VideoEngine is "handbrake" ? "handbrake" : "ffmpeg";
+        CloseBehavior = CloseBehavior is CloseBehaviorMinimizeToTray or CloseBehaviorExit
+            ? CloseBehavior
+            : CloseBehaviorAsk;
         if (string.IsNullOrWhiteSpace(FfmpegDownloadSource)) FfmpegDownloadSource = "gyan";
         FfmpegMirrorUrl ??= "";
         MaxConcurrentJobs = Math.Clamp(MaxConcurrentJobs, 1, 4);
@@ -193,31 +204,59 @@ public sealed class AppSettings
         lock (PendingSaveGate)
         {
             _pendingPayload = payload;
-            if (_saveWorker.IsCompleted)
+            if (!_saveWorkerRunning)
+            {
+                _saveWorkerRunning = true;
                 _saveWorker = Task.Run(DrainPendingSaves);
+            }
         }
     }
 
     /// <summary>Synchronously flushes any queued background settings writes (called on app exit and before Load).</summary>
     public static void FlushPendingSaves()
     {
-        Task worker;
-        lock (PendingSaveGate) worker = _saveWorker;
-        try { worker.GetAwaiter().GetResult(); } catch { }
+        while (true)
+        {
+            Task worker;
+            lock (PendingSaveGate)
+            {
+                if (!_saveWorkerRunning && _pendingPayload == null)
+                    return;
+                if (!_saveWorkerRunning && _pendingPayload != null)
+                {
+                    _saveWorkerRunning = true;
+                    _saveWorker = Task.Run(DrainPendingSaves);
+                }
+                worker = _saveWorker;
+            }
+            try { worker.GetAwaiter().GetResult(); } catch { }
+        }
     }
 
     private static void DrainPendingSaves()
     {
-        while (true)
+        try
         {
-            string? payload;
-            lock (PendingSaveGate)
+            while (true)
             {
-                payload = _pendingPayload;
-                _pendingPayload = null;
-                if (payload == null) return;
+                string? payload;
+                lock (PendingSaveGate)
+                {
+                    payload = _pendingPayload;
+                    _pendingPayload = null;
+                    if (payload == null)
+                    {
+                        _saveWorkerRunning = false;
+                        return;
+                    }
+                }
+                WritePayloadAtomically(payload);
             }
-            WritePayloadAtomically(payload);
+        }
+        catch
+        {
+            lock (PendingSaveGate) { _saveWorkerRunning = false; }
+            throw;
         }
     }
 

@@ -14,8 +14,16 @@ public partial class App : Application
 {
     public static MainWindow? Window { get; private set; }
     public static AppSettings Settings { get; private set; } = new();
+    public static bool IsMultiInstance { get; private set; }
+    private static SingleInstance? _singleInstance;
 
     public static string DataDir => AppPaths.DataDir;
+
+    public static void ReleaseSingleInstance()
+    {
+        var inst = Interlocked.Exchange(ref _singleInstance, null);
+        inst?.Dispose();
+    }
 
     public static void ResetSettings()
     {
@@ -25,7 +33,7 @@ public partial class App : Application
 
     private static readonly object TraceGate = new();
     private static readonly Queue<string> TraceQueue = new();
-    private static Task _traceWorker = Task.CompletedTask;
+    private static bool _traceWorkerRunning;
     private static bool _traceRotated;
     private const long MaxStartupLogBytes = 512 * 1024;
 
@@ -36,37 +44,51 @@ public partial class App : Application
         {
             if (TraceQueue.Count > 2000) TraceQueue.Dequeue();
             TraceQueue.Enqueue(line);
-            if (_traceWorker.IsCompleted)
-                _traceWorker = Task.Run(DrainTraceQueue);
+            if (!_traceWorkerRunning)
+            {
+                _traceWorkerRunning = true;
+                _ = Task.Run(DrainTraceQueue);
+            }
         }
     }
 
     private static void DrainTraceQueue()
     {
         var sb = new StringBuilder();
-        while (true)
+        try
         {
-            sb.Clear();
-            lock (TraceGate)
+            while (true)
             {
-                if (TraceQueue.Count == 0) return;
-                while (TraceQueue.Count > 0) sb.Append(TraceQueue.Dequeue());
-            }
-            try
-            {
-                var logPath = Path.Combine(DataDir, "startup.log");
-                if (!_traceRotated)
+                sb.Clear();
+                lock (TraceGate)
                 {
-                    _traceRotated = true;
-                    if (File.Exists(logPath) && new FileInfo(logPath).Length > MaxStartupLogBytes)
+                    if (TraceQueue.Count == 0)
                     {
-                        var bak = logPath + ".1";
-                        try { File.Move(logPath, bak, overwrite: true); } catch { }
+                        _traceWorkerRunning = false;
+                        return;
                     }
+                    while (TraceQueue.Count > 0) sb.Append(TraceQueue.Dequeue());
                 }
-                File.AppendAllText(logPath, sb.ToString());
+                try
+                {
+                    var logPath = Path.Combine(DataDir, "startup.log");
+                    if (!_traceRotated)
+                    {
+                        _traceRotated = true;
+                        if (File.Exists(logPath) && new FileInfo(logPath).Length > MaxStartupLogBytes)
+                        {
+                            var bak = logPath + ".1";
+                            try { File.Move(logPath, bak, overwrite: true); } catch { }
+                        }
+                    }
+                    File.AppendAllText(logPath, sb.ToString());
+                }
+                catch { }
             }
-            catch { }
+        }
+        catch
+        {
+            lock (TraceGate) { _traceWorkerRunning = false; }
         }
     }
 
@@ -104,9 +126,37 @@ public partial class App : Application
             return;
         }
 
+        IsMultiInstance = SingleInstance.HasMultiFlag(argv);
+        if (!SingleInstance.ShouldBypassSingleInstance(argv))
+        {
+            var guard = SingleInstance.TryAcquire();
+            if (guard is null)
+            {
+                bool signaled = SingleInstance.SignalPrimaryInstance();
+                Trace($"OnLaunched: secondary instance blocked (signaled={signaled}); exiting");
+                AppPaths.CleanupSessionTemp();
+                Environment.Exit(0);
+                return;
+            }
+            _singleInstance = guard;
+        }
+        else if (IsMultiInstance)
+        {
+            Trace("OnLaunched: --multi specified; running independent instance");
+        }
+
         PerfTrace.TraceSink = Trace;
         Window = new MainWindow();
         Window.Activate();
+        if (_singleInstance is not null)
+        {
+            _singleInstance.StartListening(() =>
+            {
+                var win = Window;
+                if (win is null) return;
+                win.DispatcherQueue.TryEnqueue(() => win.RestoreFromTray());
+            });
+        }
         PerfTrace.MarkWindowActive();
 
         // Defer the encoder & real GPU hardware probe until the dispatcher is idle after the first frame,

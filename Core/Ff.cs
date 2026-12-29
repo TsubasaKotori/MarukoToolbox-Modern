@@ -255,7 +255,7 @@ public static class Ff
         if (code != 0 || string.IsNullOrWhiteSpace(stdout)) return null;
 
         var mi = ParseFfprobeJson(stdout, file);
-        if (mi != null && includeMediaInfoDll && Tools.HasMediaInfoDll)
+        if (mi != null && includeMediaInfoDll && Tools.HasMediaInfoDll && !ct.IsCancellationRequested)
         {
             mi.MediaInfoRawText = MediaInfoNative.TryReadInform(Tools.MediaInfoDll, file);
         }
@@ -630,7 +630,10 @@ public static class MediaInfoNative
                     !NativeLibrary.TryGetExport(_lib, "MediaInfo_Open", out var pOpen) ||
                     !NativeLibrary.TryGetExport(_lib, "MediaInfo_Close", out var pClose) ||
                     !NativeLibrary.TryGetExport(_lib, "MediaInfo_Inform", out var pInform))
+                {
+                    ReleaseLocked();
                     return null;
+                }
 
                 var miNew = Marshal.GetDelegateForFunctionPointer<MiNewDelegate>(pNew);
                 var miDel = Marshal.GetDelegateForFunctionPointer<MiDeleteDelegate>(pDel);
@@ -666,6 +669,20 @@ public static class MediaInfoNative
         {
             ReleaseLocked();
             _libPath = null;
+        }
+    }
+
+    /// <summary>
+    /// Unloads MediaInfo.dll and executes <paramref name="action"/> while holding <see cref="LoadGate"/>
+    /// so concurrent probes cannot reload and lock the DLL before replacement or deletion finishes.
+    /// </summary>
+    public static void RunWhileUnloaded(Action action)
+    {
+        lock (LoadGate)
+        {
+            ReleaseLocked();
+            _libPath = null;
+            action();
         }
     }
 

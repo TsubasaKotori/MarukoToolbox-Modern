@@ -640,5 +640,47 @@ public static class L
         ["WebM 容器不支持 AAC，批量换封装已自动改为 Opus 音频。"] = "WebM does not support AAC; batch remux switched audio to Opus.",
         ["滤镜页仅支持 FFmpeg / AviSynth+ 直接压制；VapourSynth (.vpy) 请先保存脚本。"] = "Direct encoding supports FFmpeg / AviSynth+; save the VapourSynth (.vpy) script first.",
         ["已重置参数与文件路径"] = "Cleared inputs and reset filter controls",
+
+        // ---- close behavior & system tray ----
+        ["常规与外观"] = "General & appearance",
+        ["关闭主窗口时"] = "When closing main window",
+        ["点击右上角关闭按钮时的默认操作"] = "Default action when clicking the close button",
+        ["每次询问"] = "Ask every time",
+        ["最小化到托盘"] = "Minimize to tray",
+        ["直接退出"] = "Exit directly",
+        ["关闭主窗口"] = "Close window",
+        ["点击关闭按钮时，你希望如何处理？"] = "What would you like to do when closing the window?",
+        ["不再提示"] = "Don't ask again",
+        ["可在「设置 → 常规与外观」中随时更改此选项。"] = "You can change this anytime in Settings → General & appearance.",
+        ["显示主界面"] = "Show main window",
+        ["显示任务列表"] = "Show task queue",
+        ["退出软件"] = "Exit",
+        ["确认"] = "Confirm",
+
+        // ---- MediaInfo fields ----
+        ["完整名称"] = "Complete name",
+        ["文件大小"] = "File size",
+        ["总码率"] = "Overall bit rate",
+        ["流数量"] = "Stream count",
+        ["编解码"] = "Codec",
+        ["大小"] = "Size",
+        ["显示宽高比"] = "Display aspect ratio",
+        ["像素宽高比"] = "Pixel aspect ratio",
+        ["动态范围"] = "Dynamic range",
+        ["像素格式"] = "Pixel format",
+        ["位深"] = "Bit depth",
+        ["色彩空间"] = "Color space",
+        ["总帧数"] = "Frame count",
+        ["声道数"] = "Channels",
+        ["语言"] = "Language",
+        ["标题"] = "Title",
+
+        // ---- P1 compatibility & security messages ----
+        ["当前容器不支持软字幕封装，请改用 MKV 容器或切换为烧录字幕。"] = "The selected container does not support soft subtitles; switch to MKV or burn them in.",
+        ["位图字幕（PGS/DVD）无法转为文本软字幕封装到当前容器，请改用 MKV 容器或烧录进画面。"] = "Bitmap subtitles (PGS/DVD) cannot be muxed as text soft subtitles in this container; switch to MKV or burn them in.",
+        ["无法读取视频帧率，无法按帧号截取音频。"] = "Unable to read video frame rate; cannot trim audio by frame range.",
+        ["警告：无法读取视频帧率，已跳过音频以避免音画不同步。"] = "Warning: unable to read video frame rate; skipped audio to prevent A/V desync.",
+        ["压缩包条目列表超出安全限制，已停止解压。"] = "Archive entry listing exceeded the safety limit; extraction aborted.",
+        ["检测到符号链接或目录联接，已拒绝删除组件目录。"] = "Symlink or junction detected; refused to delete the component directory.",
     };
 }

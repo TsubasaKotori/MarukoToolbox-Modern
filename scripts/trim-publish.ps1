@@ -25,7 +25,7 @@ if (-not (Test-Path -LiteralPath (Join-Path $root 'MarukoToolbox.exe') -PathType
 #   2) keep only the Simplified Chinese satellite resources (English lives in the neutral resources.pri)
 #   3) drop extra locale folders shipped by Windows App SDK
 #   4) drop raw framework PRI files already merged into resources.pri
-$keepDirs = @('Assets', 'zh-CN', 'en-us', 'Microsoft.UI.Xaml')
+$keepLocales = @('zh-CN', 'zh-Hans', 'en-us')
 $keepPri = 'resources.language-zh-hans.pri'
 
 $removedFiles = 0
@@ -55,7 +55,8 @@ if ((Test-Path -LiteralPath $mergedPri -PathType Leaf) -and (Get-Item -LiteralPa
 }
 
 Get-ChildItem -LiteralPath $root -Directory | ForEach-Object {
-    if ($keepDirs -notcontains $_.Name) {
+    # Remove only unused BCP-47 locale satellite directories so Assets, Microsoft.UI.Xaml, tools, runtimes, etc. stay untouched.
+    if (($_.Name -match '^[a-z]{2,3}(-[A-Za-z0-9]{2,8})+$') -and ($keepLocales -notcontains $_.Name)) {
         Remove-Item -LiteralPath $_.FullName -Recurse -Force -ErrorAction SilentlyContinue
         $removedDirs++
     }

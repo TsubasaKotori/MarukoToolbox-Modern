@@ -424,6 +424,7 @@ public sealed class TaskQueueWindow : Window
             if (_hwnd == IntPtr.Zero)
                 _hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
 
+            AppWindow.Show();
             if (AppWindow.Presenter is OverlappedPresenter op && op.State == OverlappedPresenterState.Minimized)
                 op.Restore();
 
@@ -513,7 +514,7 @@ public sealed class TaskQueueWindow : Window
             int x, y;
             var ownerPos = _owner.AppWindow.Position;
             var ownerSz = _owner.AppWindow.Size;
-            if (ownerSz.Width > 0 && ownerSz.Height > 0 && ownerPos.X > -30000)
+            if (_owner.AppWindow.IsVisible && ownerSz.Width > 0 && ownerSz.Height > 0 && ownerPos.X > -30000)
             {
                 x = ownerPos.X + (ownerSz.Width - w) / 2;
                 y = ownerPos.Y + (ownerSz.Height - h) / 2;

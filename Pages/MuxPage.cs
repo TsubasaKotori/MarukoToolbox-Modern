@@ -976,7 +976,57 @@ public sealed class MuxPage : UserControl
             var args = Cmd.MkvMergeTracks(inputs, output, fps, dar);
             TaskQueue.Current.Enqueue(
                 L.T("封装") + " (mkvmerge) · " + Path.GetFileName(output),
-                async ctx => await ctx.RunExternalAsync(Tools.MkvMerge, args).ConfigureAwait(false),
+                async ctx =>
+                {
+                    var runArgs = args;
+                    if (Tools.HasFfprobe && inputs.Any(t => !t.Kind.Equals("attachment", StringComparison.OrdinalIgnoreCase) && t.ContainerTrackId is null))
+                    {
+                        var probeCache = new Dictionary<string, MediaInfo?>(StringComparer.OrdinalIgnoreCase);
+                        var resolved = new List<MuxTrackInput>(inputs.Count);
+                        bool updated = false;
+                        foreach (var t in inputs)
+                        {
+                            if (t.Kind.Equals("attachment", StringComparison.OrdinalIgnoreCase) || t.ContainerTrackId is not null)
+                            {
+                                resolved.Add(t);
+                                continue;
+                            }
+                            if (!probeCache.TryGetValue(t.FilePath, out var mi))
+                            {
+                                mi = await Ff.ProbeAsync(t.FilePath, ctx.Token).ConfigureAwait(false);
+                                probeCache[t.FilePath] = mi;
+                            }
+                            int? trackId = null;
+                            if (mi != null)
+                            {
+                                var streams = t.Kind.ToLowerInvariant() switch
+                                {
+                                    "video" => mi.Videos,
+                                    "audio" => mi.Audios,
+                                    "subtitle" => mi.Subs,
+                                    _ => null,
+                                };
+                                if (streams is { Count: > 1 } && t.StreamIndex >= 0 && t.StreamIndex < streams.Count)
+                                    trackId = streams[t.StreamIndex].Index;
+                            }
+                            if (trackId.HasValue)
+                            {
+                                resolved.Add(t with { ContainerTrackId = trackId.Value });
+                                updated = true;
+                            }
+                            else
+                            {
+                                resolved.Add(t);
+                            }
+                        }
+                        if (updated)
+                        {
+                            runArgs = Cmd.MkvMergeTracks(resolved, output, fps, dar);
+                            ctx.CommandPreviewChanged(Runner.FormatCommandLine(Tools.MkvMerge, runArgs));
+                        }
+                    }
+                    await ctx.RunExternalAsync(Tools.MkvMerge, runArgs).ConfigureAwait(false);
+                },
                 fileName: Path.GetFileName(output),
                 outputPath: output,
                 engineTag: "MKVToolNix",

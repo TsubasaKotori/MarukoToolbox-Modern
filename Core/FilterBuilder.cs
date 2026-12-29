@@ -143,6 +143,7 @@ public static class FilterBuilder
         var args = new List<string> { "-y", "-hide_banner", "-nostdin", "-i", f.VideoPath };
         bool isWebm = Cmd.IsWebmOutput(output);
         bool hasTrim = f.EnableTrim && f.TrimEndFrame > f.TrimStartFrame;
+        bool dropUnsyncedTrimAudio = hasTrim && f.TrimStartFrame > 0 && sourceFps <= 0.01;
         string? audioTrimFilter = null;
         if (hasTrim && sourceFps > 0.01)
         {
@@ -155,12 +156,19 @@ public static class FilterBuilder
         {
             if (audioTrimFilter != null)
                 args.AddRange(new[] { "-af", audioTrimFilter });
-            bool useOpus = isWebm ||
-                           output.EndsWith(".opus", StringComparison.OrdinalIgnoreCase) ||
-                           output.EndsWith(".ogg", StringComparison.OrdinalIgnoreCase);
-            args.AddRange(useOpus
-                ? new[] { "-vn", "-c:a", "libopus", "-b:a", "160k", output }
-                : new[] { "-vn", "-c:a", "aac", "-b:a", "160k", output });
+            var ext = System.IO.Path.GetExtension(output).ToLowerInvariant();
+            string[] audioCodecArgs = ext switch
+            {
+                ".opus" or ".ogg" or ".webm" => new[] { "-c:a", "libopus", "-b:a", "160k" },
+                ".mp3" => new[] { "-c:a", "libmp3lame", "-b:a", "192k" },
+                ".flac" => new[] { "-c:a", "flac" },
+                ".wav" => new[] { "-c:a", "pcm_s16le" },
+                ".alac" => new[] { "-c:a", "alac" },
+                _ => new[] { "-c:a", "aac", "-b:a", "160k" },
+            };
+            args.Add("-vn");
+            args.AddRange(audioCodecArgs);
+            args.Add(output);
             return args;
         }
 
@@ -180,7 +188,9 @@ public static class FilterBuilder
             var fc = string.IsNullOrEmpty(vf)
                 ? $"[0:v][1:v]overlay={pos}[vout]"
                 : $"[0:v]{vf}[vpre];[vpre][1:v]overlay={pos}[vout]";
-            args.AddRange(new[] { "-filter_complex", fc, "-map", "[vout]", "-map", "0:a?" });
+            args.AddRange(dropUnsyncedTrimAudio
+                ? new[] { "-filter_complex", fc, "-map", "[vout]" }
+                : new[] { "-filter_complex", fc, "-map", "[vout]", "-map", "0:a?" });
         }
         else if (!string.IsNullOrEmpty(vf))
         {
@@ -195,10 +205,17 @@ public static class FilterBuilder
             enc = Encoders.Resolve("vp9");
         args.AddRange(new[] { "-c:v", enc.Codec, "-pix_fmt", enc.PixelFormat });
         args.AddRange(Cmd.BuildRateControlArgs(enc, "medium", "quality", crf, 2500));
-        args.AddRange(isWebm
-            ? new[] { "-c:a", "libopus", "-b:a", "160k" }
-            : new[] { "-c:a", "aac", "-b:a", "160k" });
-        if (hasTrim)
+        if (f.EnableHdrToSdr)
+            args.AddRange(new[] { "-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709" });
+        if ((enc.Codec == "libx265" || enc.Codec is "hevc_nvenc" or "hevc_qsv" or "hevc_amf") && Cmd.IsMp4FamilyOutput(output))
+            args.AddRange(new[] { "-tag:v", "hvc1" });
+        if (dropUnsyncedTrimAudio)
+            args.Add("-an");
+        else
+            args.AddRange(isWebm
+                ? new[] { "-c:a", "libopus", "-b:a", "160k" }
+                : new[] { "-c:a", "aac", "-b:a", "160k" });
+        if (hasTrim && !dropUnsyncedTrimAudio)
             args.Add("-shortest");
         if (Cmd.IsMp4FamilyOutput(output))
             args.AddRange(new[] { "-movflags", "+faststart" });

@@ -618,9 +618,11 @@ public sealed class ComponentsPanel : UserControl
         {
             await Task.Run(() =>
             {
-                // The DLL stays loaded (and locked) after a read; release it before deleting the file.
-                if (row.Kind == Part.MediaInfo) MediaInfoNative.Unload();
-                ToolDownloader.DeleteManagedFolder(dir);
+                // Hold LoadGate across unload + delete so a concurrent MediaInfo probe cannot re-lock the DLL.
+                if (row.Kind == Part.MediaInfo)
+                    MediaInfoNative.RunWhileUnloaded(() => ToolDownloader.DeleteManagedFolder(dir));
+                else
+                    ToolDownloader.DeleteManagedFolder(dir);
             });
 
             var s = App.Settings;
