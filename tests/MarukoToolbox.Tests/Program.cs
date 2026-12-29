@@ -1697,6 +1697,46 @@ internal static class Program
             }
         });
 
+        Test("SingleInstance: CLI flags, mutual exclusion, activation signal, and release", () =>
+        {
+            Assert(SingleInstance.HasMultiFlag(new[] { "MarukoToolbox.exe", "--multi" }));
+            Assert(SingleInstance.HasMultiFlag(new[] { "MarukoToolbox.exe", "--tab", "2", "--MULTI" }));
+            Assert(!SingleInstance.HasMultiFlag(new[] { "MarukoToolbox.exe" }));
+            Assert(!SingleInstance.HasMultiFlag(new[] { "MarukoToolbox.exe", "--multiple" }));
+            Assert(SingleInstance.ShouldBypassSingleInstance(new[] { "MarukoToolbox.exe", "--multi" }));
+            Assert(SingleInstance.ShouldBypassSingleInstance(new[] { "MarukoToolbox.exe", "--selftest" }));
+            Assert(!SingleInstance.ShouldBypassSingleInstance(new[] { "MarukoToolbox.exe", "--tab", "1" }));
+            AssertEq(SingleInstance.FormatWindowTitle("小丸工具箱 Modern", false), "小丸工具箱 Modern");
+            AssertEq(SingleInstance.FormatWindowTitle("小丸工具箱 Modern", true), "小丸工具箱 Modern --multi");
+
+            var suffix = Guid.NewGuid().ToString("N");
+            var mutexName = $"Local\\MarukoToolboxTest_Mutex_{suffix}";
+            var eventName = $"Local\\MarukoToolboxTest_Evt_{suffix}";
+
+            using (var first = SingleInstance.TryAcquire(mutexName, eventName))
+            {
+                Assert(first != null, "First instance must acquire mutex");
+                // Win32 mutexes are re-entrant on the owning thread; probe from another thread to simulate a second process.
+                var second = System.Threading.Tasks.Task.Run(() => SingleInstance.TryAcquire(mutexName, eventName)).GetAwaiter().GetResult();
+                try
+                {
+                    Assert(second == null, "Second instance must be blocked while first holds mutex");
+                }
+                finally
+                {
+                    second?.Dispose();
+                }
+
+                using var activated = new System.Threading.ManualResetEventSlim(false);
+                first!.StartListening(() => activated.Set());
+                Assert(SingleInstance.SignalPrimaryInstance(eventName), "SignalPrimaryInstance must locate and signal event");
+                Assert(activated.Wait(TimeSpan.FromSeconds(2)), "Primary listener callback must fire after signal");
+            }
+
+            using var reacquired = SingleInstance.TryAcquire(mutexName, eventName);
+            Assert(reacquired != null, "Mutex must be re-acquirable after primary instance disposes");
+        });
+
         Console.WriteLine($"-------------------------------");
         Console.WriteLine($"Total: {_passed + _failed}, Passed: {_passed}, Failed: {_failed}");
         return _failed == 0 ? 0 : 1;

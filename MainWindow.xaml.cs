@@ -79,11 +79,13 @@ public sealed partial class MainWindow : Window
     private bool _stoppingForExit;
     private TrayIcon? _trayIcon;
 
+    private static string WindowTitle() => SingleInstance.FormatWindowTitle(L.T("小丸工具箱 Modern"), App.IsMultiInstance);
+
     public MainWindow()
     {
         App.Trace("MainWindow: ctor start");
         InitializeComponent();
-        Title = L.T("小丸工具箱 Modern");
+        Title = WindowTitle();
 
         try
         {
@@ -143,7 +145,7 @@ public sealed partial class MainWindow : Window
         {
             _trayIcon = new TrayIcon(
                 trayIcoPath,
-                L.T("小丸工具箱 Modern"),
+                WindowTitle(),
                 onShowMain: () => DispatcherQueue.TryEnqueue(RestoreFromTray),
                 onShowQueue: () => DispatcherQueue.TryEnqueue(ShowTaskQueueFromTray),
                 onExit: () => DispatcherQueue.TryEnqueue(RequestExitFromTray));
@@ -326,8 +328,9 @@ public sealed partial class MainWindow : Window
 
     private void ApplyNavLabels()
     {
-        Title = L.T("小丸工具箱 Modern");
-        try { AppTitle.Text = L.T("小丸工具箱 Modern"); } catch { }
+        var title = WindowTitle();
+        Title = title;
+        try { AppTitle.Text = title; } catch { }
         foreach (var item in AllNavItems())
         {
             if (item.Tag is string tag && NavText.TryGetValue(tag, out var zh))
@@ -373,7 +376,7 @@ public sealed partial class MainWindow : Window
     private void UpdateTrayTooltip()
     {
         if (_trayIcon is null || _closed) return;
-        var baseTitle = L.T("小丸工具箱 Modern");
+        var baseTitle = WindowTitle();
         var q = TaskQueue.Current;
         string tip;
         if (q.ActiveCount > 0)
@@ -953,6 +956,7 @@ public sealed partial class MainWindow : Window
         SaveWindowPlacement();
         AppSettings.FlushPendingSaves();
         if (App.Settings.CleanupTempOnExit) AppPaths.CleanupSessionTemp();
+        App.ReleaseSingleInstance();
     }
 
     public void MinimizeToTray()
